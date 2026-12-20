@@ -220,6 +220,12 @@ impl Lower<'_> {
                 self.offset(off);
                 self.read_at(field)?;
             }
+            Expr::Static(id) => {
+                if !dst.pointer() {
+                    return Err("expected static pointer".into());
+                }
+                self.a.static_address(id, 9);
+            }
             Expr::Io(call, file, ptr, count) => {
                 Self::require(dst, Ty(164))?;
                 Self::require(self.arg(file, 0)?, Ty(32))?;
@@ -605,5 +611,5 @@ pub fn compile(p: &Program) -> Res<Vec<u8>> {
     }
     a.bind(trap);
     a.emit(TRAP);
-    a.finish()
+    a.link(&p.statics, &p.layouts)
 }

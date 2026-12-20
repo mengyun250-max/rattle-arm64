@@ -1,13 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 //! A64 instructions are little-endian 32-bit words. Branch displacements are
 //! signed word indices measured from the branch itself, never from PC + 4.
-use crate::elf;
+use crate::{
+    data::{Data, Static},
+    elf,
+    layout::Layouts,
+};
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Label(usize);
 #[derive(Default)]
 pub(crate) struct Assembler {
     code: Vec<u32>,
+    addresses: Vec<(usize, usize, u32)>,
     labels: Vec<Option<usize>>,
     fixups: Vec<(usize, Label, u32, u32)>,
 }
@@ -58,7 +63,23 @@ impl Assembler {
         self.emit(0xd4200000); // brk if exit unexpectedly returns
     }
 
-    pub fn finish(mut self) -> Result<Vec<u8>, String> {
+    pub fn static_address(&mut self, i: usize, rd: u32) {
+        self.addresses.push((self.code.len(), i, rd));
+        self.emit(0);
+        self.emit(0);
+    }
+    #[cfg(test)]
+    pub fn finish(self) -> Result<Vec<u8>, String> {
+        self.link(&[], &Layouts::default())
+    }
+    pub fn link(mut self, items: &[Static], layouts: &Layouts) -> Result<Vec<u8>, String> {
+        let data = Data::place(items, layouts, elf::data_base(self.code.len()))?;
+        for (pc, i, r) in self.addresses {
+            let addr = *data.addresses.get(i).ok_or("unresolved static address")?;
+            let addr = u32::try_from(addr).map_err(|_| "static beyond low 4 GiB")?;
+            self.code[pc] = 0xd2800000 | (addr & 65535) << 5 | r; // movz
+            self.code[pc + 1] = 0xf2a00000 | (addr >> 16) << 5 | r; // movk lsl #16
+        }
         for (pc, dest, bits, shift) in self.fixups {
             let to = self.labels[dest.0].ok_or("unresolved A64 branch")?;
             let offset = to as i64 - pc as i64;
@@ -70,7 +91,7 @@ impl Assembler {
             }
             self.code[pc] |= ((offset as u32) & ((1 << bits) - 1)) << shift;
         }
-        Ok(elf::image(&self.code, &[]))
+        Ok(elf::image(&self.code, &data.sections[0], &data.sections[1]))
     }
 }
 

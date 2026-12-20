@@ -52,3 +52,7 @@ status=0
 timeout 5 "${runner[@]}" "$work/multi" || status=$?
 [[ $status == 28 ]]
 echo 'crate and module linking: exit 28'
+check bytes 0
+printf 'Rattle ARM64\n' | cmp - "$work/bytes.out"
+check globals 0
+printf 'Rattle\n' | cmp - "$work/globals.out"

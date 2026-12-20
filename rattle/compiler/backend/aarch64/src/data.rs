@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Place static objects before running any fixups. Pointers can then refer to
+//! a later definition or the same object, with an optional interior offset.
+use crate::{
+    layout::Layouts,
+    mir::{Res, Ty},
+};
+
+#[derive(Debug)]
+pub enum Initial {
+    Bits(u64),
+    Fields(Vec<Initial>),
+    Repeat(u32, Box<Initial>),
+    Address(usize, usize),
+}
+#[derive(Debug)]
+pub struct Static {
+    pub writable: bool,
+    pub ty: Ty,
+    pub initial: Initial,
+}
+
+#[derive(Default)]
+pub struct Data {
+    pub sections: [Vec<u8>; 2],
+    pub addresses: Vec<u64>,
+}
+
+impl Data {
+    pub fn place(items: &[Static], layouts: &Layouts, base: u64) -> Res<Self> {
+        let mut data = Self::default();
+        let mut offsets = Vec::new();
+        for item in items {
+            let ty = item.ty.value()?;
+            let seg = &mut data.sections[item.writable as usize];
+            let off = seg.len().next_multiple_of(layouts.align(ty) as usize);
+            let end = off + layouts.size(ty).max(1) as usize;
+            if end > 64 * 1024 * 1024 {
+                return Err("static segment exceeds 64 MiB".into());
+            }
+            seg.resize(end, 0);
+            offsets.push(off);
+        }
+        let bases = [
+            base,
+            (base + data.sections[0].len() as u64).next_multiple_of(crate::elf::PAGE),
+        ];
+        for (item, &off) in items.iter().zip(&offsets) {
+            data.addresses
+                .push(bases[item.writable as usize] + off as u64);
+        }
+        for (item, off) in items.iter().zip(offsets) {
+            let dest = &mut data.sections[item.writable as usize]
+                [off..off + layouts.size(item.ty) as usize];
+            write(layouts, &data.addresses, item.ty, dest, &item.initial)?;
+        }
+        Ok(data)
+    }
+}
+fn write(layouts: &Layouts, addresses: &[u64], ty: Ty, dst: &mut [u8], init: &Initial) -> Res<()> {
+    match init {
+        Initial::Bits(x) => {
+            ty.scalar()?;
+            dst.copy_from_slice(&x.to_le_bytes()[..dst.len()]);
+        }
+        Initial::Fields(fields) => {
+            if fields.len() != layouts.fields(ty)? {
+                return Err("wrong number of static fields".into());
+            }
+            for (i, v) in fields.iter().enumerate() {
+                let (offset, t) = layouts.field(ty, i)?;
+                let start = offset as usize;
+                write(
+                    layouts,
+                    addresses,
+                    t,
+                    &mut dst[start..start + layouts.size(t) as usize],
+                    v,
+                )?;
+            }
+        }
+        Initial::Repeat(count, item) => {
+            let (t, n) = layouts.array(ty)?;
+            if *count != n {
+                return Err("wrong static repeat length".into());
+            }
+            let stride = layouts.size(t) as usize;
+            if stride != 0 {
+                for d in dst.chunks_exact_mut(stride) {
+                    write(layouts, addresses, t, d, item)?;
+                }
+            }
+        }
+        Initial::Address(i, extra) => {
+            if !ty.pointer() {
+                return Err("expected static pointer destination".into());
+            }
+            let address = addresses.get(*i).ok_or("unresolved static reference")?;
+            dst.copy_from_slice(
+                &address
+                    .checked_add(*extra as u64)
+                    .ok_or("static offset overflow")?
+                    .to_le_bytes(),
+            );
+        }
+    }
+    Ok(())
+}

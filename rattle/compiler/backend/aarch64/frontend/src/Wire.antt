@@ -7,12 +7,41 @@ use RattleLanguage.Syntax as M
 from RattleA64.Layout use Words, describe
 from RattleA64.Specialize use instance, index_of, reachable
 from RattleDenotation.Program use Program
-from RattleLanguage.Types use Environment, a_const, lookup
+from RattleLanguage.Types use Environment, a_const, instantiate, lookup
 from RattleLanguage.Value use Callee
 from RattleReference.Prelude use
-    List, Option, [], flat_map, length, numbered, some, zero, ℕ, ◌++◌, ◌∷◌
+    List, Option, [], flat_map, length, numbered, position, some, zero, ℕ, if◌then◌else◌, ◌++◌, ◌==◌, ◌∷◌
 
-mod _ (ty : M.Ty → Words) (env : Environment) (callee : M.FunctionRef → Option ℕ) where
+abbrev static_index : Program → ℕ → Option ℕ
+static_index program id = position (λ (s : M.Static). s.id == id) program.statics
+
+mod _ (program : Program) where
+  abbrev mutual
+    constant : M.Constant → Words
+    constant (M.scalar_constant _ bits) = [ 0, bits ]
+    constant (M.aggregate_constant _ zero fields) = 1 ∷ constants fields
+    constant (M.repeat_constant _ count value) = 2 ∷ count ∷ constant value
+    constant (M.static_constant id offset) = elim (static_index program id) [
+      | some i ↦ [ 3, i, offset ]
+      | _ ↦ [ 999 ]
+    ]
+    constant _ = [ 999 ]
+
+    constants : M.Constants → Words
+    constants M.no_constants = [ 0 ]
+    constants (M.next_constant v rest) = 1 ∷ (constant v ++ constants rest)
+
+  abbrev data_item : M.Static → Words
+  data_item item =
+      let generics : M.Generics = record { parameter_count = 0; terms = item.terms } in
+      elim (instantiate program.declarations generics []) [
+        | some env ↦ (if item.writable then 1 else 0) ∷
+            (describe program.declarations env item.type ++ constant item.initial)
+        | _ ↦ [ 999 ]
+      ]
+
+mod _ (ty : M.Ty → Words) (env : Environment) (callee : M.FunctionRef → Option ℕ)
+      (address : ℕ → Option ℕ) where
   abbrev arg : M.Operand → Words
   arg (M.copy i) = [ 0, i ]
   arg (M.constant t n) = 1 ∷ (ty t ++ [ n ])
@@ -84,6 +113,10 @@ mod _ (ty : M.Ty → Words) (env : Environment) (callee : M.FunctionRef → Opti
     | some (a_const n) ↦ [ 1, 1, 64, n ]
     | _ ↦ [ 999 ]
   ]
+  expr (M.static_pointer id) = elim (address id) [
+    | some i ↦ [ 18, i ]
+    | _ ↦ [ 999 ]
+  ]
   expr _ = [ 999 ]
 
   abbrev mutual
@@ -120,12 +153,14 @@ definition program seen (i, target) = elim (instance program target) [
     let resolve = index_of program.declarations env seen in
     1 ∷ i ∷ 0 ∷ (tag f.result ++
         (length f.parameters ∷ length f.variables ∷
-         (flat_map tag (M.local_types f) ++ body tag env resolve f.body)))
+         (flat_map tag (M.local_types f) ++ body tag env resolve (static_index program) f.body)))
   | _ ↦ [ 999 ]
 ]
 
 abbrev pub encode : Program → ℕ → Words
 encode program main = elim (reachable program main) [
-  | some seen ↦ 2 ∷ 0 ∷ length seen ∷ flat_map (definition program seen) (numbered seen)
-  | _ ↦ [ 2, 0, 1, 999 ]
+  | some seen ↦ 3 ∷ 0 ∷ length program.statics ∷
+      (flat_map (data_item program) program.statics ++
+       (length seen ∷ flat_map (definition program seen) (numbered seen)))
+  | _ ↦ [ 3, 0, 0, 1, 999 ]
 ]

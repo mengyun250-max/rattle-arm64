@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Machine code and executable image generation for the experimental port.
 mod a64;
+mod data;
 mod elf;
 mod fp;
 mod frame;

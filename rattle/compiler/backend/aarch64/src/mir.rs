@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The numeric wire format originates in frontend/src/Wire.antt. Only the
 //! Rattle reference compiler can produce it. Unknown tags are hard errors.
+use crate::data::{Initial, Static};
 use crate::layout::{Kind, Layouts, Shape};
 use std::collections::BTreeMap;
 pub type Res<T> = Result<T, String>;
@@ -62,6 +63,7 @@ pub enum Expr {
     Address(Place),
     Construct(Ty, Vec<Arg>),
     Extract(usize, Arg),
+    Static(usize),
     Io(u64, Arg, Arg, Arg),
 }
 #[derive(Debug)]
@@ -90,6 +92,7 @@ pub struct Function {
 pub struct Program {
     pub main: u64,
     pub layouts: Layouts,
+    pub statics: Vec<Static>,
     pub functions: BTreeMap<u64, Function>,
 }
 
@@ -170,6 +173,28 @@ impl Reader<'_> {
             n => return Err(format!("unsupported place tag {n}")),
         })
     }
+    fn initial(&mut self, d: u32) -> Res<Initial> {
+        if d > 32 {
+            return Err("static initializer too deep".into());
+        }
+        Ok(match self.n()? {
+            0 => Initial::Bits(self.n()?),
+            1 => {
+                let mut fields = Vec::new();
+                loop {
+                    match self.n()? {
+                        0 => break,
+                        1 => fields.push(self.initial(d + 1)?),
+                        _ => return Err("invalid static fields".into()),
+                    }
+                }
+                Initial::Fields(fields)
+            }
+            2 => Initial::Repeat(self.word32()?, Box::new(self.initial(d + 1)?)),
+            3 => Initial::Address(self.idx()?, self.idx()?),
+            n => return Err(format!("unsupported static initializer {n}")),
+        })
+    }
     fn expr(&mut self) -> Res<Expr> {
         Ok(match self.n()? {
             1 => Expr::Use(self.arg()?),
@@ -185,6 +210,7 @@ impl Reader<'_> {
                 (0..self.count()?).map(|_| self.arg()).collect::<Res<_>>()?,
             ),
             17 => Expr::Extract(self.idx()?, self.arg()?),
+            18 => Expr::Static(self.idx()?),
             t => return Err(format!("unsupported MIR rvalue {t}")),
         })
     }
@@ -235,10 +261,23 @@ impl Reader<'_> {
 
 pub fn decode(words: &[u64]) -> Res<Program> {
     let mut s = Reader(words, Layouts::default());
-    if s.n()? != 2 {
+    if s.n()? != 3 {
         return Err("unsupported MIR wire version".into());
     }
     let main = s.n()?;
+    let mut statics = Vec::new();
+    for _ in 0..s.count()? {
+        let writable = match s.n()? {
+            0 => false,
+            1 => true,
+            _ => return Err("invalid static visibility".into()),
+        };
+        statics.push(Static {
+            writable,
+            ty: s.ty()?,
+            initial: s.initial(0)?,
+        });
+    }
     let mut functions = BTreeMap::new();
     for _ in 0..s.count()? {
         if s.n()? != 1 {
@@ -282,6 +321,7 @@ pub fn decode(words: &[u64]) -> Res<Program> {
         main,
         functions,
         layouts: s.1,
+        statics,
     })
 }
 
@@ -290,7 +330,7 @@ mod tests {
     use super::*;
     #[test]
     fn checks_header_and_truncation() {
-        let sample = [2, 5, 1, 1, 5, 0, 8, 0, 0, 2, 1, 8, 42, 0];
+        let sample = [3, 5, 0, 1, 1, 5, 0, 8, 0, 0, 2, 1, 8, 42, 0];
         assert!(decode(&sample).is_ok());
         for i in 0..sample.len() {
             assert!(decode(&sample[..i]).is_err());
