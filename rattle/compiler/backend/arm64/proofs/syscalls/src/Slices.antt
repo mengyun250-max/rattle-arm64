@@ -1,0 +1,52 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Recover the exact two frame blocks from the placement of the entire
+-- wrapper. Connect the PC *during* each step to the corresponding bytes.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌<◌, ◌≤◌
+from std.Path use subst, ◌≡◌
+from A64.Word use wrap, W
+from A64.Machine use Map
+from A64.MovePlan use Code, Empty, More, count, At, Placed
+from A64Calls.Frame use Window, start, finish, run
+
+abbrev pub append : Code → Code → Code
+append p Empty = p
+append p (More q w) = More (append p q) w
+
+pub length : (p q : Code) → count (append p q) ≡ count p + count q
+length p Empty = omega
+length p (More q w) = omega (length p q)
+
+pub cut : (m : Map) (a : ℕ) (p q : Code) → Placed m a (append p q) →
+    Placed m a p × Placed m (wrap (a + 4 * count p)) q
+cut m a p Empty at = (at, omega)
+cut m a p (More q w) at =
+    let earlier = cut m a p q at.0 in
+    let shift : wrap (a + 4 * count (append p q)) ≡
+            wrap (wrap (a + 4 * count p) + 4 * count q) = omega (length p q) in
+    (earlier.0, (earlier.1, subst (λ pc. At m pc w) shift at.1))
+
+-- Every transition must see the right word, including the final RET.
+abbrev pub Fetched : Map → ℕ → Window → Code → Type 0
+Fetched m b s Empty = s.pc < W
+Fetched m b s (More p w) = Fetched m b s p × At m (run b s p).pc w
+
+abbrev Positions : ℕ → Window → Code → Type 0
+Positions b s Empty = s.pc < W
+Positions b s (More p w) =
+    Positions b s p × ((run b s p).pc ≡ wrap (s.pc + 4 * count p))
+
+pub from_bytes : (m : Map) (b : ℕ) (s : Window) (p : Code) →
+    Positions b s p → Placed m s.pc p → Fetched m b s p
+from_bytes m b s Empty pos at = at
+from_bytes m b s (More p w) pos at =
+    (from_bytes m b s p pos.0 at.0, rw pos.1 at.1)
+
+pub opening : (m : Map) (b : ℕ) (s : Window) → s.pc + 36 ≤ W →
+    Placed m s.pc start → Fetched m b s start
+opening m b s ok = from_bytes m b s start
+    (((((((((omega, omega), omega), omega), omega), omega), omega), omega), omega), omega)
+
+pub closing : (m : Map) (b : ℕ) (s : Window) → s.pc + 40 ≤ W →
+    Placed m s.pc finish → Fetched m b s finish
+closing m b s ok = from_bytes m b s finish
+    ((((((((((omega, omega), omega), omega), omega), omega), omega), omega), omega), omega), omega)

@@ -463,7 +463,7 @@ def verify_constants(path, sites, work, report, negative):
         raise ValueError("report must not replace an input")
     elf = path.read_bytes()
     case, code = constant_input(elf, sites)
-    src = project_files(PROJECT / "constants", work / "constants")
+    src = project_files(PROJECT / "constants", work / "proof-constants")
     table = render(code, case)
     requests = constant_table(sites)
     (src / "Image.antt").write_text(table, encoding="utf-8")
@@ -614,6 +614,12 @@ CALL_REQUIRED = {
     "A64Calls.Arguments": {"decode_mov", "skip", "extend", "narrow"},
     "A64Calls.Direct": {"words", "possible", "tail", "size", "all_masks"},
     "A64Calls.Compat": {"size", "invoke", "registers", "checked_call", "checked_prefix"},
+    "A64Calls.Stack": {"access", "stored", "outside", "unaltered"},
+    "A64Calls.Frame": {"step", "run", "length"},
+    "A64Calls.Spill": {"opening", "contents", "absolute"},
+    "A64Calls.Restore": {"closing", "loaded", "vectors", "scalars", "preserved"},
+    "A64Calls.Slices": {"cut", "from_bytes", "opening", "closing"},
+    "A64Calls.Dispatch": {"split", "possible", "deliver", "execute"},
     "A64Calls.Sites": {"bind", "all"},
     "A64Calls.Image": {"file", "length", "image"},
     "A64Calls.Requests": {"sites", "target"},
@@ -630,7 +636,7 @@ def verify_calls(path, selected, work, report, negative):
     ranges = tuple((q["offset"], q["offset"] + q["span"]) for q in sites)
     case = Case("syscalls", "", entry, ranges, (), "")
     image = words(elf, case)
-    source = project_files(PROJECT / "syscalls", work / "syscalls")
+    source = project_files(PROJECT / "syscalls", work / "proof-syscalls")
     table = render(image, case)
     params = requests(target, sites)
     (source / "Image.antt").write_text(table, encoding="utf-8")

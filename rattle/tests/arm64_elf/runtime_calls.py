@@ -99,3 +99,4 @@ def mutations(sites):
     compat = next((q for q in sites if q["number"] == COMPAT), None)
     if compat:
         yield compat["offset"] + compat["span"] - 44, 1, "adapter BL"
+        yield compat["offset"] + compat["span"] - 24, 2, "vector restore register"

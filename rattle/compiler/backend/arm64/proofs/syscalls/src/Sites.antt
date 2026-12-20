@@ -2,7 +2,7 @@
 -- The requested number, width mask and function boundaries are supplied
 -- independently of the code. Bind those data to all actual words including
 -- the prefix, the system instruction or adapter call, and the final RET.
-from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌%◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌%◌, ◌<◌
 from native.Bool use eqb, leb, ltb
 from std.Bool use Bool, true, false, cond, ◌&&◌
 from std.List use List, [], ◌∷◌
@@ -12,9 +12,9 @@ from A64.Word use W
 from A64.Machine use Bank, State, Map
 from A64.MovePlan use Code, count, Placed
 from A64.ConstantSite use found, placed
-from A64Calls.Arguments use prefix, narrow, Correct
 use A64Calls.Direct as Direct
 use A64Calls.Compat as Compat
+use A64Calls.Dispatch as Dispatch
 
 pub record Site : Type 0 where
     pub offset : ℕ
@@ -47,9 +47,7 @@ Verified image t q =
     (q.number ≢ 65535 → (s : State) → s.pc ≡ m.base + q.offset →
         Direct.Issued env s q.mask q.number) ×
     (q.number ≡ 65535 → m.base + t < W →
-        Placed env (m.base + q.offset) (prefix q.mask 6) ×
-        Correct q.mask 6 (prefix q.mask 6) ×
-        Compat.Middle env q.offset q.mask q.model t))
+        Dispatch.Issued env q.offset q.mask q.model t))
 
 pub bind : (image : Bank) (t : ℕ) (q : Site) →
     checked image t q ≡ true → Verified image t q
@@ -78,10 +76,9 @@ bind image t q ok =
             let fit : m.base + Compat.caller q.offset q.mask + 4 < W =
                     omega (Compat.size q.offset q.mask q.model t) in
             let dest : t % 4 ≡ 0 = grind_qf only (right, take) in
-            (Compat.checked_prefix env q.offset q.mask q.model t words,
-             narrow q.mask 6 (omega),
-             Compat.checked_call env q.offset q.mask q.model t (grind_qf only (right))
-                fit target (omega) (grind_qf only (right, take), grind_qf only (right, take)) words)))
+            let middle = Compat.checked_call env q.offset q.mask q.model t (grind_qf only (right))
+                    fit target (omega) (grind_qf only (right, take), grind_qf only (right, take)) words in
+            Dispatch.execute env q.offset q.mask q.model t (omega) words middle))
 
 abbrev pub scan : Bank → ℕ → List Site → Bool
 scan image t [] = true

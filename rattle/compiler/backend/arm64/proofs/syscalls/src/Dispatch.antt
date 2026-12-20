@@ -1,0 +1,120 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The two instruction streams meet at the explicit C-call boundary.
+-- Prefix and MOVZ/BL use scalar execution. The 19 surrounding words use
+-- the SIMD-aware frame interpreter, each fetched at its actual PC.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌<◌, ◌≤◌
+from std.Bool use true, false
+from std.Logic use ◌⊎◌
+from std.Path use refl, ap, ◌≡◌, ◌∙◌
+from A64.Word use W, wrap
+from A64.Machine use State, Map, Bank, Next, run, put, allowed
+from A64.MovePlan use Code, More, count, Placed
+from A64Calls.Arguments use prefix, arg, narrow
+from A64Calls.Compat use save, number, bl, caller, program, jumped, registers, Middle
+from A64Calls.Stack use Room, Intact, unaltered, loc, view, access, outside
+from A64Calls.Frame use open_at, start, finish
+from A64Calls.Slices use cut, Fetched, opening, closing
+from A64Calls.Spill use saved, entered, spill, absolute
+use A64Calls.Spill as Spill
+from A64Calls.Restore use popped, back, preserved
+
+abbrev pub Reply : ℕ → State → Bank → State → State → Type 0
+Reply b z v t u = (u.pc ≡ t.r 30) × (u.sp ≡ t.sp) × (u.r 18 ≡ t.r 18) ×
+    Intact b (saved b z v).cells u.mem
+
+abbrev pub Deliver : Map → ℕ → State → Bank → State → Type 0
+Deliver m b z v t = (u : State) (q : Bank) → Reply b z v t u →
+    let w = back b u q in
+    Fetched m b (open_at b u q) finish × ((popped b u q).ok ≡ true) ×
+    (w.pc ≡ z.r 30) × (w.sp ≡ z.sp) ×
+    (w.r 6 ≡ u.r 0) × (w.r 18 ≡ z.r 18) × (w.mem ≡ u.mem) × (w.nzcv ≡ u.nzcv) ×
+    (w.r 29 ≡ z.r 29) × (w.r 30 ≡ z.r 30) × (w.r 0 ≡ z.r 0) ×
+    (w.r 1 ≡ z.r 1) × (w.r 2 ≡ z.r 2) × (w.r 4 ≡ z.r 4) × (w.r 5 ≡ z.r 5) ×
+    ((i : ℕ) → i < 16 → (popped b u q).lanes i ≡ v i)
+
+pub deliver : (m : Map) (b : ℕ) (z : State) (v : Bank) (t : State) →
+    z.sp ≡ b + 192 → t.sp ≡ b → t.r 18 ≡ z.r 18 →
+    t.r 30 + 40 ≤ W → Placed m (t.r 30) finish → Deliver m b z v t
+deliver m b z v t top low platform end bytes u q reply =
+    let pc = reply.0 in
+    let fetched = closing m b (open_at b u q) (omega) (rw pc bytes) in
+    let done = preserved b z v u q top (reply.1 ∙ low) (reply.2 ∙ platform) reply.3 in
+    (fetched, done.0, done.1, done.2, done.3, done.4, done.5, done.6, done.7,
+     done.8, done.9, done.10, done.11, done.12, done.13, done.14)
+
+-- The call boundary has replies for every raw return. The real adapter
+-- may also update memory, as long as the saved cells survive.
+pub possible : (m : Map) (b : ℕ) (z : State) (v : Bank) (n dst raw : ℕ) →
+    let t = jumped m (entered b z v) n dst in
+    (u : State) × Reply b z v t u × (u.r 0 ≡ raw)
+possible m b z v n dst raw =
+    let t = jumped m (entered b z v) n dst in
+    (record t { pc = t.r 30; r = put t.r 0 raw },
+     (refl, refl, refl, unaltered b z.mem (saved b z v).cells), refl)
+
+abbrev pub middle_code : ℕ → ℕ → ℕ → ℕ → Code
+middle_code a mask n dst =
+    More (More (save (prefix mask 6)) (number n)) (bl (caller a mask) dst)
+
+pub split : (m : Map) (a mask n dst : ℕ) →
+    Placed m (m.base + a) (program a mask n dst) →
+    let p = prefix mask 6 in
+    Placed m (m.base + a) p × Placed m (wrap (m.base + a + 4 * count p)) start ×
+    Placed m (wrap (m.base + a + 4 * count (middle_code a mask n dst))) finish
+split m a mask n dst at =
+    let f = cut m (m.base + a) (middle_code a mask n dst) finish at in
+    let g = cut m (m.base + a) (prefix mask 6) start f.0.0.0 in
+    (g.0, g.1, f.1)
+
+abbrev pub Issued : Map → ℕ → ℕ → ℕ → ℕ → Type 0
+Issued m a mask n dst =
+    (s : State) (v : Bank) (b : ℕ) → s.pc ≡ m.base + a → Room m b → s.sp ≡ b + 192 →
+    let p = prefix mask 6 in
+    (z : State) × (run m (count p) s ≡ Next z) × (z.sp ≡ s.sp) × (z.mem ≡ s.mem) ×
+    (z.nzcv ≡ s.nzcv) × ((i : ℕ) → z.r i ≡ arg mask 6 s.r i) ×
+    Fetched m b (open_at b z v) start × ((saved b z v).ok ≡ true) ×
+    ((saved b z v).lanes ≡ v) ×
+    (let w = entered b z v in
+     let t = jumped m w n dst in
+     (run m 2 w ≡ Next t) × (t.pc ≡ m.base + dst) × (t.r 6 ≡ n) ×
+     (t.r 30 ≡ m.base + caller a mask + 4) × (t.r 29 ≡ b) × (t.sp ≡ b) ×
+     (t.r 18 ≡ s.r 18) × ((i : ℕ) → i < 6 → t.r i ≡ arg mask 6 s.r i) ×
+     ((i : ℕ) → i < 24 → t.mem (loc b i) ≡ spill z.r v (view b s.mem) i) ×
+     ((i : ℕ) → i < 24 → (allowed m false (loc b i) ≡ true) ×
+        (allowed m true (loc b i) ≡ true) × (loc b i + 8 ≤ b + 192)) ×
+     ((a : ℕ) → (a < b) ⊎ (b + 192 ≤ a) → t.mem a ≡ s.mem a) ×
+     Deliver m b z v t)
+
+pub execute : (m : Map) (a mask n dst : ℕ) →
+    m.base + a + 4 * count (program a mask n dst) < W →
+    Placed m (m.base + a) (program a mask n dst) →
+    Middle m a mask n dst → Issued m a mask n dst
+execute m a mask n dst fit at pair s v b pc room top =
+    let p = prefix mask 6 in
+    let parts = split m a mask n dst at in
+    let first = (narrow mask 6 (omega)).1 m s (rw pc parts.0) in
+    let z = first.0 in
+    let pos : z.pc ≡ wrap (m.base + a + 4 * count p) = omega first.2 in
+    let origin : z.sp ≡ b + 192 = first.3 ∙ top in
+    let head = opening m b (open_at b z v) (omega) (rw pos parts.1) in
+    let push = Spill.opening b z v origin in
+    let w = entered b z v in
+    let t = jumped m w n dst in
+    let here : w.pc + 4 ≡ m.base + caller a mask = omega push.1 in
+    let base : t.sp ≡ b = push.2 in
+    let ret : t.r 30 ≡ m.base + caller a mask + 4 = omega in
+    let link : t.r 30 ≡ wrap (m.base + a + 4 * count (middle_code a mask n dst)) = omega in
+    let last : Placed m (t.r 30) finish = rw link parts.2 in
+    let frame : w.r ≡ put z.r 29 b = push.3 in
+    let platform : t.r 18 ≡ z.r 18 = ap (λ r. r 18) frame in
+    let reg : (i : ℕ) → i < 6 → t.r i ≡ arg mask 6 s.r i =
+        λ i ok. (registers m w n dst).7 i (omega) (omega) ∙ ap (λ r. r i) frame ∙
+              (grind_qf only (ok, first.6 i)) in
+    let slots : (i : ℕ) → i < 24 → t.mem (loc b i) ≡ spill z.r v (view b s.mem) i =
+        λ i ok. absolute b z v i ok ∙ ap (λ mem. spill z.r v (view b mem) i) first.4 in
+    (z, first.1, first.3, first.4, first.5, first.6, head, push.0, push.4,
+     (pair w here, refl, refl, ret, ap (λ r. r 29) frame, base,
+      platform ∙ first.6 18, reg, slots,
+      λ i small. access m b i room small,
+      λ a away. outside b z.mem (saved b z v).cells a away ∙ ap (λ mem. mem a) first.4,
+      deliver m b z v t origin base platform (omega) last))

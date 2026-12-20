@@ -1,0 +1,39 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Execute the nine real opening instructions. Save the caller, its
+-- argument registers and all sixteen halves of the eight Q registers.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌
+from native.Bool use eqb
+from std.Bool use true, cond
+from std.Path use refl, ◌≡◌
+from A64.Machine use Bank, State, put
+from A64Calls.Stack use loc, view, stored
+from A64Calls.Frame use Window, open_at, run, start, state
+
+abbrev pub saved : ℕ → State → Bank → Window
+saved b s q = run b (open_at b s q) start
+
+abbrev pub entered : ℕ → State → Bank → State
+entered b s q = state b s (saved b s q)
+
+abbrev pub spill : Bank → Bank → Bank → Bank
+spill x v old i =
+    cond (eqb i 0) (x 29) (cond (eqb i 1) (x 30) (
+    cond (eqb i 2) (x 0) (cond (eqb i 3) (x 1) (
+    cond (eqb i 4) (x 2) (cond (eqb i 5) (x 4) (
+    cond (eqb i 6) (x 5) (cond (eqb i 7) (old 7) (v (i - 8)))))))))
+
+pub opening : (b : ℕ) (s : State) (v : Bank) → s.sp ≡ b + 192 →
+    let w = saved b s v in
+    (w.ok ≡ true) × (w.pc ≡ s.pc + 36) × (w.sp ≡ b) ×
+    (w.regs ≡ put s.r 29 b) × (w.lanes ≡ v)
+opening b s v top = (grind_qf, omega, refl, refl, refl)
+
+pub contents : (b : ℕ) (s : State) (v : Bank) (i : ℕ) → i < 24 →
+    (saved b s v).cells i ≡ spill s.r v (view b s.mem) i
+contents b s v i small = grind_qf
+
+pub absolute : (b : ℕ) (s : State) (v : Bank) (i : ℕ) → i < 24 →
+    (entered b s v).mem (loc b i) ≡ spill s.r v (view b s.mem) i
+absolute b s v i small =
+    let held = stored b s.mem (saved b s v).cells i small in
+    rw (held, contents b s v i small) refl

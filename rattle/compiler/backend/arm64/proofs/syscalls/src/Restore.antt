@@ -1,0 +1,66 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Ten return-side instructions. Do not assume unchanged caller-saved
+-- registers or the original memory outside the 23 live frame cells.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from std.Bool use true
+from std.Logic use inl, inr
+from std.Path use refl, ◌≡◌, ◌∙◌
+from A64.Machine use State, Bank
+from A64Calls.Stack use view, Intact
+from A64Calls.Frame use Window, open_at, finish, run
+from A64Calls.Spill use saved, spill, contents
+
+abbrev pub popped : ℕ → State → Bank → Window
+popped b u q = run b (open_at b u q) finish
+
+-- A restore sequence has no stores. Keep the adapter's entire memory.
+abbrev pub back : ℕ → State → Bank → State
+back b u q =
+    let w = popped b u q in
+    record u { pc = w.pc; sp = w.sp; r = w.regs }
+
+pub closing : (b : ℕ) (u : State) (q : Bank) → u.sp ≡ b →
+    let w = popped b u q in
+    (w.ok ≡ true) × (w.cells ≡ view b u.mem) × (w.sp ≡ b + 192) ×
+    (w.pc ≡ w.regs 30) × (w.regs 6 ≡ u.r 0) × (w.regs 18 ≡ u.r 18)
+closing b u q top = (grind_qf, refl, omega, refl, refl, refl)
+
+pub loaded : (b : ℕ) (u : State) (q : Bank) (i : ℕ) → i < 16 →
+    (popped b u q).lanes i ≡ view b u.mem (i + 8)
+loaded b u q i small = grind_qf
+
+pub other : (b : ℕ) (u : State) (q : Bank) (i : ℕ) → 16 ≤ i →
+    (popped b u q).lanes i ≡ q i
+other b u q i large = grind_qf
+
+pub vectors : (b : ℕ) (s : State) (v : Bank) (u : State) (q : Bank) →
+    Intact b (saved b s v).cells u.mem → (i : ℕ) → i < 16 →
+    (popped b u q).lanes i ≡ v i
+vectors b s v u q live i small =
+    loaded b u q i small ∙ live (i + 8) (omega) (inr (omega)) ∙
+    contents b s v (i + 8) (omega) ∙ (grind_qf)
+
+pub scalars : (b : ℕ) (s : State) (v : Bank) (u : State) (q : Bank) →
+    Intact b (saved b s v).cells u.mem →
+    let w = back b u q in
+    (w.r 29 ≡ s.r 29) × (w.r 30 ≡ s.r 30) × (w.r 0 ≡ s.r 0) ×
+    (w.r 1 ≡ s.r 1) × (w.r 2 ≡ s.r 2) × (w.r 4 ≡ s.r 4) × (w.r 5 ≡ s.r 5)
+scalars b s v u q live =
+    let from_slot : (i : ℕ) → i < 7 → view b u.mem i ≡ spill s.r v (view b s.mem) i =
+        λ i valid. live i (omega) (inl valid) ∙ contents b s v i (omega) in
+    (from_slot 0 (omega), from_slot 1 (omega), from_slot 2 (omega), from_slot 3 (omega),
+     from_slot 4 (omega), from_slot 5 (omega), from_slot 6 (omega))
+
+pub preserved : (b : ℕ) (s : State) (v : Bank) (u : State) (q : Bank) →
+    s.sp ≡ b + 192 → u.sp ≡ b → u.r 18 ≡ s.r 18 → Intact b (saved b s v).cells u.mem →
+    let w = back b u q in
+    ((popped b u q).ok ≡ true) × (w.pc ≡ s.r 30) × (w.sp ≡ s.sp) ×
+    (w.r 6 ≡ u.r 0) × (w.r 18 ≡ s.r 18) × (w.mem ≡ u.mem) × (w.nzcv ≡ u.nzcv) ×
+    (w.r 29 ≡ s.r 29) × (w.r 30 ≡ s.r 30) × (w.r 0 ≡ s.r 0) ×
+    (w.r 1 ≡ s.r 1) × (w.r 2 ≡ s.r 2) × (w.r 4 ≡ s.r 4) × (w.r 5 ≡ s.r 5) ×
+    ((i : ℕ) → i < 16 → (popped b u q).lanes i ≡ v i)
+preserved b s v u q top bottom platform live =
+    let done = closing b u q bottom in
+    let x = scalars b s v u q live in
+    (done.0, done.3 ∙ x.1, omega done.2, done.4, done.5 ∙ platform, refl, refl,
+     x.0, x.1, x.2, x.3, x.4, x.5, x.6, vectors b s v u q live)

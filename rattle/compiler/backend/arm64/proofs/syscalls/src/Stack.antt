@@ -1,0 +1,52 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- A window of 24 aligned little-endian eight-byte cells. Indices are
+-- relative to the SP after the pre-indexed STP. Projecting and committing
+-- this window is independent of the rest of the adapter's memory.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+from native.Bool use leb, eqb, ltb
+from std.Bool use true, false, cond, ◌&&◌
+from std.Path use refl, ◌≡◌
+from std.Logic use ◌⊎◌
+from A64.Word use W
+from A64.Machine use Map, Bank, allowed
+
+abbrev pub Room : Map → ℕ → Type 0
+Room m b = (b % 16 ≡ 0) × (m.low ≤ b) × (b + 192 ≤ m.high) × (b + 192 < W)
+
+abbrev pub loc : ℕ → ℕ → ℕ
+loc b i = b + 8 * i
+
+pub access : (m : Map) (b i : ℕ) → Room m b → i < 24 →
+    (allowed m false (loc b i) ≡ true) × (allowed m true (loc b i) ≡ true) ×
+    (loc b i + 8 ≤ b + 192)
+access m b i room small = (grind_qf (room.0, room.1, room.2, room.3),
+    grind_qf (room.0, room.1, room.2, room.3), omega)
+
+abbrev pub view : ℕ → Bank → Bank
+view b mem i = mem (loc b i)
+
+abbrev pub commit : ℕ → Bank → Bank → Bank
+commit b mem cells a =
+    cond (leb b a && ltb a (b + 192) && eqb ((a - b) % 8) 0)
+        (cells ((a - b) / 8)) (mem a)
+
+pub stored : (b : ℕ) (mem cells : Bank) (i : ℕ) → i < 24 →
+    view b (commit b mem cells) i ≡ cells i
+stored b mem cells i ok =
+    let addr : (loc b i - b) / 8 ≡ i = omega in
+    let hit : leb b (loc b i) && ltb (loc b i) (b + 192) && eqb ((loc b i - b) % 8) 0 ≡ true =
+            grind_qf in
+    rw (addr, hit) refl
+
+pub outside : (b : ℕ) (mem cells : Bank) (a : ℕ) → (a < b) ⊎ (b + 192 ≤ a) →
+    commit b mem cells a ≡ mem a
+outside b mem cells a away = grind_qf
+
+-- Require that the callee preserves the saved cells. Contents outside
+-- the frame, and the unused padding at byte 56, are unconstrained.
+abbrev pub Intact : ℕ → Bank → Bank → Type 0
+Intact b cells mem = (i : ℕ) → i < 24 → (i < 7) ⊎ (7 < i) → view b mem i ≡ cells i
+
+pub unaltered : (b : ℕ) (mem cells : Bank) →
+    Intact b cells (commit b mem cells)
+unaltered b mem cells i ok other = stored b mem cells i ok

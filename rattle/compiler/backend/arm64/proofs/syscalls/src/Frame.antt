@@ -1,0 +1,87 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Small-step frame semantics for the exact instructions in the wrapper.
+-- Only signed-offset pairs with nonnegative displacements in the current
+-- frame are needed. Q registers use consecutive low/high 64-bit lanes.
+-- Precondition: little endian, SIMD enabled, accessible 192-byte window.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌/◌, ◌%◌
+from native.Bool use leb, ltb, eqb
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.Path use refl, ◌≡◌
+from A64.Machine use State, Bank, put
+from A64.MovePlan use Code, Empty, More, count
+from A64.Decode use rd, set, matches
+from A64Calls.Compat use save, restore
+from A64Calls.Stack use view, commit
+
+pub record Window : Type 0 where
+    pub pc : ℕ
+    pub sp : ℕ
+    pub regs : Bank
+    pub lanes : Bank
+    pub cells : Bank
+    pub ok : Bool
+
+abbrev pub open_at : ℕ → State → Bank → Window
+open_at b s q = record {
+    pc = s.pc; sp = s.sp; regs = s.r; lanes = q; cells = view b s.mem; ok = true
+}
+
+abbrev pub state : ℕ → State → Window → State
+state b s w = record s { pc = w.pc; sp = w.sp; r = w.regs; mem = commit b s.mem w.cells }
+
+abbrev pair : Bank → ℕ → ℕ → ℕ → Bank
+pair v i x y = put (put v i x) (i + 1) y
+
+abbrev transfer : Bool → Bool → ℕ → ℕ → ℕ → Window → Window
+transfer load vector i d e s =
+    let x = s.regs in
+    let v = s.lanes in
+    let c = s.cells in
+    let p = 2 * d in
+    let r = 2 * e in
+    cond vector
+        (cond load
+            (record s { lanes = pair (pair v p (c i) (c (i + 1))) r (c (i + 2)) (c (i + 3)) })
+            (record s { cells = pair (pair c i (v p) (v (p + 1))) (i + 2) (v r) (v (r + 1)) }))
+        (cond load
+            (record s { regs = put (put x d (c i)) e (c (i + 1)) })
+            (record s { cells = pair c i (x d) (x e) }))
+
+-- Each transition consumes one word from a Placed code sequence. Invalid
+-- encodings or an unexpected SP keep ok=false even after later writes.
+abbrev pub step : ℕ → Window → ℕ → Window
+step b s w =
+    let x = s.regs in
+    let d = rd w in
+    let e = w / 1024 % 32 in
+    let i = w / 32768 % 128 in
+    let load = set w 22 in
+    let next = record s { pc = s.pc + 4 } in
+    let a = record next { ok = s.ok && eqb s.sp b } in
+    let bad = record a { ok = false } in
+    cond (eqb w 0xa9b47bfd)
+        (record next { sp = b; cells = pair s.cells 0 (x 29) (x 30); ok = s.ok && eqb s.sp (b + 192) }) (
+    cond (eqb w 0xd65f03c0) (record next { pc = x 30 }) (
+        cond (eqb w 0x910003fd) (record a { regs = put x 29 s.sp }) (
+        cond (eqb w 0xaa0003e6) (record a { regs = put x 6 (x 0) }) (
+        cond (eqb w 0xa8cc7bfd)
+            (record a { sp = s.sp + 192; regs = put (put x 29 (s.cells 0)) 30 (s.cells 1) }) (
+        cond (eqb w 0xf9001be5) (record a { cells = put s.cells 6 (x 5) }) (
+        cond (eqb w 0xf9401be5) (record a { regs = put x 5 (s.cells 6) }) (
+        cond (matches w 0xff8003e0 0xad0003e0 && leb (2 * i + 4) 24)
+            (transfer load true (2 * i) d e a) (
+        cond (matches w 0xff8003e0 0xa90003e0 && leb (i + 2) 24 && ltb d 31 && ltb e 31)
+            (transfer load false i d e a) bad))))))))
+
+abbrev pub run : ℕ → Window → Code → Window
+run b s Empty = s
+run b s (More p w) = step b (run b s p) w
+
+abbrev pub start : Code
+start = save Empty
+
+abbrev pub finish : Code
+finish = restore Empty
+
+pub length : (count start ≡ 9) × (count finish ≡ 10)
+length = (refl, refl)
