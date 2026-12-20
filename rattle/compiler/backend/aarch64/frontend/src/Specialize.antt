@@ -8,9 +8,10 @@ from RattleLanguage.Options use bind, traverse
 use RattleLanguage.Syntax as M
 from RattleLanguage.Types use Concrete, Declarations, Environment, instantiate, lookup
 from RattleLanguage.Value use Callee, same_callee
+from RattleReference.Tries use Trie, at, change, empty
 from RattleReference.Prelude use
-    List, Option, [], any, distinct, filter, filter_map, none, not, position, reverse, some, suc, zero, ℕ,
-    ◌++◌, ◌∷◌
+    List, Option, [], filter_map, find, none, reverse, some, suc, zero, ℕ,
+    ◌++◌, ◌%◌, ◌==◌, ◌∷◌
 
 abbrev known_arg : Environment → M.GenericArg → Option Concrete
 known_arg env (M.known i) = lookup env i
@@ -47,41 +48,82 @@ mod _ {A : Type 0} (visit : M.Statement → List A) where
 abbrev references : M.Body → List M.FunctionRef
 references = in_body (elim [ M.call _ f _ ↦ [ f ] | _ ↦ [] ])
 
-abbrev pub instance : Program → Callee → Option (M.Function × Environment)
-instance program target =
-    bind (program.functions target.id) λ f.
-    bind (instantiate program.declarations f.generics target.generic_args)
-        λ env. some (f, env)
-
 abbrev pub Instance : Type 0
 Instance = M.Function × Environment
 
+-- Synthetic ids can nest and exceed 64 bits. Bound the path length in
+-- RattleReference.Tries, then compare the full id and concrete arguments.
+abbrev key : ℕ → ℕ
+key id = id % 65521
+
+abbrev pub Keys : Type 0
+Keys = Trie (Callee × ℕ)
+
+abbrev slot : Keys → Callee → Option ℕ
+slot seen target =
+    bind (find (λ pair. same_callee target pair.0) (at seen (key target.id)))
+        λ pair. some pair.1
+
+pub record Queue : Type 0 where
+  pub seen : Keys
+  pub count : ℕ
+  pub later : List Callee
+
+-- First occurrence wins. The next breadth-first layer is accumulated
+-- backwards, so adding an edge never copies the already discovered prefix.
+abbrev enqueue : Queue → List Callee → Queue
+enqueue q [] = q
+enqueue q (target ∷ rest) = elim (slot q.seen target) [
+  | some _ ↦ enqueue q rest
+  | none ↦
+    let keys = change (λ old. (target, q.count) ∷ old) q.seen (key target.id) in
+    enqueue (record { seen = keys; count = suc q.count; later = target ∷ q.later }) rest
+]
+
+-- Many instances (notably slice and iterator code) have the same generic
+-- MIR body. Translate it once, keeping distinct environments at each use.
+abbrev Bodies : Type 0
+Bodies = Trie (ℕ × M.Function)
+
+abbrev fetch : Program → Bodies → ℕ → Option (Bodies × M.Function)
+fetch program cache id =
+    elim (find (λ pair. pair.0 == id) (at cache (key id))) [
+      | some pair ↦ some (cache, pair.1)
+      | none ↦ bind (program.functions id)
+          λ f. some (change (λ old. (id, f) ∷ old) cache (key id), f)
+    ]
+
 pub data Search : Type 0 where
-  found : List Callee → List Instance → Search
+  found : Keys → List Instance → Search
   unavailable : ℕ → Search
   out_of_fuel : Search
 
--- Only newly discovered instances are visited. Recursive edges and duplicate
--- calls resolve to an existing index. Refuse runaway polymorphic recursion.
--- Keep the function and environment when they first become available.
--- Global collection and encoding can then use the same specialization.
-abbrev discover : Program → ℕ → List Callee → List Instance → List Callee → Search
-discover _ _ seen done [] = found seen (reverse done)
-discover _ zero _ _ (_ ∷ _) = out_of_fuel
-discover program (suc fuel) seen done (target ∷ rest) =
-    elim (instance program target) [
+abbrev discover : Program → ℕ → Bodies → Queue → List Instance → List Callee → Search
+discover _ _ _ q done [] = found q.seen (reverse done)
+discover _ zero _ _ _ (_ ∷ _) = out_of_fuel
+discover program (suc fuel) bodies q done (target ∷ rest) =
+    elim (fetch program bodies target.id) [
       | none ↦ unavailable target.id
-      | some (f, env) ↦
-        let uses = filter_map (resolve program.declarations env) (references f.body) in
-        let fresh = filter (λ item. not (any (same_callee item) seen)) (distinct same_callee uses) in
-        discover program fuel (seen ++ fresh) ((f, env) ∷ done) (rest ++ fresh)
+      | some (cache, f) ↦
+        elim (instantiate program.declarations f.generics target.generic_args) [
+          | none ↦ unavailable target.id
+          | some env ↦
+            let uses = filter_map (resolve program.declarations env) (references f.body) in
+            let more = enqueue q uses in
+            let visited = (f, env) ∷ done in
+            elim rest [
+              | [] ↦ discover program fuel cache (record more { later = [] }) visited (reverse more.later)
+              | first ∷ rest2 ↦ discover program fuel cache more visited (first ∷ rest2)
+            ]
+        ]
     ]
 
 abbrev pub reachable : Program → ℕ → Search
 reachable program main =
     let start : Callee = record { id = main; generic_args = [] } in
-    discover program 2048 [ start ] [] [ start ]
+    let q = enqueue (record { seen = empty; count = 0; later = [] }) [ start ] in
+    discover program 2048 empty (record q { later = [] }) [] [ start ]
 
 abbrev pub index_of :
-    Declarations → Environment → List Callee → M.FunctionRef → Option ℕ
-index_of decl env seen ref = bind (resolve decl env ref) λ target. position (same_callee target) seen
+    Declarations → Environment → Keys → M.FunctionRef → Option ℕ
+index_of decl env seen ref = bind (resolve decl env ref) (slot seen)

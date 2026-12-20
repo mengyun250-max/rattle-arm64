@@ -10,10 +10,9 @@ from RattleA64.Layout use Words, describe
 from RattleA64.Globals use complete
 from RattleReference.Names.Items use Items, item
 from RattleA64.Indexed use Index, owner
-from RattleA64.Specialize use Instance, index_of, reachable, found, unavailable, out_of_fuel
+from RattleA64.Specialize use Instance, Keys, index_of, reachable, found, unavailable, out_of_fuel
 from RattleDenotation.Program use Program
 from RattleLanguage.Types use Environment, a_const, instantiate, lookup
-from RattleLanguage.Value use Callee
 from RattleReference.Prelude use
     List, Option, [], flat_map, length, none, numbered, position, some, ℕ, if◌then◌else◌, ◌<◌, ◌%◌, ◌/◌, ◌++◌, ◌+◌, ◌==◌, ◌∷◌
 
@@ -268,7 +267,7 @@ mod _ (ty : M.Ty → Words) (env : Environment) (callee : M.FunctionRef → Opti
     arms (M.otherwise b) = 0 ∷ body b
     arms (M.arm keys b rest) = 1 ∷ length keys ∷ (keys ++ body b ++ arms rest)
 
-abbrev definition : Program → List ℕ → List Callee → (ℕ × Instance) → Words
+abbrev definition : Program → List ℕ → Keys → (ℕ × Instance) → Words
 definition program locals seen (i, (f, env)) =
     let tag = describe program.declarations env in
     let resolve = index_of program.declarations env seen in
@@ -282,7 +281,7 @@ encode items index base main declared = elim (reachable base main) [
     | some (program, locals) ↦
         4 ∷ 0 ∷ (length program.statics + length locals) ∷
           (flat_map (data_item program) program.statics ++ flat_map (tls_item program) locals ++
-           (length seen ∷ flat_map (definition program locals seen) (numbered instances)))
+           (length instances ∷ flat_map (definition program locals seen) (numbered instances)))
     | _ ↦ [ 4, 0, 0, 1, 997 ]
   ]
   | out_of_fuel ↦ [ 4, 0, 0, 1, 998 ]
