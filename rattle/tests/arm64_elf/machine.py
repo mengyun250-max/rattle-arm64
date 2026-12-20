@@ -47,7 +47,8 @@ CASES = {
          (0xc058, 0x400, "A64.Process"), (0xc14c, 0x1000, "A64.Guard"),
          (0xc1ac, 32, "A64.Trace"), (0xc0ec, 0x20000000, "A64.Startup"),
          (0x4008, 1, "A64.Startup"), (0xc534, 0x1000, "A64.Allocation"),
-         (0xc23c, 18, "A64.Platform"), (0xc33c, 0x10000, "A64.Override")),
+         (0xc23c, 18, "A64.Platform"), (0xc33c, 0x10000, "A64.Override"),
+         (0xc424, 0x1000000, "A64.Copy")),
         "entry to exit_group(7) in 264 steps under the stated syscall responses"),
     "minimum": Case(
         "minimum", "arm64_min", 0xc120,
@@ -77,6 +78,8 @@ REQUIRED = {
     "A64.Patch": {"jump_to", "jump_if", "call_to"},
     "A64.Platform": {"allocator", "allocator_effect", "allocator_step", "program", "select_min",
                      "wide_and_syscall", "preserve"},
+    "A64.Byte": {"lane", "stored", "unchanged", "fits"},
+    "A64.Copy": {"once", "tail", "argv", "no_read", "no_write"},
     "A64.Override": {"override_64k", "exact_fit", "undersized", "zero_size"},
     "A64.Guard": {"enter", "refuse"},
     "A64.Process": {"arguments", "to_helper"},
