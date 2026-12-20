@@ -1,0 +1,100 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, true, false, cond, not, beq, ◌&&◌
+from std.Path use refl, ◌∙◌, ◌≡◌
+from A64.Word use H, W, wrap
+
+-- Architectural PSTATE bits after AddWithCarry. Arithmetic on the signed
+-- value is expressed by its order-preserving key: move the sign bit to
+-- the opposite half. Neither carry nor overflow is a signed comparison.
+pub record Flags : Type 0 where
+    pub n : Bool
+    pub z : Bool
+    pub c : Bool
+    pub v : Bool
+
+abbrev pub as_bit : Bool → ℕ
+as_bit b = cond b 1 0
+
+abbrev pub add_word : ℕ → ℕ → ℕ → Bool → ℕ
+add_word h x y carry = (x + y + as_bit carry) % (h + h)
+
+abbrev pub arithmetic : ℕ → ℕ → ℕ → Bool → Flags
+arithmetic h x y carry =
+    let r = add_word h x y carry in
+    let a = leb h x in
+    let b = leb h y in
+    let neg = leb h r in
+    record {
+      n = neg;
+      z = eqb r 0;
+      c = leb (h + h) (x + y + as_bit carry);
+      v = beq a b && not (beq a neg);
+    }
+
+-- CMP Xn,Xm is SUBS XZR,Xn,Xm: x + NOT(y) + 1.
+abbrev pub cmp : ℕ → ℕ → Flags
+cmp x y = arithmetic H x (W - 1 - y) true
+
+abbrev pub test_pair : Flags → ℕ → Bool
+test_pair f pair =
+    cond (eqb pair 0) f.z (
+    cond (eqb pair 1) f.c (
+    cond (eqb pair 2) f.n (
+    cond (eqb pair 3) f.v (
+    cond (eqb pair 4) (f.c && not f.z) (
+    cond (eqb pair 5) (beq f.n f.v) (
+    cond (eqb pair 6) (beq f.n f.v && not f.z) true))))))
+
+-- A64 ConditionHolds, including the exceptional encoding 1111.
+abbrev pub holds : Flags → ℕ → Bool
+holds f code =
+    let pass = test_pair f (code / 2) in
+    cond (eqb (code % 2) 1 && not (eqb code 15)) (not pass) pass
+
+abbrev pub invert : ℕ → ℕ
+invert code = code / 2 * 2 + (1 - code % 2)
+
+pub opposite : (f : Flags) (code : ℕ) → code < 14 → holds f (invert code) ≡ not (holds f code)
+opposite f code valid =
+    let pair : invert code / 2 ≡ code / 2 = omega in
+    let odd : invert code % 2 ≡ 1 - code % 2 = omega in
+    grind_qf only (pair, odd, valid, not_twice (test_pair f (code / 2)))
+  where
+    not_twice : (b : Bool) → not (not b) ≡ b
+    not_twice true = refl
+    not_twice false = refl
+
+pub always : (f : Flags) → (holds f 14 ≡ true) × (holds f 15 ≡ true)
+always f = (refl, refl)
+
+abbrev pub signed_key : ℕ → ℕ
+signed_key x = wrap (x + H)
+
+pub subtraction : (x y : ℕ) → x < W → y < W →
+    add_word H x (W - 1 - y) true ≡ wrap (x + W - y)
+subtraction x y a b = omega
+
+pub eq : (x y : ℕ) → x < W → y < W → holds (cmp x y) 0 ≡ eqb x y
+eq x y a b = grind_qf
+
+pub hs : (x y : ℕ) → x < W → y < W → holds (cmp x y) 2 ≡ leb y x
+hs x y a b = grind_qf
+
+pub hi : (x y : ℕ) → x < W → y < W → holds (cmp x y) 8 ≡ ltb y x
+hi x y a b = grind_qf (eq x y a b, hs x y a b)
+
+pub ge : (x y : ℕ) → x < W → y < W →
+    holds (cmp x y) 10 ≡ leb (signed_key y) (signed_key x)
+ge x y a b = grind_qf
+
+pub gt : (x y : ℕ) → x < W → y < W →
+    holds (cmp x y) 12 ≡ ltb (signed_key y) (signed_key x)
+gt x y a b = grind_qf (eq x y a b, ge x y a b)
+
+pub guard_pass : (x y : ℕ) → x < H → y ≤ x → holds (cmp x y) 10 ≡ true
+guard_pass x y a b = ge x y (omega) (omega) ∙ grind_qf
+
+pub guard_fail : (x y : ℕ) → y < H → x < y → holds (cmp x y) 10 ≡ false
+guard_fail x y a b = ge x y (omega) (omega) ∙ grind_qf

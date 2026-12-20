@@ -1,0 +1,108 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Partial A64 decoder. Reserved encodings and all forms not modelled below
+-- stop execution. Operands come from the fetched word, never a disassembler.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, bit_and
+from native.Bool use eqb, ltb
+from std.Bool use Bool, true, false, cond, not, ◌&&◌
+from A64.Relocation use page_field
+
+pub data Inst : Type 0 where
+    Bad : Inst
+    Nop : Inst
+    Direct : Bool → ℕ → Inst                    -- link, imm26
+    Conditional : ℕ → ℕ → Inst                  -- condition, imm19
+    CompareZero : Bool → Bool → ℕ → ℕ → Inst    -- X/W, nonzero, Rt, imm19
+    TestBit : Bool → ℕ → ℕ → ℕ → Inst           -- nonzero, Rt, bit, imm14
+    Indirect : Bool → ℕ → Inst                  -- link, Rn
+    Return : ℕ → Inst
+    Page : ℕ → ℕ → Inst                         -- ADRP Rd, imm21
+    MoveZ : ℕ → ℕ → ℕ → Inst                    -- Rd, imm16, place
+    MoveK : ℕ → ℕ → ℕ → Inst
+    MoveR : Bool → ℕ → ℕ → Inst                 -- ORR {X,W}d, ZR, Rm
+    Offset : Bool → ℕ → ℕ → ℕ → Inst            -- SUB/ADD Xd|SP, Xn|SP, imm
+    RegOp : Bool → Bool → ℕ → ℕ → ℕ → Inst     -- sub, S, Rd, Rn, Rm, no shift
+    CarryOp : Bool → Bool → ℕ → ℕ → ℕ → Inst   -- SBC/ADC, S, Rd, Rn, Rm
+    MaskByte : ℕ → ℕ → Inst                     -- AND Wd,Wn,#0xff
+    PairSP : Bool → ℕ → ℕ → ℕ → Inst            -- LDP post/STP pre, Rt, Rt2, imm7
+    Unscaled : Bool → ℕ → ℕ → ℕ → Inst          -- LDUR/STUR X, Rt, Rn, imm9
+    Scaled : Bool → ℕ → ℕ → ℕ → Inst            -- LDR/STR X, Rt, Rn, imm12
+    ReadFlags : ℕ → Inst
+    FlipBit29 : ℕ → ℕ → Inst                    -- EOR Wd,Wn,#0x20000000
+    WriteFlags : ℕ → Inst
+    Supervisor : ℕ → Inst
+    Breakpoint : ℕ → Inst
+
+abbrev pub rd : ℕ → ℕ
+rd w = w % 32
+
+abbrev pub rn : ℕ → ℕ
+rn w = w / 32 % 32
+
+abbrev pub rm : ℕ → ℕ
+rm w = w / 65536 % 32
+
+abbrev pub set : ℕ → ℕ → Bool
+set w i = eqb (w / 2 ^ i % 2) 1
+
+abbrev pub matches : ℕ → ℕ → ℕ → Bool
+matches w m op = eqb (bit_and w m) op
+
+abbrev pub imm16 : ℕ → ℕ
+imm16 w = w / 32 % 65536
+
+abbrev pub lane : ℕ → ℕ
+lane w = 2 ^ (16 * (w / 2097152 % 4))
+
+abbrev pub system : ℕ → Inst
+system w =
+    cond (eqb w 0xd503201f) Nop (
+    cond (matches w 0xffffffe0 0xd53b4200) (ReadFlags (rd w)) (
+    cond (matches w 0xffffffe0 0xd51b4200) (WriteFlags (rd w)) (
+    cond (matches w 0xffe0001f 0xd4000001) (Supervisor (imm16 w)) (
+    cond (matches w 0xffe0001f 0xd4200000) (Breakpoint (imm16 w)) Bad))))
+
+abbrev pub memory : ℕ → Inst
+memory w =
+    let d = rd w in
+    let n = rn w in
+    let d2 = w / 1024 % 32 in
+    let pair = w / 32768 % 128 in
+    cond (matches w 0xffc003e0 0xa98003e0) (PairSP false d d2 pair) (
+    cond (matches w 0xffc003e0 0xa8c003e0 && not (eqb d d2)) (PairSP true d d2 pair) (
+    cond (matches w 0xffa00c00 0xf8000000) (Unscaled (set w 22) d n (w / 4096 % 512)) (
+    cond (matches w 0xff800000 0xf9000000) (Scaled (set w 22) d n (w / 1024 % 4096)) (
+    system w))))
+
+abbrev pub integer : ℕ → Inst
+integer w =
+    let d = rd w in
+    let n = rn w in
+    let m = rm w in
+    let imm = (w / 1024 % 4096) * cond (set w 22) 4096 1 in
+    cond (matches w 0xbf800000 0x91000000) (Offset (set w 30) d n imm) (
+    cond (matches w 0x9fe0fc00 0x8b000000) (RegOp (set w 30) (set w 29) d n m) (
+    cond (matches w 0x9fe0fc00 0x9a000000) (CarryOp (set w 30) (set w 29) d n m) (
+    cond (matches w 0xff800000 0xd2800000) (MoveZ d (imm16 w) (lane w)) (
+    cond (matches w 0xff800000 0xf2800000) (MoveK d (imm16 w) (lane w)) (
+    cond (matches w 0x7fe0ffe0 0x2a0003e0) (MoveR (set w 31) d m) (
+    cond (matches w 0xfffffc00 0x12001c00 && not (eqb d 31)) (MaskByte d n) (
+    cond (matches w 0xfffffc00 0x52030000 && not (eqb d 31)) (FlipBit29 d n) (
+    cond (matches w 0x9f000000 0x90000000) (Page d (page_field w)) (
+    memory w)))))))))
+
+abbrev pub control : ℕ → Inst
+control w =
+    let displacement = w / 32 % 524288 in
+    cond (eqb (w / 67108864) 5) (Direct false (w % 67108864)) (
+    cond (eqb (w / 67108864) 37) (Direct true (w % 67108864)) (
+    cond (eqb (w / 16777216) 84 && not (set w 4)) (Conditional (w % 16) displacement) (
+    cond (matches w 0x7e000000 0x34000000) (CompareZero (set w 31) (set w 24) (rd w) displacement) (
+    cond (matches w 0x7e000000 0x36000000)
+        (TestBit (set w 24) (rd w) (w / 524288 % 32 + w / 2147483648 * 32) (w / 32 % 16384)) (
+    cond (matches w 0xfffffc1f 0xd61f0000) (Indirect false (rn w)) (
+    cond (matches w 0xfffffc1f 0xd63f0000) (Indirect true (rn w)) (
+    cond (matches w 0xfffffc1f 0xd65f0000) (Return (rn w)) (
+    integer w))))))))
+
+abbrev pub decode : ℕ → Inst
+decode w = cond (ltb w 4294967296) (control w) Bad

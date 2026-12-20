@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # Use the original proof steps, once per process. This checks a MIR contract.
 # The semantics and program statement come from the upstream Linux model.
-# No ARM64 machine-code theorem follows from this check.
+# RATTLE_ARM64_MACHINE=1 also checks the linked BL-to-trap slice in AnTT.
+# It proves no general MIR-to-ELF translation theorem.
 set -euo pipefail
 if (( $# == 0 )); then
     echo "Run from rattle/ with the path to the complete rattle compiler" >&2
@@ -48,6 +49,9 @@ plain=(--crate-name arm64_contract --target aarch64-android --threads 1)
 grep -Fx 'returned 7' "$out/exit-status"
 "${runner[@]}" build --unproved "${plain[@]}" --output "$out/contract-exe" \
     "arm64_contract=$testdir/src/main.rt"
+if [[ ${RATTLE_ARM64_MACHINE:-0} == 1 ]]; then
+    python3 tests/arm64_elf/machine.py --elf "$out/contract-exe" --report "$out/arm64-slice.json"
+fi
 status=0
 "$out/contract-exe" || status=$?
 if [[ $status != 7 ]]; then
