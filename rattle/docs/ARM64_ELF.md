@@ -1,4 +1,4 @@
-# Rattle ARM64 ELF 移植与 0.19.1 构建工具
+# Rattle ARM64 ELF 移植与 0.19.2 机器码证明
 
 这是一个独立维护的移植版本。起点为 [Anthropic Rattle 3237c149](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56)，
 A64 指令编码、汇编器和构建调度参考了 [punnerud/rattle 的 arm64-macos 分支 cb2ebf0f](https://github.com/punnerud/rattle/tree/cb2ebf0f7f3bf5e59cddfd7fcca5cf2bfb5372b7)。
@@ -7,7 +7,7 @@ A64 指令编码、汇编器和构建调度参考了 [punnerud/rattle 的 arm64-
 ## 直接使用
 
 两个发行包的目标均为 `aarch64-android`，包含同一个 Rattle 编译器入口、匹配的 7 个标准库模块、
-例程和可以从源码重建编译器的 `bin/rattle-bootstrap`。Android 包使用 Bionic 和 `/system/bin/linker64`。
+独立证明检查器 `bin/antt`、例程和可以从源码重建编译器的 `bin/rattle-bootstrap`。Android 包使用 Bionic 和 `/system/bin/linker64`。
 静态包使用 musl，适用于没有 Android 动态加载器的 ARM64 Linux 开发环境。
 移动端需将压缩包解到允许执行的终端私有目录。使用可信来源的代码。
 
@@ -259,6 +259,56 @@ bash bootstrap/arm64-elf.sh verify
 | 生成宿主 | Android 与 Linux musl 版本均与 0.19.0 逐字节一致。Android 通过开发环境的 AOSP 加载器启动 |
 
 移植沿用 ARM64 种子。上游仅适用于 x86-64 的 AnTT 首轮自举和 x86 优化阶段没有移入 ARM64 流程。
+
+## 0.19.2 机器码证明
+
+[独立 AnTT 工程](../compiler/backend/arm64/proofs/README.md)直接从 ELF64 文件取指。
+它检查了三个程序的具体启动与退出路径，也在符号输入下证明了取小、加减、栈保护、参数复制、
+相对重定位、原子比较交换和 `write` 的寄存器交接。构建脚本保留 0.19.1 的续编机制与原始引导种子。
+本版重建了 58 个模块的引导编译器、210 个模块的命令行编译器和 7 个标准库模块。
+源码指纹为 `4c492c8f1c6a60a0`。发行包同时提供从本仓库 `antt/` 构建的命令行检查器。
+检查器使用原版工作区的 release 配置，启用 `antt-elab/rattle-elf-host` 以识别加载的二进制文件。
+
+新增的 [MIR 语义工程](../compiler/backend/arm64/proofs/refinement) 使用 Rattle 本身的
+`Grammar.function`、`Items.function_of` 和 `run_function`。它检查两份验证过的全程序 MIR 中的三个函数，
+还有来自标准库和调用程序逐库 MIR 的四个函数。后一组没有整个源码程序的合约证明。
+另有一类可变化的程序，允许将返回字节设为 0 到 255。对每个值均证明了从最后的 `BL`
+到退出或栈陷阱的行为，并将机器码返回值与读取出的 MIR 函数返回值联系起来。
+
+在 `rattle/` 中使用本版 SDK 检查真实链接结果。只读检查已有 ELF 的办法见上面的工程说明。
+
+```sh
+python3 tests/arm64_elf/machine.py --case all --sdk "$SDK" --report arm64.json
+```
+
+参考 [Android 的 arm64-v8a ABI](https://developer.android.com/ndk/guides/abis) 和
+[LLVM 的 ShadowCallStack 说明](https://clang.llvm.org/docs/ShadowCallStack.html)，
+Android 平台保留寄存器 `x18`。旧编译器生成的启动辅助函数有 49 条指令引用了 `x18` 或 `w18`。
+指定 CPU 后，旧工具链单用 `-ffixed-x18` 仍会生成这些引用。
+[生成器](../compiler/backend/runtime/arm64_linux/embed.py)显式启用 `+reserve-x18`，
+在汇编前检查寄存器，并且只汇编已检查的文本。AnTT 对重新链接的 ELF 再检查一次。
+旧文件因包含被禁止的操作数而无法通过本版检查。使用旧种子引导的项目应使用新编译器重新生成目标程序。
+
+从同一个仓库检查其他本版 Rattle 程序的启动 ABI。请将 `APP` 设置为实际应用的路径。
+
+```sh
+ANTT="$SDK/bin/antt" python3 tests/arm64_elf/machine.py --case startup --elf "$APP" --report startup.json
+```
+
+### 本次开发环境验证
+
+- 三份 ELF 分别检查 329、376、1,978 个指令位置。机器码层 40 个模块共 961 项声明，
+  语义层 15 个模块共 93 项声明。计数包含定义与定理。检查禁用缓存，无外加公理和未填写目标。
+  机器码层启用 `nat`，语义层还使用原生 `char`、`string`。29 处 ELF 变异和 2 处 MIR 变异分别被拒绝。
+- 返回 255 的合约、MIR 解释、原生执行和两个文件的一致性检查均通过。翻转立即数的一位会使
+  `Instance.exact_word` 失败。另对 0 和 128 做了原生执行检查。
+- 在 Sculta-Rattle `e231cde` 的新 ARM64 原生 CLI 入口 `0xa32a0` 检查了 316 个启动指令位置。
+  旧 CLI 未通过，新 CLI 通过。替入一条使用 `w18` 的指令也被拒绝。
+  此结论仅涉及指定启动位置、调用辅助函数和返回后的退出约定，不覆盖建模算法。
+- `contract` 与 `minimum` 的源码检查、`verdict --mir` 与 MIR 解释通过。三个真实目标程序在 ARM64 开发环境均返回 7。
+  通过 AOSP 加载器运行的 Android 编译器与 Linux musl 编译器生成了相同的 `contract` ELF。
+- 第三份 ELF 的 AnTT 路径和独立 Unicorn 2.1.4 模拟都在 10,385 步后到达退出请求。复验无需 Unicorn。
+  没有连接用户手机进行测试，也没有证明 Android 内核会按示例应答。
 
 ## 证明与限制
 

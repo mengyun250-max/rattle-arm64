@@ -1,4 +1,4 @@
-# Rattle for Android ARM64 · 0.19.1
+# Rattle for Android ARM64 · 0.19.2
 
 [中文构建与验证说明](rattle/docs/ARM64_ELF.md) · [引导包和校验值](https://github.com/mengyun250-max/rattle-arm64/tree/aarch64-seed-v0.19.0/rattle/bootstrap/prebuilt) · [汇编器](rattle/compiler/backend/arm64/assembler/src) · [ELF 链接器](rattle/compiler/backend/link/src/arm64_elf.rt) · [系统调用](rattle/compiler/backend/runtime/src/arm64_linux.rt)
 
@@ -8,8 +8,25 @@
 Android 是默认目标，普通程序由编译器自己链接为静态 PIE，带 C 导入或导出的程序
 输出可交给 NDK 的 ELF 目标文件。源码和引导过程见[移植说明](rattle/docs/ARM64_ELF.md)。
 
-**当前限制**　编译可执行文件要显式使用 `--unproved`。ARM64 机器码尚无正确性证明。
-优化和快速后端仍依赖 x86-64，ARM64 使用基线后端。只处理可信源码。
+**证明范围**　生成 ARM64 可执行文件仍需显式使用 `--unproved`。本版增加了三份链接后 ELF 的独立证明。
+任意 MIR 到 ARM64 机器码的语义保持证明仍在开发中。优化和快速后端仍依赖 x86-64，ARM64 使用基线后端。只处理可信源码。
+
+### 0.19.2 机器码证明与 Android 启动修复
+
+AnTT 直接检查从三个 ELF 提取的字节。在指定系统调用应答下，三个程序均从入口走到
+`exit_group(7)`。另外证明了任意 `u64` 的取小、任意 `u128` 的回绕加减、参数复制、
+相对重定位和一次原子比较交换。启动辅助代码已重新生成，避开 Android 保留的 `x18`。
+复验工具还直接读取七个 MIR 函数记录，用 Rattle 原版函数语义核对执行结果。
+对固定代码形状的 `main`，结论覆盖全部 256 种字节常量。可用 `--case startup --elf 应用路径`
+检查其他 Rattle 应用的启动寄存器及退出约定。
+
+在仓库的 `rattle/` 目录中使用本版 SDK 复验。命令中的 `SDK` 指向解压后含 `bin` 和 `lib` 的目录。
+
+```sh
+python3 tests/arm64_elf/machine.py --case all --sdk "$SDK" --report arm64.json
+```
+
+[可证明的结论、假设、反例与复验方法](rattle/compiler/backend/arm64/proofs/README.md) · [移植记录](rattle/docs/ARM64_ELF.md#0192-机器码证明)
 
 ### 0.19.1 新增断点续编
 
