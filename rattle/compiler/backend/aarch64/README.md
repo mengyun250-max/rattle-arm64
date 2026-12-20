@@ -315,8 +315,10 @@ It does not open external modules, expand macros, check types or verify
 contracts. The compiler still uses the reference front end. This command
 is a separate port of part of the upstream compiler.
 
-On the Linux ARM64 development host the 0.17 build produced 1,598
-function instances, 11,509,190 bytes of MIR and a 2,349,984 byte ELF.
+On the Linux ARM64 development host the 0.18 build produced 1,598
+function instances, 11,509,190 bytes of MIR and a 2,347,768 byte ELF.
+Two 64-instance pages hit the stack budget and succeeded when split.
+The maximum reported worker RSS was 5,678 MiB for this staged build.
 Checking Sculta-Rattle `e6a02c60fc92` reports 23 items including the
 function-local `use` and 17 function bodies. The parser itself accepts
 no command line options and needs only stdin.
@@ -361,7 +363,8 @@ ELF 程序。请只编译可信源码，并显式传入 `--unproved`。目前可
 `bin/rattle-parse < 文件.rt` 使用移植的原版词法和语法解析器检查单个文件。
 它不展开宏，不进行类型、借用和契约检查。语法错误会报告行号和字节位置。
 0.18 新增 Linux 线程创建、独立的线程局部存储、时钟和休眠调用。
-两套后端均可运行上游 `std::thread::join` 示例。编译驱动仍使用上游 AnTT 前端。`bin/rattle-aarch64` 保留 Rust 后端和更多选项。
+两个后端都能运行上游 `std::thread::join` 示例和编译器线程池，支持逐字节掩码选择及向量转数组。
+编译驱动仍使用上游 AnTT 前端。`bin/rattle-aarch64` 保留 Rust 后端和更多选项。
 完整标准库、完整编译器自举和 ARM 机器码证明仍待完成。
 
 ## Distributing a Linux ARM64 build
@@ -392,8 +395,10 @@ ELF writer in the distribution, append these arguments to that command.
         --native-driver /tmp/native-driver --native-std /tmp/stage \
         --query-worker tools/queries/target/release/rattle-antt-query
 
-Add `--compiler-index "$work/compiler"` to package the extended index and
-its compiler library sources. The optional `--parser "$work/rattle-parse"`
+Add `--compiler-index "$work/compiler"` to package the syntax index and
+its library sources. Use `--compiler-index "$work/support"` instead
+to include the second group of compiler crates. The staged cache must
+match the supplied index. The optional `--parser "$work/rattle-parse"`
 includes the standalone tool. To ship trusted normal forms for this index,
 use `--compiler-cache "$work/parser-cache"`. The two manifests, source
 paths, table sizes and cache keys are computed independently.
@@ -832,10 +837,13 @@ limit. Source-level programs can reach the normalization and memory limits
 before reaching that many instances.
 The native mode does not persist intermediate results.
 
-The 0.17 staged build of Sculta-Rattle `e6a02c60fc92` used 1,498 library
-items and emitted 1,573 function instances (2,751,221 bytes of MIR). The
-1,825,672 byte executable matched the 0.16 one exactly. The comparison
-with the reference CLI covered 11 OBJ files and a rejected input.
+The 0.18 staged build of Sculta-Rattle `e6a02c60fc92` used 1,498 library
+items and emitted 1,573 function instances (2,751,221 bytes of MIR).
+The 1,823,456 byte executable had SHA-256
+`5e3ebc58331c814be7a611eeb49f57edeca6fa51a0e2d8f5f02f3370431937ff`.
+The 11 sample OBJ files matched the reference CLI byte for byte, and
+the invalid box had the same exit code of 2. The peak reported
+worker RSS for this staged build was 5,039 MiB.
 
 
 In the 0.11 release Sculta-Rattle e6a02c60fc92 produced 1,416 function instances using 1,363
