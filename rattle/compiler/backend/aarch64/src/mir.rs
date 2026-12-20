@@ -14,6 +14,9 @@ impl Ty {
     pub fn bits(self) -> u32 {
         (self.0 % 100) as u32
     }
+    pub fn integer(self) -> bool {
+        matches!(self.0, 8 | 16 | 32 | 64 | 108 | 116 | 132 | 164)
+    }
     pub fn signed(self) -> bool {
         self.0 >= 100 && self.0 < 200
     }
@@ -82,6 +85,9 @@ pub enum Expr {
     Atomic(Action, bool, Ty, Arg),
     Fence,
     Yield,
+    Select(Ty, Arg, Arg, Arg),
+    Prefetch(Arg),
+    Exposed(Arg),
 }
 #[derive(Debug)]
 pub enum Stmt {
@@ -258,9 +264,11 @@ impl Reader<'_> {
     fn expr(&mut self) -> Res<Expr> {
         Ok(match self.n()? {
             1 => Expr::Use(self.arg()?),
-            t @ (2 | 3 | 13 | 14 | 23..=27) => Expr::Unary(t, self.ty()?, self.arg()?),
+            t @ (2 | 3 | 13 | 14 | 23..=27 | 45 | 47..=52) => {
+                Expr::Unary(t, self.ty()?, self.arg()?)
+            }
             4 => Expr::Binary(self.n()?, self.n()?, self.ty()?, self.arg()?, self.arg()?),
-            t @ (5..=7 | 15) => Expr::Cast(t, self.ty()?, self.ty()?, self.arg()?),
+            t @ (5..=7 | 15 | 44 | 53) => Expr::Cast(t, self.ty()?, self.ty()?, self.arg()?),
             t @ (8 | 9) => Expr::Size(self.ty()?, t == 9),
             10 => Expr::Load(self.place(0)?),
             11 => Expr::Address(self.place(0)?),
@@ -307,6 +315,17 @@ impl Reader<'_> {
             }
             41 => Expr::Fence,
             42 => Expr::Yield,
+            43 => Expr::Select(self.ty()?, self.arg()?, self.arg()?, self.arg()?),
+            46 => Expr::Prefetch(self.arg()?),
+            54 => Expr::Exposed(self.arg()?),
+            901 => return Err("missing static initializer".into()),
+            902 => return Err("missing thread-local object".into()),
+            903 => return Err("unsupported wide integer operation".into()),
+            904 => return Err("unsupported intrinsic or system call".into()),
+            905 | 906 => return Err("unsupported generic layout query".into()),
+            907 => return Err("unsupported function pointer".into()),
+            908 => return Err("unsupported witness table pointer".into()),
+            909 => return Err("unsupported unary operation".into()),
             t => return Err(format!("unsupported MIR rvalue {t}")),
         })
     }

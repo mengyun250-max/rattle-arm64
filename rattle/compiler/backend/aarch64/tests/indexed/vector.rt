@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: Apache-2.0
+use alloc::vec::Vec;
+
+// Exercise the original Vec, its growth path and the upstream bump allocator.
+fn main() -> u8 {
+    let mut values = Vec::new_in(bump::PerThread);
+    let mut i = 0u8;
+    while i < 57 {
+        values.push(i);
+        i += 1;
+    }
+    if values.len() != 57 || values.capacity() < values.len() { return 1; }
+    let last = unsafe { values.remove_last() };
+    if values.len() != 56 { return 2; }
+    last
+}

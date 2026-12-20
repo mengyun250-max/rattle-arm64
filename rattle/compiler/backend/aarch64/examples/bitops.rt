@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: Apache-2.0
+use core::intrinsics::{abs, black_box, count_ones, leading_zeros, reverse_bits,
+    rotate_left, rotate_right, select, swap_bytes, trailing_zeros, transmute, wrapping_abs};
+
+fn main() -> u8 {
+    let a = black_box(129u8);
+    if leading_zeros(a) != 0 || trailing_zeros(0u16) != 16 { return 1; }
+    if leading_zeros(8i16) != 12 || trailing_zeros(-8i32) != 3 { return 2; }
+    if count_ones(-2i8) != 7 || count_ones(4294967295u64) != 32 { return 3; }
+    if swap_bytes(4660u16) != 13330 || reverse_bits(1u32) != 2147483648 { return 4; }
+    if rotate_left(a, 17) != 3 || rotate_right(a, 1) != 192 { return 5; }
+    if rotate_left(1u64, 63) != 9223372036854775808 || rotate_right(-2i16, 32) != -2 { return 6; }
+    let min = -127i8 - 1;
+    if abs(-3i64) != 3 || wrapping_abs(min) != min { return 7; }
+    let bytes = unsafe { transmute::<u16, [u8; 2]>(513) };
+    let other = [7u8, 8u8];
+    let pair = select(a == 0, other, bytes);
+    if unsafe { transmute::<[u8; 2], u16>(pair) } != 513 { return 8; }
+    let n = &a as *const u8 as usize;
+    let p = n as *const u8;
+    select(unsafe { *p } == a, 59, 9)
+}

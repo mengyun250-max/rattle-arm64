@@ -28,6 +28,38 @@ pub mod process {
 pub trait Clone { fn clone(&self) -> Self; }
 // Signatures adapted from library/core/src/intrinsics.rt (Anthropic PBC).
 pub mod intrinsics {
+    #[intrinsic = "select"]
+    pub fn select<T>(condition: bool, if_true: T, if_false: T) -> T;
+    #[intrinsic = "transmute"]
+    pub unsafe fn transmute<From, To>(value: From) -> To;
+    #[intrinsic = "black_box"]
+    pub fn black_box<T>(value: T) -> T;
+    #[intrinsic = "wrapping_abs"]
+    pub fn wrapping_abs<T>(value: T) -> T;
+    #[intrinsic = "saturating_add"]
+    pub fn saturating_add<T>(left: T, right: T) -> T;
+    #[intrinsic = "saturating_sub"]
+    pub fn saturating_sub<T>(left: T, right: T) -> T;
+    #[intrinsic = "saturating_mul"]
+    pub fn saturating_mul<T>(left: T, right: T) -> T;
+    #[intrinsic = "swap_bytes"]
+    pub fn swap_bytes<T>(value: T) -> T;
+    #[intrinsic = "reverse_bits"]
+    pub fn reverse_bits<T>(value: T) -> T;
+    #[intrinsic = "rotate_left"]
+    pub fn rotate_left<T>(value: T, amount: u32) -> T;
+    #[intrinsic = "rotate_right"]
+    pub fn rotate_right<T>(value: T, amount: u32) -> T;
+    #[intrinsic = "count_ones"]
+    pub fn count_ones<T>(value: T) -> T;
+    #[intrinsic = "leading_zeros"]
+    #[lang = "leading_zeros"]
+    pub fn leading_zeros<T>(value: T) -> T;
+    #[intrinsic = "trailing_zeros"]
+    pub fn trailing_zeros<T>(value: T) -> T;
+    #[intrinsic = "saturating_cast"]
+    #[lang = "saturating_cast"]
+    pub fn saturating_cast<From, To>(value: From) -> To;
     #[intrinsic = "copy_bytes"]
     pub unsafe fn copy_bytes<T>(target: *mut T, source: *const T, bytes: usize);
     #[intrinsic = "copy_nonoverlapping"]

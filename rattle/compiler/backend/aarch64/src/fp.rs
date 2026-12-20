@@ -156,3 +156,10 @@ pub fn convert(a: &mut Assembler, trap: Label, src: Ty, dst: Ty, kind: u64) -> R
     a.cond(NE, trap);
     Ok(())
 }
+
+// AArch64 FCVTZ saturates at the selected integer width and gives zero
+// for NaN. The caller handles smaller integer destinations after conversion.
+pub fn saturating(a: &mut Assembler, src: Ty, dst: Ty) {
+    to_fp(a, src, 16, 9);
+    a.emit((if dst.signed() { 0x9e380209 } else { 0x9e390209 }) | width(src));
+}

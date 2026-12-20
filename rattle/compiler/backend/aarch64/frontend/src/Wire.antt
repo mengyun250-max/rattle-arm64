@@ -95,6 +95,10 @@ mod _ (ty : M.Ty → Words) (env : Environment) (callee : M.FunctionRef → Opti
   binary (M.minimum m) = [ 19, mode m ]
   binary (M.maximum m) = [ 20, mode m ]
   binary M.copy_sign = [ 21, 0 ]
+  binary M.rotate_left = [ 22, 0 ]
+  binary M.rotate_right = [ 23, 0 ]
+  binary M.bit_nand = [ 24, 0 ]
+  binary M.three_way = [ 25, 0 ]
   binary _ = [ 999, 0 ]
 
   abbrev rounding : Rounding → ℕ
@@ -155,11 +159,11 @@ mod _ (ty : M.Ty → Words) (env : Environment) (callee : M.FunctionRef → Opti
   expr (M.intrinsic M.with_addr [ ptr, n ]) = 21 ∷ (arg ptr ++ arg n)
   expr (M.static_pointer id) = if id == input_bounds_id then [ 19 ] else elim (address id) [
     | some i ↦ [ 18, i ]
-    | _ ↦ [ 999 ]
+    | _ ↦ [ 901 ]
   ]
   expr (M.thread_local_pointer id) = elim (tls id) [
     | some i ↦ [ 18, i ]
-    | _ ↦ [ 999 ]
+    | _ ↦ [ 902 ]
   ]
   expr (M.intrinsic (M.repeat t) [ value ]) = 22 ∷ (ty t ++ arg value)
   expr (M.unary (M.to_whole M.strict how) t a) = rounding how ∷ (ty t ++ arg a)
@@ -180,6 +184,26 @@ mod _ (ty : M.Ty → Words) (env : Environment) (callee : M.FunctionRef → Opti
       40 ∷ order o ∷ (ty t ++ arg p ++ arg x ++ arg y)
   expr (M.intrinsic M.fence []) = [ 41 ]
   expr (M.intrinsic M.spin_loop []) = [ 42 ]
+  expr (M.intrinsic (M.select t) [ test, a, b ]) = 43 ∷ (ty t ++ arg test ++ arg a ++ arg b)
+  expr (M.intrinsic (M.transmute s t) [ a ]) = 44 ∷ (ty s ++ ty t ++ arg a)
+  expr (M.intrinsic (M.black_box t) [ a ]) = 45 ∷ (ty t ++ arg a)
+  expr (M.intrinsic M.prefetch [ p ]) = 46 ∷ arg p
+  expr (M.unary M.leading_zeros t a) = 47 ∷ (ty t ++ arg a)
+  expr (M.unary M.trailing_zeros t a) = 48 ∷ (ty t ++ arg a)
+  expr (M.unary M.count_ones t a) = 49 ∷ (ty t ++ arg a)
+  expr (M.unary M.swap_bytes t a) = 50 ∷ (ty t ++ arg a)
+  expr (M.unary M.reverse_bits t a) = 51 ∷ (ty t ++ arg a)
+  expr (M.unary (M.abs M.wrapping) t a) = 52 ∷ (ty t ++ arg a)
+  expr (M.saturating_cast s t a) = 53 ∷ (ty s ++ ty t ++ arg a)
+  expr (M.intrinsic M.expose_provenance [ p ]) = 20 ∷ arg p
+  expr (M.intrinsic M.with_exposed_provenance [ n ]) = 54 ∷ arg n
+  expr (M.intrinsic (M.wide _ _) _) = [ 903 ]
+  expr (M.intrinsic _ _) = [ 904 ]
+  expr (M.size_from _) = [ 905 ]
+  expr (M.align_from _) = [ 906 ]
+  expr (M.function_pointer _) = [ 907 ]
+  expr (M.table_pointer _) = [ 908 ]
+  expr (M.unary _ _ _) = [ 909 ]
   expr _ = [ 999 ]
 
   abbrev mutual

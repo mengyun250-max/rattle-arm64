@@ -213,7 +213,30 @@ impl Lower<'_> {
     fn assign(&mut self, i: usize, e: &Expr) -> Res<()> {
         let dst = self.local(i)?;
         match *e {
-            Expr::Use(x) => Self::require(self.arg(x, 9)?, dst)?,
+            Expr::Select(t, test, left, right) => {
+                Self::require(dst, t)?;
+                Self::require(self.arg(test, 11)?, Ty(1))?;
+                Self::require(self.arg(left, 9)?, t)?;
+                Self::require(self.arg(right, 10)?, t)?;
+                // For aggregates, select the address before the normal copy.
+                self.a.emit(0xf100017f); // cmp x11,#0
+                self.a.emit(0x9a8a1129); // csel x9,x9,x10,ne
+            }
+            Expr::Prefetch(ptr) => {
+                Self::require(dst, Ty(0))?;
+                self.pointer(ptr, 9)?;
+                self.a.emit(0xf9800120); // prfm pldl1keep,[x9]
+            }
+            Expr::Use(x) => {
+                let source = self.arg(x, 9)?;
+                if source.pointer() && dst.pointer() {
+                    if source == Ty(364) && dst == Ty(464) {
+                        self.a.cbz(9, self.trap);
+                    }
+                } else {
+                    Self::require(source, dst)?;
+                }
+            }
             Expr::Size(t, align) => {
                 Self::require(dst, Ty(64))?;
                 t.value()?;
@@ -294,6 +317,12 @@ impl Lower<'_> {
             Expr::Addr(ptr) => {
                 Self::require(dst, Ty(64))?;
                 self.pointer(ptr, 9)?;
+            }
+            Expr::Exposed(n) => {
+                // The native, unoptimized runtime represents pointers by address.
+                // This does not establish that the address is safe to access.
+                Self::require(dst, Ty(364))?;
+                Self::require(self.arg(n, 9)?, Ty(64))?;
             }
             Expr::WithAddr(ptr, n) => {
                 if !dst.pointer() {
@@ -404,7 +433,9 @@ impl Lower<'_> {
             Expr::Unary(op, t, x) => {
                 Self::require(t, dst)?;
                 Self::require(self.arg(x, 9)?, t)?;
-                if t.float() {
+                if op == 45 {
+                    // black_box has no observable effect in this unoptimized backend.
+                } else if t.float() {
                     fp::unary(self.a, self.trap, t, op)?;
                 } else {
                     match op {
@@ -414,6 +445,16 @@ impl Lower<'_> {
                             self.check_width(t);
                         }
                         3 => self.a.emit(0xaa2903e9), // mvn
+                        13 | 52 if t.signed() => {
+                            self.a.emit(0xf100013f); // cmp x9,#0
+                            self.a.emit(0xda89a529); // cneg x9,x9,lt
+                            if op == 13 {
+                                self.a.emit(0xf100013f);
+                                self.a.cond(LT, self.trap);
+                                self.check_width(t);
+                            }
+                        }
+                        47..=51 => self.bit_unary(t, op)?,
                         _ => return Err(format!("unsupported integer unary {op}")),
                     }
                 }
@@ -421,10 +462,19 @@ impl Lower<'_> {
             Expr::Binary(op, mode, t, x, y) => {
                 Self::require(self.arg(x, 9)?, t)?;
                 let rhs = self.arg(y, 10)?;
-                if !matches!(op, 9 | 10) {
+                if !matches!(op, 9 | 10 | 22 | 23) {
                     Self::require(rhs, t)?;
                 }
-                Self::require(dst, if (11..=16).contains(&op) { Ty(1) } else { t })?;
+                Self::require(
+                    dst,
+                    if (11..=16).contains(&op) {
+                        Ty(1)
+                    } else if op == 25 {
+                        Ty(108)
+                    } else {
+                        t
+                    },
+                )?;
                 self.binary(op, mode, t)?;
             }
             Expr::Fused(t, x, y, z) => {
@@ -437,7 +487,26 @@ impl Lower<'_> {
             Expr::Cast(kind, src, to, x) => {
                 Self::require(self.arg(x, 9)?, src)?;
                 Self::require(to, dst)?;
-                if kind == 7 {
+                if kind == 44 {
+                    let layouts = &self.program.layouts;
+                    if layouts.size(src) != layouts.size(to) {
+                        return Err("transmute changes size".into());
+                    }
+                    if src.aggregate() && !to.aggregate() {
+                        self.a.emit(0xaa0903ea); // mov x10,x9
+                        self.read_at(to)?;
+                    } else if !src.aggregate() && to.aggregate() {
+                        frame::address(self.a, 10, self.frame.homes[i]);
+                        return self.write_at(src);
+                    }
+                } else if kind == 53 {
+                    if src.float() {
+                        fp::saturating(self.a, src, to);
+                        self.clamp(if to.signed() { Ty(164) } else { Ty(64) }, to)?;
+                    } else {
+                        self.clamp(src, to)?;
+                    }
+                } else if kind == 7 {
                     if src.bits() != to.bits() {
                         return Err("bit cast changes size".into());
                     }
@@ -465,9 +534,111 @@ impl Lower<'_> {
         self.a.emit(0xb13ffc1f); // cmn x0,#4095
         self.a.emit(0x9a9f3009); // csel x9,x0,xzr,lo
     }
+    // Keep the input sign extended for signed comparisons. Once a negative
+    // number has been clamped to zero, both interpretations agree.
+    fn clamp(&mut self, src: Ty, dst: Ty) -> Res<()> {
+        if !src.integer() || !dst.integer() {
+            return Err("expected integers for clamp".into());
+        }
+        if src.signed() && (!dst.signed() || src.bits() > dst.bits()) {
+            let low = if dst.signed() {
+                u64::MAX << (dst.bits() - 1)
+            } else {
+                0
+            };
+            self.a.imm(11, low);
+            self.a.emit(0xeb0b013f); // cmp x9,x11
+            self.a.emit(0x9a89b169); // csel x9,x11,x9,lt
+        }
+        let magnitude = |t: Ty| t.bits() - u32::from(t.signed());
+        if magnitude(src) > magnitude(dst) {
+            self.a.imm(11, (1u64 << magnitude(dst)) - 1);
+            self.a.emit(0xeb0b013f);
+            self.a
+                .emit(if src.signed() { 0x9a89c169 } else { 0x9a898169 }); // gt / hi
+        }
+        Ok(())
+    }
+    fn bit_unary(&mut self, t: Ty, op: u64) -> Res<()> {
+        if !t.integer() {
+            return Err("expected integer for bit operation".into());
+        }
+        let padding = 64 - t.bits();
+        normalize(self.a, 9, Ty(t.bits() as u16));
+        if op == 49 {
+            self.a.emit(0x9e670130); // fmov d16,x9
+            self.a.emit(0x0e205a10); // cnt v16.8b,v16.8b
+            self.a.emit(0x0e31ba10); // addv b16,v16.8b
+            self.a.emit(0x0e013e09); // umov w9,v16.b[0]
+            return Ok(());
+        }
+        if op != 47 {
+            self.a.emit(if op == 50 { 0xdac00d29 } else { 0xdac00129 }); // rev or rbit
+            if padding != 0 {
+                self.a.emit(0xd340fd29 | padding << 16); // lsr x9,x9,#padding
+            }
+        }
+        if matches!(op, 47 | 48) {
+            self.a.emit(0xdac01129); // clz x9,x9
+            if padding != 0 {
+                self.a.emit(0xd1000129 | padding << 10); // subtract padding, even on zero
+            }
+        }
+        Ok(())
+    }
+    fn saturating_integer(&mut self, op: u64, t: Ty) -> Res<()> {
+        if !t.integer() || !matches!(op, 1..=3) {
+            return Err("unsupported saturating arithmetic".into());
+        }
+        let instruction = match op {
+            1 => 0xab0a0129, // adds
+            2 => 0xeb0a0129, // subs
+            _ => 0x9b0a7d29, // mul
+        };
+        if !t.signed() && op == 2 {
+            self.a.emit(instruction);
+            self.a.emit(0x9a8933e9); // csel x9,xzr,x9,cc
+            return Ok(());
+        }
+        if t.bits() < 64 {
+            // Even the full product of two 32-bit inputs fits in a register.
+            self.a.emit(instruction);
+            return self.clamp(if t.signed() { Ty(164) } else { Ty(64) }, t);
+        }
+        if t.signed() {
+            // On signed overflow, the sign of the first operand chooses
+            // which endpoint to use, except that a product uses both signs.
+            if op == 3 {
+                self.a.emit(0xca0a012b); // eor x11,x9,x10
+                self.a.emit(0x937ffd6b); // asr x11,x11,#63
+            } else {
+                self.a.emit(0x937ffd2b); // asr x11,x9,#63
+            }
+            self.a.imm(12, i64::MAX as u64);
+            self.a.emit(0xca0c016b); // eor x11,x11,x12
+        } else {
+            self.a.imm(11, u64::MAX);
+        }
+        if op == 3 {
+            self.a
+                .emit(if t.signed() { 0x9b4a7d2c } else { 0x9bca7d2c }); // smulh/umulh
+            self.a.emit(instruction);
+            self.a
+                .emit(if t.signed() { 0xeb89fd9f } else { 0xf100019f }); // compare high half
+            self.a.emit(0x9a891169); // csel x9,x11,x9,ne
+        } else {
+            self.a.emit(instruction);
+            self.a
+                .emit(if t.signed() { 0x9a896169 } else { 0x9a892169 }); // vs / cs
+        }
+        Ok(())
+    }
     fn binary(&mut self, op: u64, mode: u64, t: Ty) -> Res<()> {
         if t.float() {
             return fp::binary(self.a, self.trap, t, op, mode);
+        }
+        if mode == 2 {
+            return self.saturating_integer(op, t);
         }
         if mode > 1 {
             return Err(format!("unsupported operator {op} for {t:?}, mode {mode}"));
@@ -590,6 +761,32 @@ impl Lower<'_> {
                     self.a.emit(0x9a9f07e9 | ((cc ^ 1) << 12));
                 }
             }
+            22 | 23 if t.integer() => {
+                if op == 22 {
+                    self.a.emit(0xcb0a03ea);
+                } // neg x10,x10
+                if t.bits() == 64 {
+                    self.a.emit(0x9aca2d29); // ror x9,x9,x10
+                } else {
+                    normalize(self.a, 9, Ty(t.bits() as u16));
+                    self.a.imm(11, (t.bits() - 1).into());
+                    self.a.emit(0x8a0b014a); // and x10,x10,x11
+                    self.a.imm(11, t.bits().into());
+                    self.a.emit(0xcb0a016b); // sub x11,x11,x10
+                    self.a.emit(0x9acb212b); // lsl x11,x9,x11
+                    self.a.emit(0x9aca2529); // lsr x9,x9,x10
+                    self.a.emit(0xaa0b0129); // orr x9,x9,x11
+                }
+            }
+            24 => {
+                self.a.emit(0x8a0a0129); // and x9,x9,x10
+                self.a.emit(0xaa2903e9); // mvn x9,x9
+            }
+            25 => {
+                self.a.emit(0xeb0a013f);
+                self.a.emit(if signed { 0x9a9fd7eb } else { 0x9a9f97eb }); // cset x11,gt/hi
+                self.a.emit(if signed { 0xda9fa169 } else { 0xda9f2169 }); // csinv x9,x11,xzr,ge/hs
+            }
             _ => return Err(format!("unsupported MIR binary operator {op}")),
         }
         Ok(())
@@ -597,9 +794,15 @@ impl Lower<'_> {
     fn statements(&mut self, code: &Body) -> Res<()> {
         for stmt in code {
             match stmt {
-                Stmt::Assign(i, e) => self.assign(*i, e)?,
+                Stmt::Assign(i, e) => self
+                    .assign(*i, e)
+                    .map_err(|why| format!("local {i}: {why}"))?,
                 Stmt::Return(v) => {
                     let ty = self.func.result;
+                    if ty == Ty(500) {
+                        self.a.jump(self.trap);
+                        break;
+                    }
                     Self::require(self.arg(*v, 0)?, ty)?;
                     if ty.float() {
                         fp::to_fp(self.a, ty, 0, 0);
@@ -666,6 +869,16 @@ impl Lower<'_> {
                             Self::require(self.arg(arg, x)?, t)?;
                             x += 1;
                         }
+                    }
+                    if target.result == Ty(500) {
+                        // An uninhabited result has no value to materialize.
+                        // Prevent fall-through even if the callee ever returns.
+                        if self.func.locals.get(*dst) != Some(&target.result) {
+                            return Err("invalid destination for diverging call".into());
+                        }
+                        self.a.call(self.labels[f]);
+                        self.a.jump(self.trap);
+                        break;
                     }
                     Self::require(self.local(*dst)?, target.result)?;
                     if target.result.aggregate() {

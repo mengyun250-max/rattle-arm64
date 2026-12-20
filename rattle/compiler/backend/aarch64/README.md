@@ -40,6 +40,10 @@ If you move the binary, set `RATTLE_A64_ROOT` to this directory.
 - Integer scalars through 64 bits, bool, control flow, direct calls, simple
   scoped storage and scalar loads and stores. Eight parameters and a 32 KiB
   frame are the current limits.
+- Width-aware rotations, bit counts, saturating integer arithmetic and
+  conversions. See [bitops.rt](examples/bitops.rt) and [saturated.rt](examples/saturated.rt).
+  The native runtime uses addresses for exposed pointers. It does not
+  track provenance or validate arbitrary pointer accesses.
 - Reachability and monomorphization for direct calls and statically resolved
   methods, including array destructors. The worklist stops at 2048 instances.
   Dynamic dispatch and indirect calls are unsupported.
@@ -179,6 +183,17 @@ below reads the real RawLock, Heap and Vec<u8> layouts and matches an Option.
         tests/indexed/libraries.rt -o /tmp/libs
     /tmp/libs
     echo "$?"  # expected 51
+
+Compile an actual growing Vec using the upstream bump allocator from
+the rattle/library tree. This exercises the mapping and thread-local
+intrinsics on the initial thread. It pushes 57 bytes, checks the length
+and capacity, removes the last byte and returns it.
+
+    target/release/rattle-aarch64 --unproved --core-index /tmp/arm-libs \
+        --extern alloc --crate bump=../../../library/bump/src/lib.rt \
+        tests/indexed/vector.rt -o /tmp/vector
+    /tmp/vector
+    echo "$?"  # expected 56
 
 The experimental --std indexing mode also requests std. Naming a library
 does not establish that all its functions can be compiled for this target.

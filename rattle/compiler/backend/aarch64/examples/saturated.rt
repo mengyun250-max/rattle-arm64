@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: Apache-2.0
+use core::intrinsics::{saturating_cast, saturating_add, saturating_mul, saturating_sub};
+
+fn main() -> u8 {
+    let hi = 9223372036854775807i64;
+    let lo = -hi - 1;
+    let top = 18446744073709551615u64;
+    if saturating_add(hi, 2) != hi || saturating_add(lo, -5) != lo { return 1; }
+    if saturating_sub(lo, 1) != lo || saturating_sub(hi, -2) != hi { return 2; }
+    if saturating_mul(lo, -1) != hi || saturating_mul(hi, -3) != lo { return 3; }
+    if saturating_mul(-133i64, -2) != 266 || saturating_sub(3u8, 8) != 0 { return 4; }
+    if saturating_mul(top, 2) != top || saturating_add(top, 1) != top { return 5; }
+    if saturating_mul(65535u16, 65535) != 65535 || saturating_sub(-122i8, 33) != -127 - 1 { return 6; }
+    if saturating_cast::<i16,u8>(-80) != 0 || saturating_cast::<i32,i8>(-900) != -127 - 1 { return 7; }
+    if saturating_cast::<u64,i64>(top) != hi || saturating_cast::<i64,u64>(lo) != 0 { return 8; }
+    if saturating_cast::<f64,u8>(400.9) != 255 || saturating_cast::<f32,i16>(-42.8) != -42 { return 9; }
+    saturating_cast::<f32,u8>(61.3)
+}
