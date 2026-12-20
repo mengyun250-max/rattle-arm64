@@ -1,0 +1,115 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The same output translation is compiled twice. In one copy X9 holds
+-- the address. In newfstatat it is X12. Both must use the same layout.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌
+from native.Bool use eqb
+from std.Bool use Bool, true, false, beq, cond
+from std.Path use refl, ap, ◌≡◌
+from A64.Word use W, wrap
+from A64.Flags use Flags
+from A64.Machine use Bank, State, Next, Svc
+from A64Adapters.Motion use entry, run, base, response, stopped
+from A64Adapters.Routes use Args, registers, cwd
+from A64Adapters.Branch use state, End
+from A64Adapters.Cells use Log, Empty, result
+from A64Adapters.Stat use accesses, convert
+
+pub record Spec : Type 0 where
+    pub ticks : ℕ
+    pub off : ℕ
+    pub nr : ℕ
+    pub args : Args
+    pub p : ℕ
+    pub tests : ℕ
+    pub success : ℕ
+
+abbrev pub skip : State → ℕ → ℕ → State
+skip s n pc = record (state s (run n s)) { pc = base + pc }
+
+abbrev pub Tail : State → State → ℕ → ℕ → ℕ → ℕ → Bank → Log → Type 0
+Tail t s tests pc steps value mem log =
+    let u = skip s tests pc in
+    (run (tests + 1) s ≡ Next u) × ((result u steps).1 ≡ log) ×
+    End t u (result u steps).0 value mem
+
+abbrev pub Service : State → Spec → Type 0
+Service t spec =
+    let k = stopped t spec.ticks in
+    (run spec.ticks t ≡ Svc 0 k) × (k.pc ≡ base + spec.off) ×
+    (k.r 8 ≡ spec.nr) × (registers k ≡ spec.args) ×
+    (k.sp ≡ wrap (t.sp + W - 32)) × (k.mem ≡ t.mem) ×
+    (k.r 18 ≡ t.r 18) × (k.r 30 ≡ t.r 30) ×
+    ((mem : Bank) (f : Flags) →
+        Tail t (response k 0 mem f) spec.tests spec.success 14 0 (convert mem spec.p) (accesses spec.p)) ×
+    ((raw : ℕ) (mem : Bank) (f : Flags) → 0 < raw →
+        Tail t (response k raw mem f) spec.tests 0xba8 3 raw mem Empty)
+
+abbrev pub Route : ℕ → (Bank → Spec) → Type 0
+Route model spec = (s : State) (lr : ℕ) → Service (entry s model lr) (spec s.r)
+
+-- Nonzero status skips every data operation, even when the buffer is
+-- invalid. Do not assume a kernel error is a particular negative code.
+pub failed : (raw : ℕ) (s : State) (n pc : ℕ) → 0 < raw →
+    Next (record (state s (run n s)) {
+        pc = cond (beq false (eqb raw 0)) (base + 0xba8) (base + pc) }) ≡
+    Next (skip s n 0xba8)
+failed raw s n pc err =
+    let taken : beq false (eqb raw 0) ≡ true = grind_qf in
+    ap (λ bit. Next (record (state s (run n s)) {
+        pc = cond bit (base + 0xba8) (base + pc) })) taken
+
+abbrev pub stat_spec : Bank → Spec
+stat_spec r = record {
+    ticks = 29; off = 0x430; nr = 79; args = (cwd, r 0, r 1, 0, 0, 0);
+    p = r 1; tests = 2; success = 0x7bc
+}
+
+pub stat : Route 4 stat_spec
+stat s lr =
+    let k = stopped (entry s 4 lr) 29 in
+    (refl, refl, refl, refl, refl, refl, refl, refl,
+        (λ mem f. (refl, refl, (refl, refl, refl, refl, refl, refl))),
+        λ raw mem f err. (failed raw (response k raw mem f) 2 0x7bc err, refl,
+            (refl, refl, refl, refl, refl, refl)))
+
+abbrev pub lstat_spec : Bank → Spec
+lstat_spec r = record {
+    ticks = 29; off = 0x430; nr = 79; args = (cwd, r 0, r 1, 256, 0, 0);
+    p = r 1; tests = 2; success = 0x7bc
+}
+
+pub lstat : Route 6 lstat_spec
+lstat s lr =
+    let k = stopped (entry s 6 lr) 29 in
+    (refl, refl, refl, refl, refl, refl, refl, refl,
+        (λ mem f. (refl, refl, (refl, refl, refl, refl, refl, refl))),
+        λ raw mem f err. (failed raw (response k raw mem f) 2 0x7bc err, refl,
+            (refl, refl, refl, refl, refl, refl)))
+
+abbrev pub fstat_spec : Bank → Spec
+fstat_spec r = record {
+    ticks = 25; off = 0x7b0; nr = 80; args = (r 0, r 1, 0, 0, 0, 0);
+    p = r 1; tests = 1; success = 0x7bc
+}
+
+pub fstat : Route 5 fstat_spec
+fstat s lr =
+    let k = stopped (entry s 5 lr) 25 in
+    (refl, refl, refl, refl, refl, refl, refl, refl,
+        (λ mem f. (refl, refl, (refl, refl, refl, refl, refl, refl))),
+        λ raw mem f err. (failed raw (response k raw mem f) 1 0x7bc err, refl,
+            (refl, refl, refl, refl, refl, refl)))
+
+abbrev pub newfstatat_spec : Bank → Spec
+newfstatat_spec r = record {
+    ticks = 26; off = 0xa5c; nr = 79; args = (r 0, r 1, r 2, r 3, 0, 0);
+    p = r 2; tests = 1; success = 0xa68
+}
+
+pub newfstatat : Route 262 newfstatat_spec
+newfstatat s lr =
+    let k = stopped (entry s 262 lr) 26 in
+    (refl, refl, refl, refl, refl, refl, refl, refl,
+        (λ mem f. (refl, refl, (refl, refl, refl, refl, refl, refl))),
+        λ raw mem f err. (failed raw (response k raw mem f) 1 0xa68 err, refl,
+            (refl, refl, refl, refl, refl, refl)))

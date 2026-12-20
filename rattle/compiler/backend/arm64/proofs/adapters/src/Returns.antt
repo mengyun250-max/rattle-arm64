@@ -1,0 +1,27 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The recorded accesses are checked against the map for the same
+-- invocation that restores the frame and returns to the caller.
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from std.Path use sym, subst, ◌≡◌
+from A64.Word use W
+from A64.Machine use State, Bank, Map
+from A64Calls.Stack use Intact
+from A64Calls.Spill use saved
+from A64Calls.Dispatch use Deliver
+from A64Adapters.Branch use End
+from A64Adapters.Closure use Back, back_to
+from A64Adapters.Cells use Log, Valid, result
+
+abbrev pub Sent : Map → ℕ → State → Bank → State → State → ℕ → ℕ → Bank → Type 0
+Sent m b z v t u count value mem =
+    let trace = result u count in
+    Valid m trace.1 × Back m b z v t u trace.0 value mem
+
+pub send : (m : Map) (b : ℕ) (z : State) (v : Bank) (t u : State)
+    (count value : ℕ) (mem : Bank) (log : Log) →
+    32 ≤ t.sp → t.sp < W → Deliver m b z v t → Intact b (saved b z v).cells mem →
+    Valid m log → (result u count).1 ≡ log → End t u (result u count).0 value mem →
+    Sent m b z v t u count value mem
+send m b z v t u count value mem log low hi deliver live valid eq end =
+    (subst (Valid m) (sym eq) valid,
+     back_to m b z v t u (result u count).0 value mem low hi deliver live end)

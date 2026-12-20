@@ -1,0 +1,75 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Follow all four symbols through SVC, both status branches, memory
+-- conversion when successful, and the caller's final register restores.
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from std.Path use refl
+from A64.Word use W
+from A64.Flags use Flags
+from A64.Machine use Bank, State, Map
+from A64Calls.Stack use Intact, Room
+from A64Calls.Spill use entered, saved
+from A64Calls.Compat use jumped
+from A64Calls.Dispatch use Deliver
+from A64Adapters.Image use target
+from A64Adapters.Bridge use mapped
+from A64Adapters.Motion use stopped, response
+from A64Adapters.Cells use Empty
+from A64Adapters.Returns use Sent, send
+from A64Adapters.Stat use convert, Buffer, Translation, accesses, convert_fields, permission, keep_frame
+from A64Adapters.StatPath use Spec, Service, skip, Route
+from A64Adapters.Site use Contract, Body, Linked, join
+use A64Adapters.Slots as S
+use A64Adapters.StatPath as P
+
+abbrev pub Verified : (Bank → Spec) → Contract
+Verified plan m b z v t =
+    let q = plan (entered b z v).r in
+    let k = stopped t q.ticks in
+    let frame = (saved b z v).cells in
+    Service t q ×
+    ((mem : Bank) (f : Flags) → Buffer m b q.p → Intact b frame mem →
+        let s = skip (response k 0 mem f) q.tests q.success in
+        Translation mem q.p (convert mem q.p) ×
+        Sent m b z v t s 14 0 (convert mem q.p)) ×
+    ((raw : ℕ) (mem : Bank) (f : Flags) → 0 < raw → Intact b frame mem →
+        let s = skip (response k raw mem f) q.tests 0xba8 in
+        Sent m b z v t s 3 raw mem)
+
+pub verify : (model : ℕ) (plan : Bank → Spec) → Route model plan → Body model (Verified plan)
+verify model plan route initial b z v room spare bottom deliver =
+    let m = mapped initial in
+    let w = entered b z v in
+    let t = jumped m w model target in
+    let q = plan w.r in
+    let k = stopped t q.ticks in
+    let body = route w (t.r 30) in
+    let low : 32 ≤ t.sp = omega in
+    let high : t.sp < W = omega room.3 in
+    (body,
+     (λ mem f buffer live.
+        let ok = body.8 mem f in
+        let s = skip (response k 0 mem f) q.tests q.success in
+        let frame = keep_frame m b q.p (saved b z v).cells mem buffer live in
+        (convert_fields mem q.p,
+         send m b z v t s 14 0 (convert mem q.p) (accesses q.p) low high deliver
+            frame (permission m b q.p buffer) ok.1 ok.2)),
+     λ raw mem f err live.
+        let bad = body.9 raw mem f err in
+        let s = skip (response k raw mem f) q.tests 0xba8 in
+        send m b z v t s 3 raw mem Empty low high deliver live refl bad.1 bad.2)
+
+pub stat : Linked S.slot20 (Verified P.stat_spec)
+stat = join S.slot20 (Verified P.stat_spec) (omega, omega, omega) refl refl
+    (verify 4 P.stat_spec P.stat)
+
+pub lstat : Linked S.slot21 (Verified P.lstat_spec)
+lstat = join S.slot21 (Verified P.lstat_spec) (omega, omega, omega) refl refl
+    (verify 6 P.lstat_spec P.lstat)
+
+pub fstat : Linked S.slot22 (Verified P.fstat_spec)
+fstat = join S.slot22 (Verified P.fstat_spec) (omega, omega, omega) refl refl
+    (verify 5 P.fstat_spec P.fstat)
+
+pub newfstatat : Linked S.slot23 (Verified P.newfstatat_spec)
+newfstatat = join S.slot23 (Verified P.newfstatat_spec) (omega, omega, omega) refl refl
+    (verify 262 P.newfstatat_spec P.newfstatat)

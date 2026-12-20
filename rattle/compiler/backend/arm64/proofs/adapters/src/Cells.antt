@@ -1,0 +1,80 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- A small trace interpreter for naturally aligned ordinary memory.
+-- Each touched eight-byte cell must be mapped with the right permission.
+-- All bases are general registers except the explicitly checked SP form.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌
+from native.Bool use leb, eqb
+from std.Bool use Bool, true, false, cond, not, ◌&&◌
+from std.Path use ◌≡◌
+from A64.Machine use State, Bank, Map, Result, Next, Fault, allowed, read, write,
+    assign, forward, put
+from A64.Script use bias
+from A64.Decode use matches, rd, rn
+from A64Adapters.Image use image, span
+from A64Adapters.Motion use instr, base
+from A64Adapters.Packed use D
+
+pub data Log : Type 0 where
+    Empty : Log
+    Access : Bool → ℕ → Log → Log
+    Stack : ℕ → Log → Log
+
+abbrev pub Valid : Map → Log → Type 0
+Valid m Empty = true ≡ true
+Valid m (Access load a rest) = (allowed m load a ≡ true) × Valid m rest
+Valid m (Stack sp rest) = (sp % 16 ≡ 0) × (allowed m true sp ≡ true) × Valid m rest
+
+abbrev pub Seq : Type 0
+Seq = Result × Log
+
+abbrev pub halves : ℕ → ℕ → ℕ
+halves a b = a % D + b % D * D
+
+abbrev store : State → Bank → Result
+store s m = Next (record (forward s) { mem = m })
+
+abbrev pair : State → ℕ → ℕ → ℕ → Result
+pair s d e x = Next (record (forward s) { r = write (write s.r d (x % D)) e (x / D % D) })
+
+-- Offset mode only. For pairs accept nonnegative imm7 values and
+-- reject overlapping load destinations. No writeback, no shifts.
+abbrev pub transfer : State → Log → Seq
+transfer s log =
+    let w = image (s.pc - bias) in
+    let n = rn w in
+    let d = rd w in
+    let e = w / 1024 % 32 in
+    let r = read s.r n in
+    let x = read s.r d in
+    let y = read s.r e in
+    let addr = r + w / 1024 % 4096 * 8 in
+    let word = r + w / 1024 % 4096 * 4 in
+    let a = r + w / 32768 % 128 * 4 in
+    let b = r + w / 32768 % 128 * 8 in
+    let gpr = not (eqb n 31) in
+    let inside = leb base s.pc && leb (s.pc + 4) (base + span) && eqb (s.pc % 4) 0 in
+    cond inside
+      (cond (matches w 0xffffffe0 0xf94003e0)
+            (Next (assign s d (s.mem s.sp)), Stack s.sp log)
+      (cond (matches w 0xffc00000 0xf9400000 && gpr)
+            (Next (assign s d (s.mem addr)), Access true addr log)
+      (cond (matches w 0xffc00000 0xb9400000 && gpr)
+            (Next (assign s d (s.mem word % D)), Access true word log)
+      (cond (matches w 0xffc00000 0xf9000000 && gpr)
+            (store s (put s.mem addr x), Access false addr log)
+      (cond (matches w 0xffe00000 0x29400000 && gpr && not (eqb d e))
+            (pair s d e (s.mem a), Access true a log)
+      (cond (matches w 0xffe00000 0x29000000 && gpr)
+            (store s (put s.mem a (halves x y)), Access false a log)
+      (cond (matches w 0xffe00000 0xa9000000 && gpr)
+            (store s (put (put s.mem b x) (b + 8) y), Access false (b + 8) (Access false b log))
+            (instr s, log))))))))
+      (Fault, log)
+
+abbrev pub run : ℕ → Seq → Seq
+run zero frame = frame
+run (suc n) (Next s, log) = run n (transfer s log)
+run (suc n) _ = (Fault, Empty)
+
+abbrev pub result : State → ℕ → Seq
+result s n = run n (Next s, Empty)

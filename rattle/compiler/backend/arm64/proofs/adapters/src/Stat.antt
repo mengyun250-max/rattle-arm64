@@ -1,0 +1,82 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Convert an arm64 stat in place. The kernel's answer occupies 128
+-- bytes. Rattle reserves 144. Keep untouched members and the saved
+-- frame, even though the input and output buffers are the same.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+from native.Bool use eqb
+from std.Bool use Bool, true, false, ◌||◌
+from std.Path use refl, ◌≡◌, ◌∙◌
+from std.Logic use ◌⊎◌, inl, inr
+from A64.Word use W
+from A64.Machine use Map, Bank, allowed, put
+from A64Calls.Stack use Intact
+from A64Adapters.Packed use D
+from A64Adapters.Cells use halves, Valid, Log, Access, Empty
+
+-- This expression follows the actual store order. In particular the
+-- load of rdev sees memory after the first STR.
+abbrev pub convert : Bank → ℕ → Bank
+convert m p =
+    let mode_links = m (p + 16) in
+    let uid_gid = m (p + 24) in
+    let first = put m (p + 16) (mode_links / D % D) in
+    let rdev = first (p + 32) in
+    let owner = put first (p + 24) (halves (mode_links % D) (uid_gid % D)) in
+    let size = put owner (p + 56) (m (p + 56) % D) in
+    let pad = put (put size (p + 128) 0) (p + 128 + 8) 0 in
+    let devices = put (put pad (p + 32) (uid_gid / D % D)) (p + 32 + 8) rdev in
+    put devices (p + 120) 0
+
+abbrev pub touched : ℕ → ℕ → Bool
+touched p a = eqb a (p + 16) || eqb a (p + 24) || eqb a (p + 32) || eqb a (p + 40) ||
+    eqb a (p + 56) || eqb a (p + 120) || eqb a (p + 128) || eqb a (p + 136)
+
+abbrev pub Translation : Bank → ℕ → Bank → Type 0
+Translation m p out =
+    (out (p + 16) ≡ m (p + 16) / D % D) ×
+    (out (p + 24) % D ≡ m (p + 16) % D) ×
+    (out (p + 24) / D ≡ m (p + 24) % D) ×
+    (out (p + 32) ≡ m (p + 24) / D % D) ×
+    (out (p + 40) ≡ m (p + 32)) ×
+    (out (p + 56) ≡ m (p + 56) % D) ×
+    (out (p + 120) ≡ 0) × (out (p + 128) ≡ 0) × (out (p + 136) ≡ 0) ×
+    ((a : ℕ) → touched p a ≡ false → out a ≡ m a)
+
+pub convert_fields : (m : Bank) (p : ℕ) → Translation m p (convert m p)
+convert_fields m p =
+    let both : convert m p (p + 24) ≡ halves (m (p + 16) % D) (m (p + 24) % D) = grind_qf in
+    (grind_qf, rw both (omega), rw both (omega), grind_qf, grind_qf, grind_qf,
+        grind_qf, grind_qf, grind_qf, λ a skip. grind_qf)
+
+abbrev pub Buffer : Map → ℕ → ℕ → Type 0
+Buffer m b p =
+    (p % 8 ≡ 0) × (p + 144 ≤ W) × ((p + 144 ≤ b) ⊎ (b + 192 ≤ p)) ×
+    ((i : ℕ) → i < 18 → allowed m true (p + 8 * i) ≡ true) ×
+    ((i : ℕ) → i < 18 → allowed m false (p + 8 * i) ≡ true)
+
+pub keep_frame : (m : Map) (b p : ℕ) (frame mem : Bank) → Buffer m b p →
+    Intact b frame mem → Intact b frame (convert mem p)
+keep_frame m b p frame mem room alive i hi used =
+    (convert_fields mem p).9 (b + 8 * i) (disjoint room.2) ∙ alive i hi used
+  where
+    disjoint : (p + 144 ≤ b) ⊎ (b + 192 ≤ p) → touched p (b + 8 * i) ≡ false
+    disjoint (inl lt) = grind_qf
+    disjoint (inr ge) = grind_qf
+
+abbrev pub accesses : ℕ → Log
+accesses p =
+    Access false (p + 120) (Access false (p + 32 + 8) (Access false (p + 32)
+    (Access false (p + 128 + 8) (Access false (p + 128) (Access false (p + 56)
+    (Access false (p + 24) (Access true (p + 32) (Access false (p + 16)
+    (Access true (p + 56) (Access true (p + 24) (Access true (p + 16) Empty)))))))))))
+
+pub permission : (m : Map) (b p : ℕ) → Buffer m b p → Valid m (accesses p)
+permission m b p room =
+    let gap : p + 32 + 8 ≡ p + 40 = omega in
+    let pad : p + 128 + 8 ≡ p + 136 = omega in
+    let r = room.3 in
+    let w = room.4 in
+    (w 15 (omega), (rw gap (w 5 (omega)), (w 4 (omega),
+        (rw pad (w 17 (omega)), (w 16 (omega), (w 7 (omega),
+        (w 3 (omega), (r 4 (omega), (w 2 (omega),
+        (r 7 (omega), (r 3 (omega), (r 2 (omega), refl))))))))))))

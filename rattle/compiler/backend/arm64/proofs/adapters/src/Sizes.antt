@@ -1,0 +1,62 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Freeze the sizes, argument order and result forms at the source table.
+from Prim.Native.Nat use ℕ, zero, suc
+from Prim.Native.String use String
+from RattleLinuxSignatures.Shapes use Test, shapes
+from RattleSpecs.SystemCalls use CallSignature, returns_word, returns_number,
+    fills_struct, takes_u32, sends_string, sends_items, next_usize, fixed_size
+from std.List use List, [], ◌∷◌
+from std.Option use some
+from std.Path use refl, ◌≡◌
+
+abbrev Row : Type 0
+Row = String × (Test → CallSignature)
+
+abbrev get : ℕ → List Row → Row
+get _ [] = ("", λ test. returns_word [] test)
+get zero (x ∷ xs) = x
+get (suc n) (x ∷ xs) = get n xs
+
+pub openat2 : get 4 shapes ≡
+    ("openat2", λ test. returns_number [ takes_u32, sends_string, sends_items (next_usize 1) ] test (some 2147483648))
+openat2 = refl
+
+pub dup2 : get 14 shapes ≡
+    ("dup2", λ test. returns_word [ takes_u32, takes_u32 ] test)
+dup2 = refl
+
+pub stat : get 17 shapes ≡
+    ("stat", λ test. returns_number [ sends_string, fills_struct 144 ] test (some 1))
+stat = refl
+
+pub lstat : get 18 shapes ≡
+    ("lstat", λ test. returns_number [ sends_string, fills_struct 144 ] test (some 1))
+lstat = refl
+
+pub fstat : get 19 shapes ≡
+    ("fstat", λ test. returns_number [ takes_u32, fills_struct 144 ] test (some 1))
+fstat = refl
+
+pub newfstatat : get 20 shapes ≡
+    ("newfstatat", λ test. returns_number [ takes_u32, sends_string, fills_struct 144, takes_u32 ] test (some 1))
+newfstatat = refl
+
+pub epoll_create : get 97 shapes ≡
+    ("epoll_create", λ test. returns_number [ takes_u32 ] test (some 2147483648))
+epoll_create = refl
+
+pub epoll_ctl_add : get 107 shapes ≡
+    ("epoll_ctl_add", λ test. returns_number [ takes_u32, takes_u32, takes_u32, sends_items (fixed_size 12) ] test (some 1))
+epoll_ctl_add = refl
+
+pub epoll_ctl_del : get 108 shapes ≡
+    ("epoll_ctl_del", λ test. returns_number [ takes_u32, takes_u32, takes_u32 ] test (some 1))
+epoll_ctl_del = refl
+
+pub epoll_ctl_mod : get 109 shapes ≡
+    ("epoll_ctl_mod", λ test. returns_number [ takes_u32, takes_u32, takes_u32, sends_items (fixed_size 12) ] test (some 1))
+epoll_ctl_mod = refl
+
+pub time : get 126 shapes ≡
+    ("time", λ test. returns_word [ fills_struct 8 ] test)
+time = refl
