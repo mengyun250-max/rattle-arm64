@@ -3,13 +3,12 @@
 -- Discover each object before following its relocations, including cycles.
 from Rattle.base.specs.Item use input_bounds_id
 from RattleA64.Indexed use part
-from RattleA64.Specialize use in_body
+from RattleA64.Specialize use in_body, Instance
 from RattleDenotation.Program use Program
 use RattleLanguage.Syntax as M
-from RattleLanguage.Value use Callee
 from RattleReference.Names.Items use Items
 from RattleReference.Prelude use
-    List, Option, [], any, distinct, find, flat_map, none, some, suc, zero, ℕ,
+    List, Option, [], any, distinct, find, flat_map, map, none, some, suc, zero, ℕ,
     if◌then◌else◌, ◌++◌, ◌==◌, ◌∷◌
 
 abbrev mutual
@@ -42,13 +41,10 @@ abbrev thread : M.Statement → List ℕ
 thread (M.assign _ (M.thread_local_pointer id)) = [ id ]
 thread _ = []
 
-abbrev pub complete : Option Items → Program → List Callee → List ℕ → Option (Program × List ℕ)
+abbrev pub complete : Option Items → Program → List Instance → List ℕ → Option (Program × List ℕ)
 complete none program _ locals = some (program, locals)
 complete (some items) program seen locals =
-    let bodies = flat_map (λ (target : Callee). elim (program.functions target.id) [
-      | some f ↦ [ f.body ]
-      | _ ↦ []
-    ]) seen in
+    let bodies = map (λ (inst : Instance). inst.0.body) seen in
     let roots = flat_map (λ (s : M.Static). relocations s.initial) program.statics in
     let ids = distinct ◌==◌ (roots ++ flat_map (in_body statics) bodies) in
     elim (fetch items 8192 program.statics ids) [

@@ -42,6 +42,34 @@ def read_crate(stage, start):
     return header, table, indexes[:-1], int(count[1])
 
 
+def target_std(table, root):
+    """Set the target string in both forms of std::env::consts::ARCH.
+
+    The pinned release has no target option and stores this string in
+    env.rt. Preserve the original sources and x86 index. Check the whole
+    item path and expected AST before adapting the AArch64 index.
+    """
+    parent = root
+    for name in ["std", "env", "consts", "ARCH"]:
+        pattern = (r'record \{id = (\d+); name = text "' + name +
+                   r'" \+\+ \[\]; parent = ' + str(parent) + '; crate = ' + str(root) + ';')
+        matches = list(re.finditer(pattern, table))
+        if len(matches) != 1:
+            raise SystemExit(f"expected one std::env::consts::ARCH component: {name}")
+        found, = matches
+        parent = int(found[1])
+    begin = found.start()
+    end = table.find('record {id = ', begin + 1)
+    if end < 0:
+        end = len(table)
+    it = table[begin:end]
+    literal = r'A.literal (text "\"x86_64\"" ++ [])'
+    if it.count(literal) != 2 or "Items.a_constant " not in it:
+        raise SystemExit("std::env::consts::ARCH definition changed, inspect env.rt")
+    changed = it.replace(literal, literal.replace("x86_64", "aarch64"))
+    return table[:begin] + changed + table[end:]
+
+
 def export(work, target, crates):
     if not crates or crates[0] != "core" or any(not n.isidentifier() for n in crates):
         raise SystemExit("expected a list of crate names beginning with core")
@@ -53,6 +81,8 @@ def export(work, target, crates):
         f.write("-- Generated with RattleStage0. Lookup follows then_named and items_of.\n")
         for i, name in enumerate(crates):
             head, table, indexes, end = read_crate(work / f"src/Crate_{name}.antt", start)
+            if name == "std":
+                table = target_std(table, start)
             if i == 0:
                 f.write(head)
                 f.write("""from RattleReference.Names.Items use Item

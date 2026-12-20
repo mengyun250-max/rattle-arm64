@@ -10,7 +10,7 @@ from RattleA64.Layout use Words, describe
 from RattleA64.Globals use complete
 from RattleReference.Names.Items use Items, item
 from RattleA64.Indexed use owner
-from RattleA64.Specialize use instance, index_of, reachable, found, unavailable, out_of_fuel
+from RattleA64.Specialize use Instance, index_of, reachable, found, unavailable, out_of_fuel
 from RattleDenotation.Program use Program
 from RattleLanguage.Types use Environment, a_const, instantiate, lookup
 from RattleLanguage.Value use Callee
@@ -268,24 +268,21 @@ mod _ (ty : M.Ty → Words) (env : Environment) (callee : M.FunctionRef → Opti
     arms (M.otherwise b) = 0 ∷ body b
     arms (M.arm keys b rest) = 1 ∷ length keys ∷ (keys ++ body b ++ arms rest)
 
-abbrev definition : Program → List ℕ → List Callee → (ℕ × Callee) → Words
-definition program locals seen (i, target) = elim (instance program target) [
-  | some (f, env) ↦
+abbrev definition : Program → List ℕ → List Callee → (ℕ × Instance) → Words
+definition program locals seen (i, (f, env)) =
     let tag = describe program.declarations env in
     let resolve = index_of program.declarations env seen in
     1 ∷ i ∷ 0 ∷ (tag f.result ++
         (length f.parameters ∷ length f.variables ∷
          (flat_map tag (M.local_types f) ++ body tag env resolve (static_index program) (local_index program locals) f.body)))
-  | _ ↦ [ 999 ]
-]
 
 abbrev pub encode : Items → Option Items → Program → ℕ → List ℕ → Words
 encode items index base main declared = elim (reachable base main) [
-  | found seen ↦ elim (complete index base seen declared) [
+  | found seen instances ↦ elim (complete index base instances declared) [
     | some (program, locals) ↦
         4 ∷ 0 ∷ (length program.statics + length locals) ∷
           (flat_map (data_item program) program.statics ++ flat_map (tls_item program) locals ++
-           (length seen ∷ flat_map (definition program locals seen) (numbered seen)))
+           (length seen ∷ flat_map (definition program locals seen) (numbered instances)))
     | _ ↦ [ 4, 0, 0, 1, 997 ]
   ]
   | out_of_fuel ↦ [ 4, 0, 0, 1, 998 ]

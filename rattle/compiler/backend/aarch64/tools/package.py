@@ -36,6 +36,9 @@ files = {}
 def add(name, value, executable=False):
     files[str(name)] = (value, executable)
 
+def notice(path):
+    return path.name.upper().startswith(("LICENCE","LICENSE","UNLICENSE","COPYRIGHT","COPYING","AUTHORS","NOTICE"))
+
 def include_tree(path, prefix, predicate):
     # Materialize symlinks in the project's mount tree. A distribution is
     # self-contained and doesn't need symlink support on shared storage.
@@ -71,9 +74,14 @@ if args.core_index:
         optional.append("  ./bin/rattle-aarch64 --unproved --core-index ./core-index --extern alloc "
                         "--crate bump=rattle/library/bump/src/lib.rt examples/indexed/vector.rt -o ./vector")
         optional.append('  ./vector; echo "$?"  # 56')
+    if "std" in crates:
+        examples.extend(["stdout.rt", "platform.rt"])
+        optional.append("  ./bin/rattle-aarch64 --unproved --core-index ./core-index --extern std "
+                        "examples/indexed/stdout.rt -o ./stdout")
+        optional.append('  ./stdout; echo "$?"  # Rattle std on ARM64 and 20')
     for name in sources:
         directory = f"rattle/library/{name}/src"
-        include_tree(root / directory, directory, lambda f: f.suffix == ".rt")
+        include_tree(root / directory, directory, lambda f: f.suffix == ".rt" or notice(f))
     for name in examples:
         add("examples/indexed/" + name, backend / "tests/indexed" / name)
     optional.append("  ./bin/rattle-aarch64 --unproved --core-index ./core-index examples/indexed/layout.rt -o ./layout")
@@ -122,12 +130,10 @@ Extract to an executable Linux filesystem. From this folder run
 详见 PORT.md 和 rattle/compiler/backend/aarch64/。
 """.encode())
 
-def notice(path):
-    return path.name.upper().startswith(("LICENCE","LICENSE","UNLICENSE","COPYRIGHT","COPYING","AUTHORS","NOTICE"))
-
 for f in ["LICENSE","NOTICE","antt/NOTICE.md","antt/LICENSE","rattle/LICENSE","rattle/NOTICE"]:
     add(f,root/f)
-for tree in ["rattle/third_party","rattle/library/third_party","antt/third_party"]:
+for tree in ["rattle/third_party","rattle/library/third_party","antt/third_party",
+             "rattle/reference", "rattle/logic/semantics", "rattle/logic/guarantees/typecheck", "rattle/antt/lib"]:
     include_tree(root/tree,tree,notice)
 registry=Path(os.environ.get("CARGO_HOME",Path.home()/".cargo"))/"registry/src"
 packages=output("cargo","tree","-p","antt","--locked","--offline","--prefix","none","--format","{p}", cwd=root/"antt")

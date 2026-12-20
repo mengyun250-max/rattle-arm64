@@ -81,7 +81,10 @@ If you move the binary, set `RATTLE_A64_ROOT` to this directory.
   bodies for the exact external system call names. No general syscall
   passthrough or dynamic linker is involved.
 - `--emit-wire` prints the versioned MIR word stream instead of generating
-  an ELF file. Unsupported constructs fail at the bridge or during lowering.
+  an ELF file. Use --from-wire INPUT.mir -o OUTPUT to rerun the backend
+  with no AnTT process. Only replay trusted output from the matching
+  release. No source validation or proof checking occurs during replay.
+  Unsupported constructs fail at the bridge or during lowering.
 - No full standard library, ownership or contract verification, optimizing
   passes, self-hosting or ARM machine proof. Strict add, subtract, multiply,
   divide and shift faults branch to an undefined-instruction trap. This is
@@ -217,8 +220,26 @@ such as MaybeUninit keeps the size and alignment of its inner type.
     /tmp/objects
     echo "$?"  # expected 63
 
-The experimental --std indexing mode also requests std. Naming a library
-does not establish that all its functions can be compiled for this target.
+### Experimental standard library
+
+The seven-crate index includes 31,672 entries. The build tool adapts
+the constant std::env::consts::ARCH in the generated index, checking the
+declaration path and both syntax representations before replacing the
+pinned x86_64 string with aarch64. Original library sources stay unchanged.
+The rest of the library can still contain Linux or target assumptions.
+Naming a library does not establish that all its functions can be compiled.
+
+    tools/core-index.sh --unproved /tmp/arm-std --std
+    target/release/rattle-aarch64 --unproved --core-index /tmp/arm-std \
+        --extern std --emit-wire tests/indexed/stdout.rt > /tmp/stdout.mir
+    target/release/rattle-aarch64 --unproved --from-wire /tmp/stdout.mir -o /tmp/out
+    /tmp/out
+    echo "$?"  # Rattle std on ARM64, then 20
+
+The example calls std::io::write through a safe byte slice, forwards the
+descriptor to Linux and matches the Result. Compiling with the full
+index costs more time and memory than using the built-in declarations.
+The packaged index avoids rebuilding library syntax and names.
 
 ## Native ELF writer and linker in Rattle
 
