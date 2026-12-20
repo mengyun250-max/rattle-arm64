@@ -1,0 +1,93 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- A user supplies an address, destination and intended value. Recover a
+-- proposed ORR field from the instruction itself. Check all emitted bytes
+-- and prove the register result; a boolean scan by itself is not enough.
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌%◌, ◌/◌, ◌<◌, ◌≤◌
+from native.Bool use ltb, eqb
+from std.Bool use Bool, true, false, cond, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌≢◌
+from std.Path use ap, refl, ◌≡◌, ◌∙◌
+from A64.Word use W, wrap
+from A64.Machine use State, Bank, Map, Next, run
+from A64.MovePlan use Code, Empty, More, Placed, count
+from A64.LogicalMask use valid, value
+from A64.Materialize use emit, Mask, size, materialize
+
+pub record Site : Type 0 where
+    pub offset : ℕ
+    pub dest : ℕ
+    pub expected : ℕ
+
+abbrev pub field : Bank → Site → ℕ
+field image t =
+    let w = image t.offset in
+    cond (eqb (w / 8388608) 0x164) (w / 1024 % 8192) 8192
+
+abbrev pub plan : Bank → Site → Code
+plan image t = emit t.dest t.expected (field image t)
+
+abbrev pub found : Bank → ℕ → Code → Bool
+found image a Empty = true
+found image a (More p w) = found image a p && eqb (image (a + 4 * count p)) w
+
+abbrev pub check : Bank → Site → Bool
+check image t =
+    let f = field image t in
+    ltb t.dest 31 && not (eqb t.dest 18) && ltb t.expected W && eqb (t.offset % 4) 0 &&
+    (eqb f 8192 || (valid f && eqb (value f) t.expected)) &&
+    found image t.offset (plan image t)
+
+pub placed : (m : Map) (a : ℕ) (p : Code) →
+    m.base % 16384 ≡ 0 → a % 4 ≡ 0 → m.base + a + 4 * count p < W →
+    found m.image a p ≡ true → Placed m (m.base + a) p
+placed m a Empty page aligned fits ok = omega
+placed m a (More p w) page aligned fits ok =
+    let past : found m.image a p ≡ true = grind_qf only (ok) in
+    let latest : m.image (a + 4 * count p) ≡ w = grind_qf only (ok) in
+    let at = wrap (m.base + a + 4 * count p) in
+    let offset : at - m.base ≡ a + 4 * count p = omega in
+    (placed m a p page aligned (omega) past, (omega, omega, omega, ap m.image offset ∙ latest))
+
+abbrev pub Result : Bank → Site → Type 0
+Result image t =
+    let n = count (plan image t) in
+    (1 ≤ n) × (n ≤ 4) ×
+    ((m : Map) (s : State) → m.base % 16384 ≡ 0 → m.base + t.offset + 4 * n < W →
+        s.pc ≡ m.base + t.offset →
+        (u : State) × (run (record m { image = image }) n s ≡ Next u) ×
+        (u.r t.dest ≡ t.expected) × (u.pc ≡ s.pc + 4 * n) ×
+        (u.sp ≡ s.sp) × (u.mem ≡ s.mem) × (u.nzcv ≡ s.nzcv) ×
+        (u.r 18 ≡ s.r 18) × ((r : ℕ) → r ≢ t.dest → u.r r ≡ s.r r))
+
+pub accepted : (image : Bank) (t : Site) → check image t ≡ true → Result image t
+accepted image t ok =
+    let f = field image t in
+    let hd : t.dest < 31 = grind_qf only (ok) in
+    let other : 18 ≢ t.dest = λ h. grind_qf only (ok, h) in
+    let hx : t.expected < W = grind_qf only (ok) in
+    let a : t.offset % 4 ≡ 0 = grind_qf only (ok) in
+    let mask : Mask f t.expected =
+            λ h. (grind_qf only (ok, h), grind_qf only (ok, h)) in
+    let bytes : found image t.offset (plan image t) ≡ true = grind_qf only (ok) in
+    let length = size t.dest t.expected f in
+    (length.0, length.2, λ m s page fits pc.
+      let mapped = record m { image = image } in
+      let at : Placed mapped s.pc (plan image t) =
+              rw pc (placed mapped t.offset (plan image t) page a fits bytes) in
+      let done = materialize t.dest t.expected f hd hx mask mapped s at in
+      let advance : done.0.pc ≡ s.pc + 4 * count (plan image t) = omega (done.3, pc, fits) in
+      (done.0, done.1, done.2, advance, done.4, done.5, done.6, done.7 18 other, done.7))
+
+abbrev pub scan : Bank → List Site → Bool
+scan image [] = true
+scan image (t ∷ rest) = check image t && scan image rest
+
+abbrev pub Results : Bank → List Site → Type 0
+Results image [] = scan image [] ≡ true
+Results image (t ∷ rest) = Result image t × Results image rest
+
+pub all_sites : (image : Bank) (ts : List Site) → scan image ts ≡ true → Results image ts
+all_sites image [] ok = refl
+all_sites image (t ∷ rest) ok =
+    (accepted image t (grind_qf only (ok)), all_sites image rest (grind_qf only (ok)))

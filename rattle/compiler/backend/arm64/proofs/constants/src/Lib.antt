@@ -1,0 +1,44 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Bind every requested constant to a real executable span. The proof
+-- quantifies over all page-aligned nonwrapping mappings and entry states.
+pub mod Image
+pub mod Requests
+from Image use file, length, image
+from Requests use sites
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌≤◌
+from native.Bool use leb
+from std.Bool use Bool, true, false, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Path use refl, ◌≡◌
+from A64.Elf use read64, va, filesz, memsz, layout_at, readable, address
+from A64.ConstantSite use Site, scan, plan, Results, all_sites
+from A64.MovePlan use count
+
+pub layout : layout_at file length (read64 file 24) (va file 2) (va file 3)
+    (filesz file 3) (memsz file 3) ≡ true
+layout = refl
+
+pub backed : (a : ℕ) → va file 2 ≤ a → a + 4 ≤ va file 3 →
+    (address file a ≡ a) × (readable file length a ≡ true) × (image a ≡ file a)
+backed a lo hi =
+    let offset : address file a ≡ a = omega in
+    let read : readable file length a ≡ true = grind_qf in
+    (offset, read, rw (read, offset) refl)
+
+abbrev inside : List Site → Bool
+inside [] = true
+inside (q ∷ qs) = leb (va file 2) q.offset &&
+    leb (q.offset + 4 * count (plan image q)) (va file 3) && inside qs
+
+abbrev nonempty : List Site → Bool
+nonempty [] = false
+nonempty (q ∷ qs) = true
+
+pub ranges : (nonempty sites ≡ true) × (inside sites ≡ true)
+ranges = (refl, refl)
+
+pub instructions : scan image sites ≡ true
+instructions = refl
+
+pub execute : Results image sites
+execute = all_sites image sites instructions

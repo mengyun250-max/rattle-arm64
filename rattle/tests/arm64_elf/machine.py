@@ -128,6 +128,17 @@ REQUIRED = {
     "A64.MinimumRun": {"descriptor", "from_entry", "exit_group", "main_call"},
     "A64.Trace": {"from_entry", "no_limit", "no_protection", "no_stack", "no_arguments",
                   "no_exit_stack", "no_sigaction"},
+    "A64.MoveWide": {"decode_n", "movz", "movn", "movk"},
+    "A64.MoveStep": {"execute_move"},
+    "A64.MovePlan": {"initial", "append", "fetch_at"},
+    "A64.MoveHalves": {"write", "omit", "advance_ok", "generated"},
+    "A64.MoveCost": {"total", "exact", "bounds", "best", "optimized"},
+    "A64.MoveResult": {"all_u64", "linked"},
+    "A64.LogicalMask": {"bits2", "bits4", "bits8", "bits16", "bits32", "bits64",
+                        "round_trip", "reserved"},
+    "A64.OrImmediate": {"decoding", "invalid", "constant", "run_of_ones"},
+    "A64.Materialize": {"materialize", "size"},
+    "A64.ConstantSite": {"placed", "accepted", "all_sites"},
     "A64.CompareImmediate": {"cmp_imm"},
     "A64.Selection": {"descriptor", "startup", "arguments", "main_call", "encode"},
     "A64.TestByte": {"pack", "same", "lower"},
@@ -197,7 +208,7 @@ def words(elf, case):
     va, off, size = dynamic[0]
     if not 0 < size <= 4096 or size % 16 or mapped(va, size, 4) != off:
         raise ValueError("invalid PT_DYNAMIC mapping")
-    if case.name == "startup":
+    if case.name in ("startup", "constants"):
         return Image(len(elf), result)
     # Extract every Elf64_Rela consumed by _start, including its type.
     count, data_at, span = {"contract": (1, 0x18000, 16), "minimum": (2, 0x18000, 32),
@@ -375,6 +386,96 @@ INSTANCE_CAPTION = "One verdict MIR file and one instruction from the correspond
 
 def literal_table(mir, instruction):
     return render_mir({"candidate": mir, "instruction": instruction}, INSTANCE_CAPTION)
+
+
+CONSTANTS_REQUIRED = {
+    "A64Constants": {"layout", "backed", "ranges", "instructions", "execute"},
+    "A64Constants.Image": {"file", "length", "image"},
+    "A64Constants.Requests": {"sites"},
+}
+CONSTANT_SITES = (
+    (0xc02c, 6, 0), (0xc07c, 6, 0xffffffffffffffff), (0xc0cc, 6, 0x0123000000000000),
+    (0xc11c, 6, 0x1234ffff5678ffff), (0xc16c, 6, 0xabcdeffedcba), (0xc1bc, 6, 0x0123456789abcdef),
+    (0xc21c, 6, 0xff00ff00ff00ff00), (0xc26c, 6, 0x5555555555555555), (0xc2bc, 6, 0xf800000000000007),
+)
+
+
+def constant_site(spec):
+    try:
+        pc, register, value = (int(n, 0) for n in spec.split(","))
+    except ValueError:
+        raise argparse.ArgumentTypeError("expected OFFSET,REGISTER,VALUE in decimal or 0x notation") from None
+    if pc % 4 or not 0 <= pc < 1 << 64:
+        raise argparse.ArgumentTypeError("expected a nonnegative, word-aligned virtual offset")
+    if not 0 <= register < 31 or register == 18:
+        raise argparse.ArgumentTypeError("use a general register in 0..30 other than Android's x18")
+    if not 0 <= value < 1 << 64:
+        raise argparse.ArgumentTypeError("expected a u64 constant")
+    return pc, register, value
+
+
+def constant_table(sites):
+    rows = [
+        "-- SPDX-License-Identifier: Apache-2.0",
+        "-- Requested virtual offsets, X register indices and u64 values.",
+        "from std.List use List, [], ◌∷◌",
+        "from A64.ConstantSite use Site",
+        "",
+        "abbrev pub sites : List Site",
+        "sites = [",
+    ]
+    rows += [",\n".join(f"    record {{ offset = {a:#x}; dest = {d}; expected = {x:#x} }}" for a, d, x in sites)
+             + " ]"]
+    return "\n".join(rows) + "\n"
+
+
+def constant_input(elf, sites):
+    # Provide at most four words per request. AnTT determines the count
+    # and the opcode fields, and requires every used word to be in RX.
+    if len(elf) < 0x1c8:
+        raise ValueError("short program header table")
+    start, = struct.unpack_from("<Q", elf, 24)
+    data, = struct.unpack_from("<Q", elf, 64 + 3 * 56 + 16)
+    ranges = tuple((pc, min(pc + 16, data)) for pc, _, _ in sites)
+    if any(end <= a for a, end in ranges):
+        raise ValueError("constant location beyond the executable segment")
+    case = Case("constants", "arm64_constants", start, ranges, (), "")
+    return case, words(elf, case)
+
+
+def verify_constants(path, sites, work, report, negative):
+    if report and report.exists() and path.samefile(report):
+        raise ValueError("report must not replace an input")
+    elf = path.read_bytes()
+    case, code = constant_input(elf, sites)
+    src = project_files(PROJECT / "constants", work / "constants")
+    table = render(code, case)
+    requests = constant_table(sites)
+    (src / "Image.antt").write_text(table, encoding="utf-8")
+    (src / "Requests.antt").write_text(requests, encoding="utf-8")
+    result = check_tree(src, CONSTANTS_REQUIRED)
+    print(f"AnTT accepted {len(sites)} constant loads, their register effects and PC changes", flush=True)
+    rejected = []
+    if negative:
+        # A non-initial MOVK and an ORR field, or a user-selected start.
+        changes = [(0xc1c4, 32), (0xc21c, 1024)] if sites == CONSTANT_SITES else [(sites[0][0], 32)]
+        for offset, xor in changes:
+            changed = Image(code.size, dict(code.words))
+            changed.words[offset] = (int.from_bytes(code.words[offset], "little") ^ xor).to_bytes(4, "little")
+            (src / "Image.antt").write_text(render(changed, case), encoding="utf-8")
+            failures = expect_mismatch(src, "A64Constants")
+            if "instructions" not in failures:
+                raise ValueError("expected the constant word check to fail")
+            rejected.append(dict(offset=offset, xor=xor, failures=failures))
+            print(f"AnTT rejected the changed instruction at {offset:#x} in A64Constants.instructions", flush=True)
+    if report:
+        result["arm64_constants"] = dict(
+            entry=case.entry, sha256=hashlib.sha256(elf).hexdigest(), file_size=len(elf),
+            requested=[dict(offset=a, register=d, value=hex(x)) for a, d, x in sites],
+            read_windows=case.ranges, image_sha256=hashlib.sha256(table.encode()).hexdigest(),
+            requests_sha256=hashlib.sha256(requests.encode()).hexdigest(), rejected_mutations=rejected,
+        )
+        publish(report, result)
 
 
 STARTUP_REQUIRED = {
@@ -713,14 +814,16 @@ def verify(inputs, work, report=None, negative=False, mir_dir=None, crate_dir=No
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--case", choices=[*CASES, "startup", "literal", "selection", "contracts", "all"], default="contract",
-                        help="check an ELF, startup, literal, selection, both contracts, or all three examples")
+    parser.add_argument("--case", choices=[*CASES, "startup", "literal", "selection", "constants", "contracts", "all"], default="contract",
+                        help="check an ELF, startup, literal, selection, constant loads, both contracts, or all three main examples")
     inputs_group = parser.add_mutually_exclusive_group()
     inputs_group.add_argument("--elf", type=Path, help="read this already built PIE, never execute it")
     inputs_group.add_argument("--elf-dir", type=Path, help="read PIEs named contract, minimum, wide")
     inputs_group.add_argument("--sdk", type=Path, help="build from the ARM64 SDK (bin/rattle and lib/)")
     parser.add_argument("--literal-mir", type=Path, help="verdict --mir file for --case literal --elf PIE")
     parser.add_argument("--selection-mir", type=Path, help="verdict --mir file for --case selection --elf PIE")
+    parser.add_argument("--load", type=constant_site, action="append", metavar="OFFSET,REG,VALUE",
+                        help="verify this X-register materialization with --case constants --elf (repeatable)")
     parser.add_argument("--mir-dir", type=Path,
                         help="bind verdict outputs main.mir and minimum/main.mir (contracts or all)")
     parser.add_argument("--crate-mir-dir", type=Path,
@@ -730,6 +833,8 @@ def main():
     parser.add_argument("--negative", action="store_true", help="also check deliberate byte changes")
     args = parser.parse_args()
     refinement = args.case in ("contracts", "all")
+    if args.load and (args.case != "constants" or not args.elf):
+        parser.error("--load requires --case constants --elf")
     if args.mir_dir and not refinement:
         parser.error("--mir-dir requires --case contracts or all")
     if args.crate_mir_dir and args.case != "all":
@@ -762,6 +867,13 @@ def main():
         return
     if args.sdk and (args.sdk / "bin/antt").is_file():
         os.environ.setdefault("ANTT", str((args.sdk / "bin/antt").resolve()))
+    if args.case == "constants":
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            case = Case("constants", "arm64_constants", 0, (), (), "")
+            path = args.elf_dir / "constants" if args.elf_dir else args.elf or build(case, work, args.sdk)
+            verify_constants(path, args.load or CONSTANT_SITES, work, args.report, args.negative)
+        return
     cases = CASES.values() if refinement else [CASES[args.case]]
     if args.case == "contracts":
         cases = [CASES["contract"], CASES["minimum"]]

@@ -11,7 +11,7 @@ from A64.Flags use Flags, holds, arithmetic, add_word, as_bit, cmp
 from A64.Decode use Inst, Bad, Nop, Direct, Conditional, CompareZero, TestBit, Indirect, Return,
     Page, MoveZ, MoveK, MoveR, Offset, RegOp, CarryOp, SelectX, CondCmp, CmpImm, Select01, InsertByte, ExtractByte,
     MaskByte, PairSP, SaveSP, AddScaled, Unscaled, Scaled,
-    ReadFlags, FlipBit29, WriteFlags, MoveN, OrHigh, OrRight, SumFlags, Indexed,
+    ReadFlags, FlipBit29, WriteFlags, MoveN, OrImm, OrRight, SumFlags, Indexed,
     BytePost, StorePost, Left3, Increment, TestLow, RoundMask, LoadByte,
     CmpWord, SubWord, Mul, ExtendAdd, Supervisor, Breakpoint, set, decode
 
@@ -183,7 +183,7 @@ execute map s (ReadFlags d) = Next (assign s d (pack s.nzcv))
 execute map s (FlipBit29 d n) = Next (assign s d (bit_xor (read s.r n % 4294967296) 0x20000000))
 execute map s (WriteFlags d) = Next (record (forward s) { nzcv = unpack (read s.r d) })
 execute map s (MoveN d i u) = Next (assign s d (W - 1 - i * u))
-execute map s (OrHigh d n) = Next (assign s d (bit_or (read s.r n) 0xffffff0000000000))
+execute map s (OrImm d n v) = Next (assign s d (bit_or (read s.r n) v))
 execute map s (OrRight d n m) = Next (assign s d (bit_or (read s.r n) (read s.r m / 1099511627776)))
 execute map s (SumFlags n i) = Next (record (forward s) { nzcv = arithmetic H (base_reg s n) i false })
 execute map s (Indexed d n m) = transfer map s true d n (wrap (base_reg s n + 8 * read s.r m))

@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: Apache-2.0
+// Keep these in separate functions so a return register exercises each
+// materialization form in the linked PIE, including the inverted start.
+#![dialect(Rust)]
+pub fn zero() -> u64 { 0 }
+pub fn full() -> u64 { 0xffffffffffffffff }
+pub fn shifted() -> u64 { 0x0123000000000000 }
+pub fn inverted() -> u64 { 0x1234ffff5678ffff }
+pub fn three() -> u64 { 0xabcdeffedcba }
+pub fn four() -> u64 { 0x0123456789abcdef }
+pub fn periodic() -> u64 { 0xff00ff00ff00ff00 }
+pub fn alternating() -> u64 { 0x5555555555555555 }
+pub fn crossing() -> u64 { 0xf800000000000007 }
+
+fn main() -> u8 {
+    if zero() != 0 || full() != 0xffffffffffffffff { return 1; }
+    if shifted() != 0x0123000000000000 || inverted() != 0x1234ffff5678ffff { return 2; }
+    if three() != 0xabcdeffedcba || four() != 0x0123456789abcdef { return 3; }
+    if periodic() != 0xff00ff00ff00ff00 || alternating() != 0x5555555555555555 { return 4; }
+    if crossing() != 0xf800000000000007 { return 5; }
+    7
+}

@@ -1,0 +1,59 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The materialize choice on X. 8192 denotes the "no mask" case. A mask
+-- supplied by the search is checked against the requested value. We
+-- do not assume the search will find every possible representation.
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌, ◌+◌
+from native.Bool use ltb
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.Logic use ◌≢◌
+from std.Path use refl, ap, ◌∙◌, ◌≡◌
+from A64.Machine use State, Next, execute, assign, step, fetch
+from A64.Immediate use wrote
+from A64.Word use little, W, wrap
+from A64.MovePlan use Code, More, Empty, count, Placed, fetch_at
+from A64.MoveCost use moves, bounds
+from A64.MoveResult use Places, all_u64
+from A64.OrImmediate use raw, constant
+from A64.LogicalMask use valid, value
+
+abbrev pub logical : ℕ → ℕ → Code
+logical d f = More Empty (little (raw d 31 f))
+
+abbrev pub Mask : ℕ → ℕ → Type 0
+Mask f x = f < 8192 → (valid f ≡ true) × (value f ≡ x)
+
+abbrev pub fast : ℕ → ℕ → ℕ → Bool
+fast d x f = ltb 1 (count (moves d x)) && ltb f 8192
+
+abbrev pub emit : ℕ → ℕ → ℕ → Code
+emit d x f = cond (fast d x f) (logical d f) (moves d x)
+
+pub logical_move : (d x f : ℕ) → d < 31 → f < 8192 → Mask f x → Places d x (logical d f)
+logical_move d x f rd small mask m s at =
+    let w = little (raw d 31 f) in
+    let pc : s.pc ≡ wrap (s.pc + 0) = omega at.0 in
+    let code = ap (fetch m) pc ∙ fetch_at m _ w at.1 in
+    let run : step m s ≡ Next (assign s d x) =
+            ap (execute m s) code ∙ constant m s d f rd small (mask small).0
+            ∙ ap (λ v. Next (assign s d v)) (mask small).1 in
+    (assign s d x, run, wrote s d x rd, refl, refl, refl, refl, λ r other. grind_qf)
+
+pub materialize : (d x f : ℕ) → d < 31 → x < W → Mask f x → Places d x (emit d x f)
+materialize d x f rd ok mask = decide (fast d x f) refl
+  where
+    decide : (q : Bool) → fast d x f ≡ q → Places d x (cond q (logical d f) (moves d x))
+    decide false h = all_u64 d x rd ok
+    decide true h = logical_move d x f rd (grind_qf only (h)) mask
+
+pub size : (d x f : ℕ) → (1 ≤ count (emit d x f)) ×
+    (count (emit d x f) ≤ count (moves d x)) × (count (emit d x f) ≤ 4)
+size d x f = bound (fast d x f)
+  where
+    bound : (q : Bool) →
+        let n = count (cond q (logical d f) (moves d x)) in
+        (1 ≤ n) × (n ≤ count (moves d x)) × (n ≤ 4)
+    bound false = ((bounds d x).0, omega, (bounds d x).1)
+    bound true = (omega, (bounds d x).0, omega)
+
+pub absent : (x : ℕ) → Mask 8192 x
+absent x h = (grind_qf, omega)

@@ -5,6 +5,7 @@ from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, bit_a
 from native.Bool use eqb, ltb
 from std.Bool use Bool, true, false, cond, not, ◌&&◌
 from A64.Relocation use page_field
+use A64.LogicalMask as Mask
 
 pub data Inst : Type 0 where
     Bad : Inst
@@ -38,7 +39,7 @@ pub data Inst : Type 0 where
     FlipBit29 : ℕ → ℕ → Inst                    -- EOR Wd,Wn,#0x20000000
     WriteFlags : ℕ → Inst
     MoveN : ℕ → ℕ → ℕ → Inst
-    OrHigh : ℕ → ℕ → Inst                       -- ORR Xd,Xn,#0xffffff0000000000
+    OrImm : ℕ → ℕ → ℕ → Inst                    -- ORR Xd,Xn,#logical-immediate
     OrRight : ℕ → ℕ → ℕ → Inst                  -- ORR Xd,Xn,Xm,LSR #40
     SumFlags : ℕ → ℕ → Inst                     -- CMN Xn,#imm
     Indexed : ℕ → ℕ → ℕ → Inst                  -- LDR Xt,[Xn,Xm,LSL #3]
@@ -95,7 +96,6 @@ runtime w =
     let post = not (eqb n 31) && not (eqb d n) in
     let imm = (w / 1024 % 4096) * cond (set w 22) 4096 1 in
     cond (matches w 0xff800000 0x92800000) (MoveN d (imm16 w) (lane w)) (
-    cond (matches w 0xfffffc00 0xb2585c00 && not (eqb d 31)) (OrHigh d n) (
     cond (matches w 0xffe0fc00 0xaa40a000) (OrRight d n m) (
     cond (matches w 0xff80001f 0xb100001f) (SumFlags n imm) (
     cond (matches w 0xffe0fc00 0xf8607800) (Indexed d n m) (
@@ -110,7 +110,7 @@ runtime w =
     cond (matches w 0xffc00000 0x51000000 && not (eqb d 31)) (SubWord d n (w / 1024 % 4096)) (
     cond (matches w 0xffe0fc00 0x9b007c00) (Mul d n m) (
     cond (matches w 0xffe0fc00 0x8b204000 && not (eqb d 31)) (ExtendAdd d n m) (
-    system w))))))))))))))))
+    system w)))))))))))))))
 
 abbrev pub memory : ℕ → Inst
 memory w =
@@ -163,6 +163,13 @@ other w =
     cond (matches w 0xfffffc1f 0xd65f0000) (Return (rn w)) (
     integer w)))))
 
+-- Only the general-register destinations are admitted. In this form
+-- register 31 as source means XZR; as destination it would mean SP.
+abbrev pub logical : ℕ → Inst
+logical w =
+    let f = w / 1024 % 8192 in
+    cond (Mask.valid f && not (eqb (rd w) 31)) (OrImm (rd w) (rn w) (Mask.value f)) Bad
+
 -- Keep the immediate forms used for linking and syscall numbers in
 -- arithmetic fields so their decodes can be proved for symbolic operands.
 abbrev pub immediate : ℕ → Inst
@@ -174,7 +181,8 @@ immediate w =
     cond (eqb head 0x122) (Offset false (rd w) (rn w) imm) (
     cond (eqb head 0x1a2) (Offset true (rd w) (rn w) imm) (
     cond (set w 31 && eqb (w / 16777216 % 32) 16) (Page (rd w) (page_field w)) (
-    other w)))))
+    cond (eqb head 0x164) (logical w) (
+    other w))))))
 
 abbrev pub control : ℕ → Inst
 control w =

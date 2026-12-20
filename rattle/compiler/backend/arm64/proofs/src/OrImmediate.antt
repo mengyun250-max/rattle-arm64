@@ -1,0 +1,63 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- X-register ORR (immediate). Check all 13 field bits, including high
+-- rotation aliases, and reject reserved encodings and unsupported SP.
+from Prim.Native.Nat use ℕ, ◌<◌, ◌/◌, ◌%◌, ◌*◌, ◌+◌, bit_and, bit_or
+from native.Bool use ltb, eqb
+from native.Bits use bit_laws, zero-bit_or
+from std.Bool use true, false, cond, not, ◌&&◌
+from std.Path use refl, ap, ◌≡◌, ◌∙◌
+from A64.Machine use Map, State, Next, read, execute, assign
+from A64.Word use little, fetch32
+from A64.Decode use decode, OrImm, Bad, set
+from A64.LogicalMask use valid, value, Fields, round_trip, field, expand
+
+-- data.rt::logic_imm(X, Orr, d, n, f).
+abbrev pub raw : ℕ → ℕ → ℕ → ℕ
+raw d n f = bit_or (bit_or (bit_or 0xb2000000 (bit_and f 8191 * 1024))
+    (bit_and n 31 * 32)) (bit_and d 31)
+
+abbrev pub opcode : ℕ → ℕ → ℕ → ℕ
+opcode d n f = 0xb2000000 + 1024 * f + 32 * n + d
+
+pub fields : (d n f : ℕ) → d < 32 → n < 32 → f < 8192 →
+    raw d n f ≡ opcode d n f
+fields d n f hd hn hf = grind bit_laws
+
+pub decoding : (d n f : ℕ) → d < 32 → n < 32 → f < 8192 →
+    decode (little (raw d n f)) ≡ cond (valid f && not (eqb d 31)) (OrImm d n (value f)) Bad
+decoding d n f hd hn hf =
+    let w = opcode d n f in
+    let ok : ltb w 4294967296 ≡ true = grind_qf in
+    let major : w / 67108864 ≡ 44 = omega in
+    let byte : w / 16777216 ≡ 178 = omega in
+    let head : w / 8388608 ≡ 356 = omega in
+    let top : set w 31 ≡ true = grind_qf in
+    let dest : w % 32 ≡ d = omega in
+    let src : w / 32 % 32 ≡ n = omega in
+    let mask : w / 1024 % 8192 ≡ f = omega in
+    rw (fields d n f hd hn hf, fetch32 w (omega), ok, major, byte, head, top, dest, src, mask) refl
+
+pub invalid : (d n f : ℕ) → d < 32 → n < 32 → f < 8192 → valid f ≡ false →
+    decode (little (raw d n f)) ≡ Bad
+invalid d n f hd hn hf bad = rw (decoding d n f hd hn hf, bad) refl
+
+pub register : (m : Map) (s : State) (d n f : ℕ) →
+    d < 31 → n < 32 → f < 8192 → valid f ≡ true →
+    execute m s (decode (little (raw d n f))) ≡
+        Next (assign s d (bit_or (read s.r n) (value f)))
+register m s d n f hd hn hf good =
+    let reg : eqb d 31 ≡ false = grind_qf in
+    let inst : decode (little (raw d n f)) ≡ OrImm d n (value f) =
+            rw (decoding d n f (omega) hn hf, good, reg) refl in
+    ap (execute m s) inst
+
+pub constant : (m : Map) (s : State) (d f : ℕ) → d < 31 → f < 8192 → valid f ≡ true →
+    execute m s (decode (little (raw d 31 f))) ≡ Next (assign s d (value f))
+constant m s d f hd hf good = register m s d 31 f hd (omega) hf good
+    ∙ ap (λ x. Next (assign s d x)) (zero-bit_or (value f))
+
+pub run_of_ones : (m : Map) (s : State) (d e n r : ℕ) → d < 31 → Fields e n r →
+    execute m s (decode (little (raw d 31 (field e n r)))) ≡
+        Next (assign s d (expand e n (r % e)))
+run_of_ones m s d e n r rd ok = constant m s d (field e n r) rd ok.0 ok.1
+    ∙ ap (λ x. Next (assign s d x)) (round_trip e n r ok)

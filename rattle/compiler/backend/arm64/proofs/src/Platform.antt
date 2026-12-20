@@ -10,7 +10,7 @@ from A64.Decode use decode, Inst,
     Return, Page, MoveZ, MoveK, MoveR, Offset, RegOp,
     AddScaled, CarryOp, CondCmp, SelectX, CmpImm, Select01, InsertByte,
     ExtractByte, MaskByte, PairSP, SaveSP, Unscaled, Scaled, ReadFlags,
-    FlipBit29, WriteFlags, MoveN, OrHigh, OrRight, SumFlags, Indexed,
+    FlipBit29, WriteFlags, MoveN, OrImm, OrRight, SumFlags, Indexed,
     BytePost, StorePost, Left3, Increment, TestLow, RoundMask, LoadByte,
     CmpWord, SubWord, Mul, ExtendAdd, Supervisor, Breakpoint
 from A64.Machine use Map, State, Result, Next, Svc, Brk, Fault, Bank, execute, fetch, step
@@ -54,7 +54,7 @@ avoids (ReadFlags d) = free d
 avoids (FlipBit29 d n) = free d && free n
 avoids (WriteFlags d) = free d
 avoids (MoveN d i u) = free d
-avoids (OrHigh d n) = free d && free n
+avoids (OrImm d n v) = free d && free n
 avoids (OrRight d n m) = free d && free n && free m
 avoids (SumFlags n i) = free n
 avoids (Indexed d n m) = free d && free n && free m
@@ -136,7 +136,7 @@ preserve map s (ReadFlags d) ok = grind_qf
 preserve map s (FlipBit29 d n) ok = grind_qf
 preserve map s (WriteFlags d) ok = refl
 preserve map s (MoveN d i u) ok = grind_qf
-preserve map s (OrHigh d n) ok = grind_qf
+preserve map s (OrImm d n v) ok = grind_qf
 preserve map s (OrRight d n m) ok = grind_qf
 preserve map s (SumFlags n i) ok = refl
 preserve map s (Indexed d n m) ok = grind_qf
