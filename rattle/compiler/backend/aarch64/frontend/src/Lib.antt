@@ -80,7 +80,7 @@ pub data Output : Type 0 where
 abbrev begin : Option Items → List Crate → Result (ℕ × Compiled)
 begin none crates = lower crates
 begin (some items) crates = do
-  app ← build (record { items = items; definitions = [] }) crates
+  app ← Indexed.build items (record { items = items; definitions = [] }) crates
   pure ((← entry app), app)
 
 abbrev words : Option Items → List Crate → Result (List ℕ)

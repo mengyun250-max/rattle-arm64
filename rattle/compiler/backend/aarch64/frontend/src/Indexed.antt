@@ -2,13 +2,17 @@
 -- Demand-driven library lookup for a previously resolved crate. In particular,
 -- it is unnecessary to lower every function in core just to call mem::size_of.
 -- The index is a trusted AnTT module produced by the reference naming stages.
+from Rattle.syntax.specs.Characters use has_forbidden
 from RattleDenotation.Program use Program
+from RattleReference.Checks.Layouts use check_layouts
+from RattleReference.Names.Crates use Crate, add_crate
 from RattleLanguage.Types use Declarations
-from RattleReference.Names.Items use Items, attribute, item
+from RattleReference.Names.Items use Items, attribute, item, since
 from RattleReference.Prelude use
-    Option, [], accepted, is_some, none, owner_id, refused, some, suc, zero, ℕ, if◌then◌else◌, ◌<◌, ◌^◌
+    List, Option, Result, [], accepted, for_each, is_some, none, not, owner_id, pure, refused,
+    require, some, suc, try_flat_map, zero, ℕ, if◌then◌else◌, ◌++◌, ◌<◌, ◌>>=◌, ◌>>◌, ◌^◌, ◌∷◌
 from RattleReference.Program.Definitions use define
-from RattleReference.Program.Linking use link
+from RattleReference.Program.Linking use Compiled, link
 
 -- Like RattleStage0.owner_of, follow synthetic IDs back to the source item.
 abbrev owner : ℕ → ℕ → ℕ
@@ -46,3 +50,17 @@ extend items app =
       declarations = decl;
       functions = fallback app.functions items (λ p. p.functions);
     }
+
+-- Adapted from RattleReference.Program.Crates.compile_crate (Anthropic PBC).
+-- The initial layout check must see the same indexed types as the target
+-- layout check. Otherwise an Option<T> local has no definition at this point.
+abbrev pub build : Items → Compiled → List Crate → Result Compiled
+build _ earlier [] = pure earlier
+build index earlier (crate ∷ rest) = do
+  for_each crate.files λ file. require (not (has_forbidden file.1)) "a misleading character"
+  items ← add_crate earlier.items crate
+  own ← try_flat_map (since earlier.items.count items) (define items)
+  let app : Compiled = record { items = items; definitions = own ++ earlier.definitions }
+  let linked = extend index (link (λ _. none) app)
+  check_layouts linked.declarations own
+  build index app rest
