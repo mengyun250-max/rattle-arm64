@@ -6,17 +6,15 @@ from RattleDenotation.Program use Program
 from RattleLanguage.Types use Declarations
 from RattleReference.Checks.Layouts use check_layouts
 from RattleReference.Encoding.BuiltIn use Definition, of_thread_local
-from RattleReference.Names.Crates use Crate, main_of
-from RattleReference.Names.Items use Items, a_function, own_arguments
-from RattleReference.Names.Queries use result_of
-from RattleReference.Traits use normalize_fully, param_env
-from RattleReference.Types use same, u8, unit
+from RattleReference.Names.Crates use Crate
+from RattleReference.Names.Items use Items
 from RattleReference.Prelude use
-    List, Option, Result, String, Text, [], accepted, false, true, filter_map, flat_map, invalid, is_empty, none, not, pure, refused, require, some, text, ℕ, ◌&&◌, ◌||◌, ◌>>=◌, ◌>>◌, ◌∷◌
+    List, Option, Result, String, Text, [], accepted, false, true, filter_map, flat_map, none, pure, refused, some, text, ℕ, ◌>>=◌, ◌>>◌, ◌∷◌
 from RattleReference.Prelude.Failures use Failure
 from RattleReference.Program.Linking use Compiled, link, no_crates
 
 pub mod Batch
+pub mod Entry
 pub mod Globals
 pub mod Indexed
 pub mod Layout
@@ -38,28 +36,12 @@ joined chunks = flat_map (λ chunk. chunk) chunks
 abbrev pub source_crate : Text → List Text → List (List Text × Text) → Crate
 source_crate name deps files = record { name = name; dependencies = deps; files = files }
 
--- Adapted from RattleReference.Program.Crates.main_id (Anthropic PBC, 2026).
--- The Linux driver also accepts a safe unit entry and returns status zero.
-abbrev entry : Compiled → Result ℕ
-entry app = do
-  main ← main_of app.items
-  elim main.kind [
-    | a_function f ↦ do
-      result ← normalize_fully (← param_env app.items main.generics) (result_of main f)
-      require
-          (is_empty f.parameters && is_empty (own_arguments main) && not main.is_unsafe
-           && (same result u8 || same result unit))
-          "expected a safe fn main() or fn main() -> u8"
-      pure main.id
-    | _ ↦ invalid "main is not a function"
-  ]
-
 abbrev lower : List Crate → Result (ℕ × Compiled)
 lower crates = do
   let empty = no_crates (record { max_type_depth = DEFAULT_TYPE_DEPTH })
           (record { search_depth = DEFAULT_SEARCH_DEPTH; max_macro_depth = DEFAULT_MACRO_DEPTH })
   app ← Indexed.build none empty crates
-  pure ((← entry app), app)
+  Entry.adapt app
 
 pub data Translation : Type 0 where
   error : Failure → Translation
@@ -83,7 +65,7 @@ abbrev begin : Option Indexed.Index → List Crate → Result (ℕ × Compiled)
 begin none crates = lower crates
 begin (some items) crates = do
   app ← Indexed.build (some items) (record { items = items.items; definitions = [] }) crates
-  pure ((← entry app), app)
+  Entry.adapt app
 
 abbrev checked : Option Indexed.Index → List Crate → Result (ℕ × Compiled × Program)
 checked index crates = do

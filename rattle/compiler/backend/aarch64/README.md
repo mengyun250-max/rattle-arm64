@@ -31,7 +31,14 @@ If you move the binary, set `RATTLE_A64_ROOT` to this directory.
 
 ## Scope
 
-- Safe `fn main() -> u8` or `fn main()`. The latter exits with zero.
+- A safe synchronous `fn main() -> u8` or `fn main()`. The latter exits
+  with zero. With the standard library, another result type can implement
+  `std::process::Termination`. The checked entry adapter calls the original
+  `report` method and `ExitCode::to_u8`, including the library's error
+  printing for `Result`. The unit and byte paths stay freestanding.
+  See [termination.rt](examples/termination.rt) and `tests/termination.sh`.
+  A main with parameters, generics or an unsupported result is rejected.
+  This subset still skips std's `enter_main` and `leave_main` hooks.
 - Byte strings, static objects, interior address relocations and
   single-thread zeroed storage for promoted constants. ELF separates code,
   read-only data and writable data. No native thread creation is available.
@@ -156,7 +163,13 @@ check. The reference entry points `define` and `translate` retain their
 previous policy. The unmodified `shape_report` example exercises an
 iterator filter over boxed trait objects.
 
-    bash tests/first-programs.sh "$bundle/bin/rattle-native" shape_report
+    bash tests/first-programs.sh "$bundle/bin/rattle-native" shape_report matrix_product
+
+The harness checks stdout and the exit status recorded by upstream. Some
+first programs deliberately end in a panic. For example, `matrix_product`
+transposes a rectangular matrix into a buffer with the original dimensions.
+The expected outcome is the 224-byte output file and a panic with status
+132. This is a runtime check. No safety proof is produced.
 
 Run the focused checks from the backend directory with a 0.15+ bundle.
 

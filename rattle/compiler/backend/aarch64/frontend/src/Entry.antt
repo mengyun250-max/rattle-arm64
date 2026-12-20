@@ -1,0 +1,67 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The executable entry has a byte-sized result. For a library-defined
+-- Termination result call its real trait method and the status extractor,
+-- without depending on layouts of Result, ExitCode or the error payload.
+from Rattle.body.specs.Erasure use erase, erase_table, term_index
+use RattleLanguage.Syntax as M
+from RattleReference.Encoding.BuiltIn use of_code
+from RattleReference.Encoding.Lang use lang_items
+from RattleReference.Encoding.Numbering use methods
+from RattleReference.Encoding.Tables use empty_table, entry
+from RattleReference.Names.Crates use main_of
+from RattleReference.Names.Items use Item, a_function, item, lang, own_arguments
+from RattleReference.Names.Queries use result_of
+from RattleReference.Prelude use
+    Result, [], invalid, is_empty, not, position, pure, require, starting_from, unwrap, ℕ,
+    if◌then◌else◌, ◌&&◌, ◌<◌, ◌==◌, ◌||◌, ◌>>=◌, ◌>>◌, ◌∷◌
+from RattleReference.Program.Linking use Compiled
+from RattleReference.Traits use ParamEnv, holds, normalize_fully, param_env
+from RattleReference.Types use Ty, implements, same, u8, unit
+
+abbrev wrap : Compiled → Item → ParamEnv → Ty → Result (ℕ × Compiled)
+wrap app main env result = do
+  let items = app.items
+  let report = item items (lang items "report")
+  let status = item items (lang items "exit_status")
+  require (0 < report.id && 0 < status.id) "main needs a unit or u8 result without std"
+  let bound = implements report.parent [ result ]
+  require (← holds env bound) "main result must implement Termination"
+  slot ← unwrap "report is not a method" (position (λ it. it.id == report.id) (methods items report.parent))
+  elim report.kind [
+    | a_function f ↦ do
+      ((r, s, w), table) ← starting_from (empty_table items main.id) (do
+        r ← entry env main.id result
+        s ← entry env main.id (result_of report f)
+        w ← entry env main.id bound
+        pure (r, s, w))
+      let core = lang_items items
+      let method = M.method (M.known (term_index core table w)) report.parent slot []
+      let code : M.Function = record {
+        generics = erase_table core table;
+        parameters = [];
+        result = M.int M.u8;
+        variables = [ erase core table r, erase core table s, M.int M.u8 ];
+        body = M.seq (M.call 0 (M.function main.id []) [])
+            (M.seq (M.call 1 method [ M.copy 0 ])
+              (M.seq (M.call 2 (M.function status.id []) [ M.copy 1 ])
+                (M.seq (M.return (M.copy 2)) M.skip)));
+      }
+      -- No source item uses this number. Other generated IDs are nested.
+      let start = items.count
+      pure (start, record app { definitions = of_code start code ∷ app.definitions })
+    | _ ↦ invalid "report is not a function"
+  ]
+
+abbrev pub adapt : Compiled → Result (ℕ × Compiled)
+adapt app = do
+  main ← main_of app.items
+  elim main.kind [
+    | a_function f ↦ do
+      require
+          (is_empty f.parameters && is_empty (own_arguments main) && not main.is_unsafe && not main.is_async)
+          "expected a safe, synchronous and parameterless fn main()"
+      env ← param_env app.items main.generics
+      result ← normalize_fully env (result_of main f)
+      if same result u8 || same result unit then pure (main.id, app) else wrap app main env result
+    | _ ↦ invalid "main is not a function"
+  ]
