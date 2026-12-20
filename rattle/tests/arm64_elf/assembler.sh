@@ -9,14 +9,16 @@ target=${RATTLE_TARGET:-aarch64-android}
 work=$(realpath "${RATTLE_WORK:-$PWD/build/$target}")
 seed=$(realpath "${RATTLE_SEED:?set RATTLE_SEED to the ARM64 compiler}")
 testdir=compiler/backend/arm64/assembler/tests/stage0
+# Use the keyed store so a matching compiler build only needs to compile
+# the test itself. compiler.json and library.json stay unchanged.
 graph="$work/assembler-test.crates"
 cat "$work/compiler.crates" > "$graph"
 printf 'asmcheck %s/%s/app/main.rt core assembler object std\n' "$PWD" "$testdir" >> "$graph"
 python3 tools/arm64-port/W8.4/selfbuild.py build --rattle "$PWD" \
-    --crates "$graph" --stage1 "$seed" --store "$work/assembler-test" \
+    --crates "$graph" --stage1 "$seed" --store "$work/store" \
     --target asmcheck --relative-sources --compile-target "$target" --jobs "${JOBS:-2}" --link
 exe=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["linked"])' \
-    "$work/assembler-test/last-build.json")
+    "$work/store/last-build.json")
 status=0
 "$exe" || status=$?
 if [[ $status -ne 42 ]]; then
