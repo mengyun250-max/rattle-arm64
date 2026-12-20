@@ -40,6 +40,9 @@ impl Frame {
             let (off, end) = allocate(layouts, next, t);
             homes.push(off);
             next = end;
+            if next > 32768 {
+                return Err(format!("local area of {next} bytes exceeds 32 KiB"));
+            }
         }
         let extent = high_water(layouts, &f.body, next).next_multiple_of(16);
         if extent > 32768 {

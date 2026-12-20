@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 
 mod double;
 mod integer;
+mod vector;
 
 const RET: u32 = 0xd65f03c0;
 const TRAP: u32 = 0; // UDF #0, for invalid operations and unreachable MIR.
@@ -233,6 +234,51 @@ impl Lower<'_> {
                 Self::require(dst, Ty(0))?;
                 self.pointer(ptr, 9)?;
                 self.a.emit(0xf9800120); // prfm pldl1keep,[x9]
+            }
+            Expr::Wait(word, expected, ns) => {
+                Self::require(dst, Ty(0))?;
+                self.pointer(word, 0)?;
+                Self::require(self.arg(expected, 2)?, Ty(32))?;
+                if let Some(nanos) = ns {
+                    Self::require(self.arg(nanos, 9)?, Ty(64))?;
+                    self.a.imm(11, 1_000_000_000);
+                    self.a.emit(0x9acb092a); // udiv x10,x9,x11
+                    self.a.emit(0x9b0ba549); // msub x9,x10,x11,x9
+                    self.a.emit(0xa9bf27ea); // stp x10,x9,[sp,#-16]!
+                    self.a.emit(0x910003e3); // mov x3,sp
+                } else {
+                    self.a.imm(3, 0);
+                }
+                self.a.imm(1, 128); // FUTEX_WAIT_PRIVATE
+                self.a.imm(8, 98);
+                self.a.emit(0xd4000001);
+                if ns.is_some() {
+                    self.a.emit(0x910043ff);
+                } // add sp,sp,#16
+                // Waiting may return spuriously, including on EAGAIN or EINTR.
+            }
+            Expr::Wake(word, amount) => {
+                Self::require(dst, Ty(0))?;
+                self.pointer(word, 0)?;
+                let skip = self.a.label();
+                if let Some(count) = amount {
+                    Self::require(self.arg(count, 2)?, Ty(32))?;
+                    self.a.cbz(2, skip);
+                    self.a.imm(10, i32::MAX as u64);
+                    self.a.emit(0xeb0a005f); // cmp x2,x10
+                    self.a.emit(0x9a8a9042); // csel x2,x2,x10,ls
+                } else {
+                    self.a.imm(2, i32::MAX as u64);
+                }
+                self.a.imm(1, 129); // FUTEX_WAKE_PRIVATE
+                self.a.imm(8, 98);
+                self.a.emit(0xd4000001);
+                self.a.bind(skip);
+            }
+            Expr::FunctionPointer(id) => {
+                Self::require(dst, Ty(464))?;
+                let target = self.labels.get(&id).ok_or("unknown function pointer")?;
+                self.a.function_address(*target);
             }
             Expr::Use(x) => {
                 let source = self.arg(x, 9)?;
@@ -748,7 +794,9 @@ impl Lower<'_> {
         }
         Ok(())
     }
-    fn statements(&mut self, code: &Body) -> Res<()> {
+    // Storage does not introduce a branch target. Propagate divergence
+    // through it so a never-returning call cannot reach its result store.
+    fn statements(&mut self, code: &Body) -> Res<bool> {
         for stmt in code {
             match stmt {
                 Stmt::Assign(i, e) => self
@@ -758,7 +806,7 @@ impl Lower<'_> {
                     let ty = self.func.result;
                     if ty == Ty(500) {
                         self.a.jump(self.trap);
-                        break;
+                        return Ok(false);
                     }
                     Self::require(self.arg(*v, 0)?, ty)?;
                     if ty.float() {
@@ -768,7 +816,7 @@ impl Lower<'_> {
                         frame::copy(self.a, 10, 0, self.program.layouts.size(ty));
                     }
                     self.a.jump(self.leave);
-                    break;
+                    return Ok(false);
                 }
                 Stmt::If(arg, left, right) => {
                     Self::require(self.arg(*arg, 9)?, Ty(1))?;
@@ -804,7 +852,40 @@ impl Lower<'_> {
                         .nth(*depth)
                         .ok_or("invalid block exit depth")?;
                     self.a.jump(*dest);
-                    break;
+                    return Ok(false);
+                }
+                Stmt::Vector(i, op) => self.vector(*i, *op)?,
+                Stmt::Indirect(dst, pointer, args) => {
+                    if args.len() > 8 {
+                        return Err("indirect call exceeds register arguments".into());
+                    }
+                    let result = *self.func.locals.get(*dst).ok_or("indirect result local")?;
+                    let (mut x, mut v) = (0, 0);
+                    for &arg in args {
+                        let t = self.arg(arg, x)?;
+                        if t.float() {
+                            fp::to_fp(self.a, t, v, x);
+                            v += 1;
+                        } else {
+                            x += 1;
+                        }
+                    }
+                    self.pointer(*pointer, 16)?;
+                    if result.aggregate() {
+                        frame::address(self.a, 8, self.frame.homes[*dst]);
+                    }
+                    self.a.emit(0xd63f0200); // blr x16
+                    if result == Ty(500) {
+                        self.a.jump(self.trap);
+                        return Ok(false);
+                    }
+                    if result.aggregate() {
+                        continue;
+                    }
+                    if result.float() {
+                        fp::from_fp(self.a, result, 0, 0);
+                    }
+                    self.store(*dst, 0)?;
                 }
                 Stmt::Call(dst, f, args) => {
                     let target = self
@@ -835,7 +916,7 @@ impl Lower<'_> {
                         }
                         self.a.call(self.labels[f]);
                         self.a.jump(self.trap);
-                        break;
+                        return Ok(false);
                     }
                     Self::require(self.local(*dst)?, target.result)?;
                     if target.result.aggregate() {
@@ -860,8 +941,11 @@ impl Lower<'_> {
                     frame::address(self.a, 9, off);
                     self.store(*l, 9)?;
                     self.frame.next = end;
-                    self.statements(b)?;
+                    let falls_through = self.statements(b)?;
                     self.frame.next = before;
+                    if !falls_through {
+                        return Ok(false);
+                    }
                 }
                 Stmt::Bulk(i, op, left, right, count) => {
                     self.pointer(*left, 9)?;
@@ -885,7 +969,7 @@ impl Lower<'_> {
                 }
                 Stmt::Trap => {
                     self.a.jump(self.trap);
-                    break;
+                    return Ok(false);
                 }
                 Stmt::Switch(a, cases, other) => {
                     let t = self.arg(*a, 9)?.scalar()?;
@@ -910,11 +994,16 @@ impl Lower<'_> {
                 }
             }
         }
-        Ok(())
+        Ok(true)
     }
     fn function(&mut self) -> Res<()> {
         self.a.emit(0xa9bf7bfd); // stp x29,x30,[sp,#-16]!
         self.a.emit(0x910003fd); // mov x29,sp
+        if self.program.layouts.wide_align() {
+            // x29 still points at the saved pair for the epilogue.
+            self.a.emit(0x910003e9); // mov x9,sp
+            self.a.emit(0x927be93f); // and sp,x9,#-32
+        }
         self.frame.reserve(self.a);
         if self.func.result.aggregate() {
             self.a.emit(0xf90003e8);
@@ -932,6 +1021,9 @@ impl Lower<'_> {
             }
         }
         self.statements(&self.func.body)?;
+        // Keep conditional fault edges within the signed 19-bit branch
+        // range even when all code in the image spans several MiB.
+        self.a.bind(self.trap);
         self.a.emit(TRAP); // falling off the end is not an implicit return
         self.a.bind(self.leave);
         self.a.emit(0x910003bf); // mov sp,x29
@@ -948,8 +1040,8 @@ pub fn compile(p: &Program) -> Res<crate::Object> {
         a.load_inputs();
     }
     a.start(labels[&p.main]);
-    let trap = a.label();
     for (id, f) in &p.functions {
+        let trap = a.label();
         a.bind(labels[id]);
         let leave = a.label();
         let mut lower = Lower {
@@ -960,13 +1052,11 @@ pub fn compile(p: &Program) -> Res<crate::Object> {
             leave,
             trap,
             exits: Vec::new(),
-            frame: Frame::new(f, &p.layouts)?,
+            frame: Frame::new(f, &p.layouts).map_err(|e| format!("function {id}: {e}"))?,
         };
         lower
             .function()
             .map_err(|e| format!("function {id}: {e}"))?;
     }
-    a.bind(trap);
-    a.emit(TRAP);
     a.object(&p.statics, &p.layouts)
 }

@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: Apache-2.0
+use core::linux::{wait, timed_wait, wake, wake_all};
+
+fn main() -> u8 {
+    let word = 77u32;
+    // A different value returns immediately. A zero timeout must not hang.
+    unsafe {
+        wait(&word, 1);
+        timed_wait(&word, word, 0);
+    }
+    wake(&word, 0);
+    wake(&word, 1);
+    wake_all(&word);
+    word as u8
+}

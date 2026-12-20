@@ -73,6 +73,7 @@ check niche 38
 check discriminants 19
 check pages 49
 check atomics 55
+check wait 77
 check bitops 59
 check saturated 61
 printf 'ABCdefgh' > "$work/scatter"

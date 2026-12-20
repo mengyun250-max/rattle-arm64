@@ -14,6 +14,7 @@ pub(crate) struct Label(usize);
 pub(crate) struct Assembler {
     code: Vec<u32>,
     addresses: Vec<(usize, usize, u32)>,
+    functions: Vec<(usize, Label)>,
     labels: Vec<Option<usize>>,
     fixups: Vec<(usize, Label, u32)>,
 }
@@ -110,6 +111,11 @@ impl Assembler {
         self.emit(0xd4200000); // brk if exit unexpectedly returns
     }
 
+    pub fn function_address(&mut self, target: Label) {
+        self.functions.push((self.code.len(), target));
+        self.emit(0x90000009); // adrp x9, target
+        self.emit(0x91000129); // add x9,x9,:lo12:target
+    }
     pub fn static_address(&mut self, i: usize, rd: u32) {
         self.addresses.push((self.code.len(), i, rd));
         self.emit(0);
@@ -119,9 +125,23 @@ impl Assembler {
     pub fn finish(self) -> Result<Vec<u8>, String> {
         Ok(self.object(&[], &Layouts::default())?.link()?.image())
     }
-    pub fn object(self, items: &[Static], layouts: &Layouts) -> Result<Object, String> {
+    pub fn object(mut self, items: &[Static], layouts: &Layouts) -> Result<Object, String> {
         let base = elf::data_base(self.code.len());
         let data = Data::place(items, layouts, base)?;
+        // Both ELF writers place code at START from a 64 KiB-aligned
+        // image base. ADRP always uses 4 KiB units, even on 16 KiB Linux.
+        for (pc, label) in self.functions {
+            let word = self.labels[label.0].ok_or("unresolved function pointer")?;
+            let here = (elf::START + 4 * pc) as i64;
+            let target = (elf::START + 4 * word) as i64;
+            let delta = (target >> 12) - (here >> 12);
+            if !(-(1 << 20)..(1 << 20)).contains(&delta) {
+                return Err("function address out of ADRP range".into());
+            }
+            let imm = delta as u32 & 0x1f_ffff;
+            self.code[pc] |= ((imm & 3) << 29) | ((imm >> 2) << 5);
+            self.code[pc + 1] |= ((target as u32) & 0xfff) << 10;
+        }
         let mut relocations = Vec::with_capacity(self.addresses.len() + self.fixups.len());
         for (pc, i, register) in self.addresses {
             let addr = *data.addresses.get(i).ok_or("unresolved static address")?;

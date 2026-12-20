@@ -70,6 +70,9 @@ pub enum Place {
 #[derive(Debug)]
 pub enum Expr {
     Use(Arg),
+    FunctionPointer(u64),
+    Wait(Arg, Arg, Option<Arg>),
+    Wake(Arg, Option<Arg>),
     Unary(u64, Ty, Arg),
     Binary(u64, u64, Ty, Arg, Arg),
     Fused(Ty, Arg, Arg, Arg),
@@ -110,11 +113,27 @@ pub enum Stmt {
     Loop(Body),
     Exit(usize),
     Call(usize, u64, Vec<Arg>),
+    Indirect(usize, Arg, Vec<Arg>),
+    Vector(usize, Vector),
     Storage(usize, Ty, Body),
     Store(Place, Arg),
     Bulk(usize, Op, Arg, Arg, Arg),
     Trap,
     Switch(Arg, Vec<(Vec<u64>, Body)>, Body),
+}
+#[derive(Debug, Clone, Copy)]
+pub enum Vector {
+    Each(Arg),
+    FromArray(Arg),
+    Bitmask(Arg),
+    Binary {
+        test: bool,
+        op: u64,
+        mode: u64,
+        lane: Ty,
+        left: Arg,
+        right: Arg,
+    },
 }
 pub type Body = Vec<Stmt>;
 #[derive(Debug)]
@@ -165,6 +184,14 @@ impl Reader<'_> {
             _ => Err("bad optional tag".into()),
         }
     }
+    fn nominal(&mut self, wide: bool) -> Res<u128> {
+        let lo = u128::from(self.n()?);
+        Ok(if wide {
+            lo | u128::from(self.n()?) << 64
+        } else {
+            lo
+        })
+    }
     fn nested_ty(&mut self, depth: u32) -> Res<Ty> {
         if depth >= 32 {
             return Err("aggregate nesting exceeds 32".into());
@@ -183,8 +210,8 @@ impl Reader<'_> {
                     align: self.1.align(inner),
                 })
             }
-            501 => {
-                let id = self.n()?;
+            t @ (501 | 507) => {
+                let id = self.nominal(t == 507)?;
                 let size = self.word32()?;
                 let align = self.word32()?;
                 let fields = (0..self.count()?)
@@ -196,8 +223,8 @@ impl Reader<'_> {
                     align,
                 })
             }
-            503 => {
-                let id = self.n()?;
+            t @ (503 | 508) => {
+                let id = self.nominal(t == 508)?;
                 let size = self.word32()?;
                 let align = self.word32()?;
                 let off = self.word32()?;
@@ -226,6 +253,18 @@ impl Reader<'_> {
                     kind: Kind::Enum(id, tag, variants),
                     size,
                     align,
+                })
+            }
+            509 => {
+                let count = self.word32()?;
+                let lane = self.nested_ty(depth + 1)?;
+                if !matches!(count, 16 | 32) || !matches!(lane, Ty(8 | 108)) {
+                    return Err(format!("unsupported vector of {count} x {lane:?}"));
+                }
+                self.1.add(Shape {
+                    kind: Kind::Vector(lane, count),
+                    size: count,
+                    align: count,
                 })
             }
             502 => {
@@ -370,6 +409,11 @@ impl Reader<'_> {
             ),
             901 => return Err("missing static initializer".into()),
             902 => return Err("missing thread-local object".into()),
+            60 => Expr::FunctionPointer(self.n()?),
+            61 => Expr::Wait(self.arg()?, self.arg()?, None),
+            62 => Expr::Wait(self.arg()?, self.arg()?, Some(self.arg()?)),
+            63 => Expr::Wake(self.arg()?, None),
+            64 => Expr::Wake(self.arg()?, Some(self.arg()?)),
             903 => return Err("unsupported wide integer operation".into()),
             904 => return Err("unsupported intrinsic or system call".into()),
             905 | 906 => return Err("unsupported generic layout query".into()),
@@ -427,6 +471,29 @@ impl Reader<'_> {
                     };
                     Stmt::Bulk(i, op, self.arg()?, self.arg()?, self.arg()?)
                 }
+                14 => {
+                    let i = self.idx()?;
+                    let op = match self.n()? {
+                        1 => Vector::Each(self.arg()?),
+                        2 => Vector::FromArray(self.arg()?),
+                        3 => Vector::Bitmask(self.arg()?),
+                        kind @ (4 | 5) => Vector::Binary {
+                            test: kind == 5,
+                            op: self.n()?,
+                            mode: self.n()?,
+                            lane: self.ty()?,
+                            left: self.arg()?,
+                            right: self.arg()?,
+                        },
+                        _ => return Err("unsupported vector operation".into()),
+                    };
+                    Stmt::Vector(i, op)
+                }
+                15 => Stmt::Indirect(
+                    self.idx()?,
+                    self.arg()?,
+                    (0..self.count()?).map(|_| self.arg()).collect::<Res<_>>()?,
+                ),
                 t => return Err(format!("unsupported MIR statement {t}")),
             };
             body.push(stmt);
@@ -442,7 +509,7 @@ pub fn decode(words: &[u64]) -> Res<Program> {
     }
     let main = s.n()?;
     let mut statics = Vec::new();
-    for _ in 0..s.count()? {
+    for index in 0..s.count()? {
         let writable = match s.n()? {
             0 => false,
             1 => true,
@@ -450,8 +517,8 @@ pub fn decode(words: &[u64]) -> Res<Program> {
         };
         statics.push(Static {
             writable,
-            ty: s.ty()?,
-            initial: s.initial(0)?,
+            ty: s.ty().map_err(|e| format!("static {index}: {e}"))?,
+            initial: s.initial(0).map_err(|e| format!("static {index}: {e}"))?,
         });
     }
     s.3 = statics;
@@ -478,7 +545,9 @@ pub fn decode(words: &[u64]) -> Res<Program> {
         if s.n()? != 0 {
             return Err(format!("generic function {id} requires specialization"));
         }
-        let result = s.ty()?;
+        let result = s
+            .ty()
+            .map_err(|e| format!("result of function {id}: {e}"))?;
         let nargs = s.count()?;
         let nvars = s.count()?;
         // A stack home is at least eight bytes. Frame::new also checks the
@@ -488,7 +557,9 @@ pub fn decode(words: &[u64]) -> Res<Program> {
                 "function {id} exceeds frame limits ({nargs} parameters and {nvars} locals)"
             ));
         }
-        let locals = (0..nargs + nvars).map(|_| s.ty()).collect::<Res<_>>()?;
+        let locals = (0..nargs + nvars)
+            .map(|i| s.ty().map_err(|e| format!("function {id} local {i}: {e}")))
+            .collect::<Res<_>>()?;
         let body = s.body(0).map_err(|e| format!("function {id}: {e}"))?;
         if functions
             .insert(

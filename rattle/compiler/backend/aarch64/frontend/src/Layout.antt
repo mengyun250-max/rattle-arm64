@@ -10,7 +10,7 @@ from RattleLanguage.Target use Target, bits64, little_endian
 from RattleIeee.Float use binary32, binary64
 from RattleReference.Encoding.Numbering use never_type
 from RattleReference.Prelude use
-    List, Option, [], false, flat_map, length, none, some, suc, true, zero, zip, ℕ, if◌then◌else◌, ◌++◌, ◌==◌, ◌∷◌
+    List, Option, [], false, flat_map, length, none, some, suc, true, zero, zip, ℕ, if◌then◌else◌, ◌++◌, ◌==◌, ◌%◌, ◌/◌, ◌<◌, ◌∷◌
 from std.Path use refl
 
 abbrev pub arm64 : Target
@@ -57,6 +57,13 @@ abbrev tag_word : Option ℕ → Words
 tag_word none = [ 0 ]
 tag_word (some n) = [ 1, n ]
 
+-- A tuple's nested id can exceed 64 bits even for a pair of u8s.
+-- Keep the short form stable and split long nominal ids into two words.
+abbrev nominal : ℕ → ℕ → ℕ → Words
+nominal short wide id =
+    let limb : ℕ = 18446744073709551616 in
+    if id < limb then [ short, id ] else [ wide, id % limb, id / limb ]
+
 mod _ (decl : T.Declarations) where
   -- The receiver interns equal layouts, even across translation units.
   abbrev pub layout : ℕ → T.Concrete → Words
@@ -64,6 +71,7 @@ mod _ (decl : T.Declarations) where
   layout (suc _) (T.scalar t) = [ scalar_tag t ]
   layout (suc depth) (T.maybe_uninit_of inner) = 504 ∷ layout depth inner
   layout (suc depth) (T.array_of element count) = 502 ∷ count ∷ layout depth element
+  layout (suc depth) (T.simd_of lane count) = 509 ∷ count ∷ layout depth lane
   layout (suc depth) (T.instance_of id args) =
       if id == never_type then [ 500 ] else
       let t = T.instance_of id args in
@@ -76,12 +84,12 @@ mod _ (decl : T.Declarations) where
                     (zip offsets types) in
             let cases = zip shape.variants variants in
             let tagged =
-                503 ∷ id ∷ shape.size ∷ shape.align ∷ shape.tag.start ∷ shape.tag.size ∷
+                nominal 503 508 id ++ (shape.size ∷ shape.align ∷ shape.tag.start ∷ shape.tag.size ∷
                     (tag_word shape.untagged ++ (length cases ∷
-                    (flat_map tag_word shape.tags ++ flat_map fields cases))) in
+                    (flat_map tag_word shape.tags ++ flat_map fields cases)))) in
             elim cases [
               | [ single ] ↦ if shape.tag.size == 0 then
-                  501 ∷ id ∷ shape.size ∷ shape.align ∷ fields single
+                  nominal 501 507 id ++ (shape.size ∷ shape.align ∷ fields single)
                 else tagged
               | _ ↦ tagged
             ]

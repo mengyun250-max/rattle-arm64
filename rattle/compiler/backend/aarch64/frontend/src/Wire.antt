@@ -39,7 +39,7 @@ mod _ (program : Program) where
     constants M.no_constants = [ 0 ]
     constants (M.next_constant v rest) = 1 ∷ (constant v ++ constants rest)
 
-  abbrev data_item : M.Static → Words
+  abbrev pub data_item : M.Static → Words
   data_item item =
       let generics : M.Generics = record { parameter_count = 0; terms = item.terms } in
       elim (instantiate program.declarations generics []) [
@@ -50,7 +50,7 @@ mod _ (program : Program) where
 
   -- With no clone/spawn syscall or foreign entry, the initial thread owns
   -- one zeroed object per TLS declaration. This is not a shared-library ABI.
-  abbrev tls_item : ℕ → Words
+  abbrev pub tls_item : ℕ → Words
   tls_item id = elim (program.declarations.thread_locals id) [
     | some item ↦
       let gen : M.Generics = record { parameter_count = 0; terms = item.terms } in
@@ -219,6 +219,10 @@ mod _ (ty : M.Ty → Words) (env : Environment) (callee : M.FunctionRef → Opti
   expr (M.intrinsic (M.compare_exchange o t) [ p, x, y ]) =
       40 ∷ order o ∷ (ty t ++ arg p ++ arg x ++ arg y)
   expr (M.intrinsic M.fence []) = [ 41 ]
+  expr (M.intrinsic M.wait [ ptr, value ]) = 61 ∷ (arg ptr ++ arg value)
+  expr (M.intrinsic M.wait [ ptr, value, ns ]) = 62 ∷ (arg ptr ++ arg value ++ arg ns)
+  expr (M.intrinsic M.wake [ ptr ]) = 63 ∷ arg ptr
+  expr (M.intrinsic M.wake [ ptr, count ]) = 64 ∷ (arg ptr ++ arg count)
   expr (M.intrinsic M.spin_loop []) = [ 42 ]
   expr (M.intrinsic (M.select t) [ test, a, b ]) = 43 ∷ (ty t ++ arg test ++ arg a ++ arg b)
   expr (M.intrinsic (M.transmute s t) [ a ]) = 44 ∷ (ty s ++ ty t ++ arg a)
@@ -243,7 +247,10 @@ mod _ (ty : M.Ty → Words) (env : Environment) (callee : M.FunctionRef → Opti
   expr (M.align_from (M.known i)) = 9 ∷ ty (M.generic i)
   expr (M.size_from _) = [ 905 ]
   expr (M.align_from _) = [ 906 ]
-  expr (M.function_pointer _) = [ 907 ]
+  expr (M.function_pointer ref) = elim (callee ref) [
+    | some id ↦ [ 60, id ]
+    | none ↦ [ 907 ]
+  ]
   expr (M.table_pointer _) = [ 908 ]
   expr (M.unary _ _ _) = [ 909 ]
   expr _ = [ 999 ]
@@ -260,6 +267,8 @@ mod _ (ty : M.Ty → Words) (env : Environment) (callee : M.FunctionRef → Opti
     statement (M.block b) = 4 ∷ body b
     statement (M.loop b) = 5 ∷ body b
     statement (M.exit depth) = [ 6, depth ]
+    statement (M.call i (M.indirect ptr) args) =
+        15 ∷ i ∷ (arg ptr ++ (length args ∷ flat_map arg args))
     statement (M.call i target args) = elim (callee target) [
       | some f ↦ 7 ∷ i ∷ f ∷ length args ∷ flat_map arg args
       | _ ↦ [ 999 ]
@@ -271,13 +280,20 @@ mod _ (ty : M.Ty → Words) (env : Environment) (callee : M.FunctionRef → Opti
     statement (M.store p a) = 12 ∷ (place p ++ arg a)
     statement (M.bulk i op [ left, right, n ]) =
         13 ∷ i ∷ bulk_op op ∷ (arg left ++ arg right ++ arg n)
+    statement (M.vector i (M.each_lane (M.operand a))) = 14 ∷ i ∷ 1 ∷ arg a
+    statement (M.vector i (M.from_array a)) = 14 ∷ i ∷ 2 ∷ arg a
+    statement (M.vector i (M.to_bitmask a)) = 14 ∷ i ∷ 3 ∷ arg a
+    statement (M.vector i (M.each_lane (M.binary op t a b))) =
+        14 ∷ i ∷ 4 ∷ (binary op ++ ty t ++ arg a ++ arg b)
+    statement (M.vector i (M.all_ones_if (M.binary op t a b))) =
+        14 ∷ i ∷ 5 ∷ (binary op ++ ty t ++ arg a ++ arg b)
     statement _ = [ 999 ]
 
     arms : M.Arms → Words
     arms (M.otherwise b) = 0 ∷ body b
     arms (M.arm keys b rest) = 1 ∷ length keys ∷ (keys ++ body b ++ arms rest)
 
-abbrev definition : Program → List ℕ → Keys → (ℕ × Instance) → Words
+abbrev pub definition : Program → List ℕ → Keys → (ℕ × Instance) → Words
 definition program locals seen (i, (f, env)) =
     let tag = describe program.declarations env in
     let resolve = index_of program.declarations env seen in

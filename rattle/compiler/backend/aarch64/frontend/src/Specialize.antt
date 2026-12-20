@@ -46,14 +46,18 @@ mod _ {A : Type 0} (visit : M.Statement → List A) where
     branches (M.arm _ b rest) = in_body b ++ branches rest
 
 abbrev references : M.Body → List M.FunctionRef
-references = in_body (elim [ M.call _ f _ ↦ [ f ] | _ ↦ [] ])
+references = in_body (elim [
+  | M.call _ f _ ↦ [ f ]
+  | M.assign _ (M.function_pointer f) ↦ [ f ]
+  | _ ↦ []
+])
 
 abbrev pub Instance : Type 0
 Instance = M.Function × Environment
 
 -- Synthetic ids can nest and exceed 64 bits. Bound the path length in
 -- RattleReference.Tries, then compare the full id and concrete arguments.
-abbrev key : ℕ → ℕ
+abbrev pub key : ℕ → ℕ
 key id = id % 65521
 
 abbrev pub Keys : Type 0

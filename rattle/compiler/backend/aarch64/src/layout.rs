@@ -17,12 +17,13 @@ impl Tag {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Kind {
-    Struct(u64, Vec<(u32, Ty)>),
+    Struct(u128, Vec<(u32, Ty)>),
     Array(Ty, u32),
+    Vector(Ty, u32),
     // Exact extent and alignment of the inner type, but with no projections.
     Uninit(Ty),
     Int128 { signed: bool },
-    Enum(u64, Tag, Vec<Vec<(u32, Ty)>>),
+    Enum(u128, Tag, Vec<Vec<(u32, Ty)>>),
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Shape {
@@ -36,11 +37,14 @@ pub struct Layouts(Vec<Shape>);
 impl Layouts {
     pub fn add(&mut self, shape: Shape) -> Res<Ty> {
         if !shape.align.is_power_of_two()
-            || shape.align > 16
-            || shape.size > 65536
+            || shape.align > 32
+            || shape.size > 16 * 1024 * 1024
             || !shape.size.is_multiple_of(shape.align)
         {
-            return Err("unsupported aggregate extent".into());
+            return Err(format!(
+                "unsupported aggregate extent of {} bytes with alignment {}",
+                shape.size, shape.align
+            ));
         }
         let check_fields = |fields: &[(u32, Ty)]| -> Res<()> {
             for &(off, t) in fields {
@@ -56,7 +60,7 @@ impl Layouts {
         };
         match &shape.kind {
             Kind::Struct(_, fields) => check_fields(fields)?,
-            Kind::Array(_, _) | Kind::Uninit(_) | Kind::Int128 { .. } => {}
+            Kind::Array(_, _) | Kind::Vector(_, _) | Kind::Uninit(_) | Kind::Int128 { .. } => {}
             Kind::Enum(_, tag, cases) => {
                 if !matches!(tag.size, 0 | 1 | 2 | 4 | 8)
                     || tag.off > shape.size
@@ -122,6 +126,17 @@ impl Layouts {
             None
         }
     }
+    pub fn wide_align(&self) -> bool {
+        self.0.iter().any(|shape| shape.align > 16)
+    }
+    pub fn vector(&self, t: Ty) -> Res<(Ty, u32)> {
+        if t.aggregate()
+            && let Kind::Vector(lane, count) = self.shape(t).kind
+        {
+            return Ok((lane, count));
+        }
+        Err("expected byte vector".into())
+    }
     pub fn array(&self, t: Ty) -> Res<(Ty, u32)> {
         if t.aggregate()
             && let Kind::Array(elem, count) = self.shape(t).kind
@@ -166,7 +181,7 @@ impl Layouts {
         }
         Ok(match &self.shape(t).kind {
             Kind::Struct(_, fields) if variant == 0 => fields.len(),
-            Kind::Array(_, n) if variant == 0 => *n as usize,
+            Kind::Array(_, n) | Kind::Vector(_, n) if variant == 0 => *n as usize,
             Kind::Enum(_, _, v) => v.get(variant).ok_or("invalid enum variant")?.len(),
             _ => return Err("invalid variant".into()),
         })
@@ -177,7 +192,7 @@ impl Layouts {
         }
         Ok(match &self.shape(t).kind {
             Kind::Struct(_, fields) => fields[i],
-            Kind::Array(elem, _) => (self.size(*elem) * i as u32, *elem),
+            Kind::Array(elem, _) | Kind::Vector(elem, _) => (self.size(*elem) * i as u32, *elem),
             Kind::Enum(_, _, v) => v[variant][i],
             Kind::Uninit(_) | Kind::Int128 { .. } => {
                 return Err("cannot project opaque bytes".into());
