@@ -63,14 +63,14 @@ mod _ (e : Entry) (sub : Bool) where
       decode (image a) ≡ op false → decode (image (a + 0xb0)) ≡ op true →
       execute env s (op sub) ≡ out → step env s ≡ out
   here s a op out p al ok x y exec =
-      at_pc image e s (site sub a) (op sub) out p (grind_qf) (grind_qf) (both sub a op x y) exec
+      at_pc image e s (site sub a) (op sub) out p (grind_qf only (al)) (grind_qf only (ok)) (both sub a op x y) exec
 
   abbrev s20 : State
   s20 = set_reg before 0xf120 30 (pc 0x11210)
 
   call : step env before ≡ Next s20
   call =
-      let to : signed_add (pc 0x1120c) 0x3fff7c5 33554432 4 ≡ pc 0xf120 = grind_qf (pc_ok e) in
+      let to : signed_add (pc 0x1120c) 0x3fff7c5 33554432 4 ≡ pc 0xf120 = grind_qf only (pc_ok e) in
       here before 0x1120c (λ _. Direct true 0x3fff7c5) _ refl refl (omega) refl refl
           (rw (to, advance 0x1120c (omega)) refl)
 
@@ -132,7 +132,7 @@ mod _ (e : Entry) (sub : Bool) where
               here s30 0xf130 (λ _. Conditional 10 2) _ refl refl (omega) refl refl
                   (rw (guard_fail (e.top - 144) (e.regs 27) (omega (e.lower_half, e.reserved)) no_room,
                        advance 0xf130 (omega)) refl) in
-      let to : signed_add (pc 0xf134) (trap_offset sub) 33554432 4 ≡ e.bias + 0x119b0 = grind_qf (pc_ok e) in
+      let to : signed_add (pc 0xf134) (trap_offset sub) 33554432 4 ≡ e.bias + 0x119b0 = grind_qf only (pc_ok e) in
       let jump : step env s34 ≡ Next failed =
               here s34 0xf134 (λ f. Direct false (trap_offset f)) _ refl refl (omega) refl refl (rw to refl) in
       let halt : step env failed ≡ Brk 0 failed =
@@ -141,14 +141,14 @@ mod _ (e : Entry) (sub : Bool) where
               compose env 7 _ _ _ call (compose env 6 _ _ _ push (compose env 5 _ _ _ set_fp (
               compose env 4 _ _ _ propose (compose env 3 _ _ _ guard (compose env 2 _ _ _ fail (
               compose env 1 _ _ _ jump halt)))))) in
-      (failed, path, refl, refl, λ addr a b. grind_qf)
+      (failed, path, refl, refl, λ addr a b. grind_qf only (a, b))
 
   abbrev s38 : State
   s38 = at s30 0xf138
 
   allow : enough → step env s30 ≡ Next s38
   allow fit =
-      let to : signed_add (pc 0xf130) 2 262144 4 ≡ pc 0xf138 = grind_qf (pc_ok e) in
+      let to : signed_add (pc 0xf130) 2 262144 4 ≡ pc 0xf138 = grind_qf only (pc_ok e) in
       here s30 0xf130 (λ _. Conditional 10 2) _ refl refl (omega) refl refl
           (rw (guard_pass (e.top - 144) (e.regs 27) (omega e.lower_half) fit, to) refl)
 
