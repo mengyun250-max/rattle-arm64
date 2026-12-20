@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Modified for the ARMv8-A Android/Linux port.
 
 //! A module's CHECKED ARTIFACT: its admitted kernel items in their binary form plus the
 //! elaborator's interface for its names, written after the module is elaborated and read by an
@@ -448,10 +449,33 @@ fn build_stamp() -> &'static (String, Option<String>) {
     })
 }
 
+/// Android may start this CLI through its loader, in which case
+/// `/proc/self/exe` can name that loader. Inspect the loaded executable's
+/// immutable notes. A missing id must keep the usual per-process fallback.
+#[cfg(all(
+    feature = "rattle-elf-host",
+    target_arch = "aarch64",
+    any(target_os = "android", target_os = "linux")
+))]
+fn linker_build_id() -> Result<String, String> {
+    for (align, notes) in antt_process_sys::loaded_elf_notes() {
+        let paddings: &[usize] = if align == 8 { &[8, 4] } else { &[4] };
+        if let Some(id) = paddings.iter().find_map(|to| build_id_among(&notes, *to)) {
+            return Ok(id);
+        }
+    }
+    Err("no GNU build id in a mapped, read-only note of the ARM64 Rattle host".to_string())
+}
+
 /// The running executable's build id, in hex: the linker's own hash of the file it wrote, kept in
 /// a note inside the file ([`build_id_of`]). Read from the file the process was started from:
 /// `/proc/self/exe` opens that file even after a rebuild has put another at its path. `Err`: why
 /// there is none to read, and what to do about it.
+#[cfg(not(all(
+    feature = "rattle-elf-host",
+    target_arch = "aarch64",
+    any(target_os = "android", target_os = "linux")
+)))]
 fn linker_build_id() -> Result<String, String> {
     let mut exe = std::fs::File::open("/proc/self/exe").map_err(|e| {
         format!("it cannot open its own executable to read the build id (/proc/self/exe: {e}). antt finds its executable through /proc, as on Linux: on a system without it there is no cache")
@@ -465,6 +489,14 @@ fn linker_build_id() -> Result<String, String> {
 /// linked without a build id, and for one whose headers do not hold together. It is the note
 /// named `GNU` of type 3 in a `PT_NOTE` segment. Three reads where the first such segment holds it:
 /// the file header, the table of program headers, the segment.
+#[cfg(any(
+    test,
+    not(all(
+        feature = "rattle-elf-host",
+        target_arch = "aarch64",
+        any(target_os = "android", target_os = "linux")
+    ))
+))]
 fn build_id_of(file: &mut (impl std::io::Read + std::io::Seek)) -> Option<String> {
     use std::io::SeekFrom;
     let u16_at =

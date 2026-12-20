@@ -40,7 +40,9 @@ crate-type = ["staticlib"]
 antt-facade = { path = ".." }
 TOML
 sed -n '/^\[dependencies\]/,/^\[/{/^antt-/p;}' bootstrap/image/Cargo.toml |
-    sed 's|path = "antt/|path = "../antt/|' >> "$image/staticlib/Cargo.toml"
+    sed -e 's|path = "antt/|path = "../antt/|' \
+        -e 's/^antt-elab = { /antt-elab = { features = ["rattle-elf-host"], /' \
+        >> "$image/staticlib/Cargo.toml"
 
 export CARGO_TARGET_DIR=${RATTLE_CARGO_TARGET_DIR:-"$work/rust-target"}
 export CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=${JOBS:-2}

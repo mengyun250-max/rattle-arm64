@@ -30,6 +30,12 @@ antt-values = { path = "../antt-values" }
 # already carries for its wire format
 serde_json.workspace = true
 
+# The AArch64 Rattle executable statically links AnTT into the main image.
+antt-process-sys = { path = "../antt-process-sys", optional = true }
+
+[features]
+rattle-elf-host = ["dep:antt-process-sys"]
+
 # the second opinion of tools/cfg/recheck.toml
 [target.'cfg(antt_recheck)'.dependencies]
 antt-proved = { path = "../../kernels/proved" }
