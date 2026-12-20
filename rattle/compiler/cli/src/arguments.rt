@@ -102,7 +102,8 @@ code, inlines small functions and allocates registers, and compiles quickly:
   --profile FILE   with -O3, what ran when the program was last measured
   --whole-program  with -O3, optimize all the crates as one; object then takes every crate's bodies
   --no-fallback    with -O3, or for a verdict, fail if the first try fails, and don't try with less
-  --baseline       use only the baseline generator, for bootstrapping and testing the compiler;
+  --baseline       use only the baseline generator (the default for ARM64 ELF);
+                   ARM64 ELF links with C imports or exports write a relocatable .o for cc;
                    object then takes the crate's ROOT
 
 the limit, which has to be the same in every step for one program:
@@ -498,6 +499,9 @@ impl<'a> Arguments<'a> {
         }
 
         let is_o3 = matches!(self.level(), Level::O3);
+        if self.target.is_arm64_elf() && (is_o3 || self.fuel.is_some()) {
+            return Err(String::from("error: ARM64 ELF currently supports the baseline generator only"));
+        }
         if self.is_whole_program && !is_o3 {
             return Err(String::from("error: `--whole-program` needs `-O3`"));
         }
@@ -577,7 +581,8 @@ impl<'a> Arguments<'a> {
     }
 
     pub fn level(&self) -> Level {
-        self.level.unwrap_or(Level::Dev)
+        let standard = if self.target.is_arm64_elf() { Level::Baseline } else { Level::Dev };
+        self.level.unwrap_or(standard)
     }
 
     /// Whether to tell of each function that a pass gave up on. A default build doesn't, and nor

@@ -68,20 +68,27 @@ fn system_call(model: u16, narrow: u8) -> Words {
     w
 }
 
-fn start_code(main: Symbol, fills: &Fills, stack: u64, tables: u64, reserve: u64) -> Code {
+fn start_code(main: Symbol, fills: &Fills, stack: u64, tables: u64, reserve: u64, hosted: bool) -> Code {
     let mut asm = Assembler::new();
-    // Linux supplies argc at sp, then argv, a null word, envp and the auxv.
-    let mut inputs = Words::new();
-    inputs.put(encode::ldr_x(0, encode::SP, 0));
-    inputs.put(encode::add_imm(1, encode::SP, 8));
-    inputs.put(0x8b00_0c22); // add x2, x1, x0, lsl #3
-    inputs.put(encode::add_imm(2, 2, 8));
-    inputs.finish();
-    asm.append(&code_of(&inputs, main));
+    // A hosted main already has argc, argv and envp in x0 through x2.
+    if !hosted {
+        // Linux supplies argc at sp, then argv, a null word, envp and the auxv.
+        let mut inputs = Words::new();
+        inputs.put(encode::ldr_x(0, encode::SP, 0));
+        inputs.put(encode::add_imm(1, encode::SP, 8));
+        inputs.put(0x8b00_0c22); // add x2, x1, x0, lsl #3
+        inputs.put(encode::add_imm(2, 2, 8));
+        inputs.finish();
+        asm.append(&code_of(&inputs, main));
+    }
     let head = start::head_with(stack, tables, reserve, crate::slots::END as u32, Target::Adapter(START));
     asm.append(&code_of(&head, main));
     // head applies the linker's RELATIVE entries before any table or main reads a pointer.
     fills.make_tables(&mut asm);
+    if hosted {
+        asm.append(&code_of(&start::tail(), main));
+        return asm.finish_short();
+    }
     let mut exit = Words::new();
     exit.call(Target::Main);
     exit.put(encode::and_low_byte(0, 6));
@@ -107,12 +114,13 @@ pub fn object(
     fills: &Fills,
     defaults: RuntimeConfig,
     reserve: u32,
+    hosted: bool,
 ) -> Object {
     let reserve = reserve_for(reserve);
     let tables = crate::table_bytes(defaults.table_space());
     let entry = main.symbol();
     let mut defs = Vec::new();
-    let start = start_code(entry, fills, defaults.stack_size(), tables, reserve);
+    let start = start_code(entry, fills, defaults.stack_size(), tables, reserve, hosted);
     defs.push(crate::routine(Runtime::Start, "_start", start));
     helper(&mut defs, START, adapters::START);
     defs.push(crate::routine(Runtime::Overflow, "_overflow", code_of(&routines::overflow(), entry)));

@@ -163,15 +163,13 @@ pub(crate) fn link_with_libc(
     linked.map_err(|error| BuildError::Link(error))
 }
 
-/// Like [`link_hosted`], for a program on arm64 macOS that calls C or that C calls back, which has no
-/// image and no join: the macOS runtime (`Starter::MacosArm64`, whose start is C's `main`) made
-/// hosted, so that it calls hosted's `_hosted_main`, which calls `main`. The whole Mach-O object is
-/// written, which `ld` links with the foreign code, the C shim and libSystem: each foreign function
-/// that `objects` use is an undefined `_name`, and each export that `hosted::mach_exports` defined
-/// (`objects` has it) an external `_NAME`. A library isn't supported here; the caller refuses it.
+/// C calls main in both formats. The target selects the entry sequence,
+/// symbol spelling, object format and relocations. The system linker binds
+/// the native definitions and arranges for C startup.
 #[never_panics]
-pub fn link_hosted_mach_object(
+pub fn link_hosted_arm64_object(
     mut objects: Vec<Object>,
+    elf: bool,
     main_crate: &str,
     limits: CompilationConfig,
     config: RuntimeConfig,
@@ -183,7 +181,7 @@ pub fn link_hosted_mach_object(
     let (entry, calls) = (hosted::entry(), Calls::all());
     let standalone = unproved_runtime(
         entry,
-        Starter::MacosArm64,
+        if elf { Starter::Libc } else { Starter::MacosArm64 },
         &calls,
         &fills,
         limits,
@@ -196,7 +194,11 @@ pub fn link_hosted_mach_object(
         reserve as i32,
     ));
 
-    let linked = link::link_macho_object(&objects, pool);
+    let linked = if elf {
+        link::link_arm64_elf_object(&objects, pool)
+    } else {
+        link::link_macho_object(&objects, pool)
+    };
     std::mem::forget(objects);
     linked.map_err(|error| BuildError::Link(error))
 }

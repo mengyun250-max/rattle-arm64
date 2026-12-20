@@ -121,10 +121,11 @@ pub fn unproved_object(
     requires few { AreFew fills.now.ids fills.now.holes }
 {
     if Instruction::WRITES_A64 {
-        if matches!(starter, Starter::Linux) {
-            return arm64_linux::object(main, calls, fills, defaults, reserve);
+        if matches!(starter, Starter::MacosArm64) {
+            return macos_arm64::object(main, calls, fills, defaults, reserve);
         }
-        return macos_arm64::object(main, calls, fills, defaults, reserve);
+        let hosted = matches!(starter, Starter::Libc);
+        return arm64_linux::object(main, calls, fills, defaults, reserve, hosted);
     }
     let (stack, tables) = (defaults.stack_size(), table_bytes(defaults.table_space()));
     let start = match starter {
