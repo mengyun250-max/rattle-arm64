@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Single-file compiler driver for trusted Rattle sources on Linux/AArch64.
+// Source compiler driver for trusted Rattle sources on Linux/AArch64.
 // The launcher provides the absolute bundle root as the first argument.
 // AnTT still implements the reference front end. The .rt programs implement
 // query preparation, decoding, instruction selection and ELF emission.
@@ -16,7 +16,7 @@ const CAPACITY: usize = 67108864;
 const SOURCE_LIMIT: usize = 8388608;
 const TOTAL: usize = 134479872;
 
-// First 64 pages hold paths, stat records, and child argument vectors.
+// First 64 pages hold paths, stat records and child argument vectors.
 const WORK: usize = 1;
 const SRC: usize = 2;
 const PROJECT: usize = 3;
@@ -297,21 +297,304 @@ fn source(b: &mut Buffer, raw: *mut u8, name: *const u8) -> bool {
     true
 }
 
-fn query(p: *mut u8, input: *const u8, staged: bool) -> bool {
-    let mut b = buffer(p);
-    if staged { text(&mut b, b"from Build.Every use value as resolved\n"); }
-    text(&mut b, b"from RattleA64 use Output, ");
-    if staged { text(&mut b, b"emit_stage0"); } else { text(&mut b, b"emit_all"); }
-    text(&mut b, b", source_crate, ascii, joined\nfrom std.List use [], \xe2\x97\x8c\xe2\x88\xb7\xe2\x97\x8c\npub run : Output\nrun = ");
-    if staged {
-        text(&mut b, b"emit_stage0 resolved [ source_crate (joined [ ascii \"app\" ]) [ (joined [ ascii \"std\" ]) ] [ ([], ");
-    } else {
-        text(&mut b, b"emit_all [ source_crate (joined [ ascii \"core\" ]) [] [ ([], ");
-        if !source(&mut b, ptr(p, RAW), slot(p, CORE)) { return false; }
-        text(&mut b, b") ],\n    source_crate (joined [ ascii \"app\" ]) [] [ ([], ");
+
+// During query building RAW is used only for one file (<8 MiB). Reuse
+// space above that for directory entries, paths and a sorted file index.
+// decode() may overwrite all this scratch once the query has been sent.
+const ROOT_PATH: usize = 2200;
+const ROOT_STAT: usize = 2201;
+const FILE_ORDER: usize = 2202;
+const DIR_PAGES: usize = 2210;
+const FILE_PATHS: usize = 2500;
+const FILE_CAP: usize = 4096;
+const UNIT_NAMES: usize = 7000;
+const UNIT_SPEC: usize = 7200;
+const UNIT_PATH: usize = 7201;
+const UNIT_CAP: usize = 128;
+
+struct Files {
+    p: *mut u8,
+    count: usize,
+    prefix: usize,
+}
+
+fn equal_path(a: *const u8, b: *const u8) -> bool {
+    let n = size(a);
+    n == size(b) && unsafe { compare_bytes(a, b, n) == 0 }
+}
+
+// Sort by path component. The separator sorts before every file byte.
+fn before(a: *const u8, b: *const u8) -> bool {
+    let mut i = 0usize;
+    loop {
+        let x = byte(a, i);
+        let y = byte(b, i);
+        if x != y {
+            if x == 0 || y == 0 { return x == 0; }
+            if x == 47 || y == 47 { return x == 47; }
+            return x < y;
+        }
+        if x == 0 { return false; }
+        i += 1;
     }
-    if !source(&mut b, ptr(p, RAW), input) { return false; }
-    text(&mut b, b") ] ]\n");
+}
+
+fn source_name(name: *const u8) -> bool {
+    let n = size(name);
+    n > 3 && byte(name, n - 3) == 46 && byte(name, n - 2) == 114 && byte(name, n - 1) == 116
+}
+
+fn sorted(files: &Files, index: usize) -> *mut *const u8 {
+    ptr(slot(files.p, FILE_ORDER), index * 8) as *mut *const u8
+}
+
+fn remember(files: &mut Files, name: *const u8) -> bool {
+    let p = files.p;
+    let n = size(name) + 1;
+    if files.count >= FILE_CAP || n > PAGE { return false; }
+    let start = slot(p, FILE_PATHS + files.count);
+    unsafe { copy_nonoverlapping(start, name, n); }
+    let mut i = files.count;
+    while i > 0 {
+        let earlier = unsafe { *sorted(files, i - 1) };
+        if !before(start, earlier) { break; }
+        unsafe { *sorted(files, i) = earlier; }
+        i -= 1;
+    }
+    unsafe { *sorted(files, i) = start; }
+    files.count += 1;
+    true
+}
+
+fn entry(files: &mut Files, depth: usize, dir: *const u8, name: *const u8) -> bool {
+    let p = files.p;
+    let full = slot(p, DIR_PAGES + depth * 2 + 1);
+    let mut b = Buffer { start: full, used: 0, limit: PAGE };
+    append(&mut b, dir, size(dir));
+    if b.used == 0 || b.used > PAGE { return false; }
+    if byte(dir, b.used - 1) != 47 { add(&mut b, 47); }
+    append(&mut b, name, size(name) + 1);
+    if b.used > PAGE { return false; }
+
+    let record = slot(p, FILE1);
+    // AT_SYMLINK_NOFOLLOW. A directory symlink must never be followed.
+    if unsafe { newfstatat(CWD, full, record, 256, b.used) } != 0 { return false; }
+    let kind = unsafe { *(ptr(record, 16) as *const u32) & 61440 };
+    if kind == 16384 {
+        if byte(name, 0) == 46 { return true; }
+        return collect(files, full, depth + 1);
+    }
+    if !source_name(name) { return true; }
+    if kind == 40960 && stat(full, record) != 0 { return true; }
+    if !regular(record) { return true; }
+    if unsafe { compare_bytes(record, slot(p, ROOT_STAT), 16) == 0 } { return true; }
+    remember(files, full)
+}
+
+fn entries(files: &mut Files, depth: usize, dir: *const u8, fd: u32) -> bool {
+    let page = slot(files.p, DIR_PAGES + depth * 2);
+    loop {
+        let n = unsafe { core::linux::getdents64(fd, page, 4096) };
+        if n == 0 { return true; }
+        if n == -4 { continue; }
+        if n < 0 || n > 4096 { return false; }
+        let end = n as usize;
+        let mut k = 0usize;
+        while k < end {
+            // linux_dirent64: ino, off, u16 reclen, u8 type, char name[].
+            if end - k < 20 { return false; }
+            let len = byte(page, k + 16) as usize + 256 * byte(page, k + 17) as usize;
+            if len < 20 || len > end - k { return false; }
+            let name = ptr(page, k + 19);
+            let mut i = 0usize;
+            while i < len - 19 && byte(name, i) != 0 { i += 1; }
+            if i == 0 || i == len - 19 { return false; }
+            if !same(name, b".") && !same(name, b"..") && !entry(files, depth, dir, name) {
+                return false;
+            }
+            k += len;
+        }
+    }
+}
+
+fn collect(files: &mut Files, dir: *const u8, depth: usize) -> bool {
+    if depth > 64 { return error(b"rattle-native: module nesting exceeds 64\n"); }
+    let flags = if depth == 0 { 16384u32 } else { 49152u32 };
+    let fd = open(dir, flags);
+    if fd < 0 { return false; }
+    let ok = entries(files, depth, dir, fd as u32);
+    unsafe { close(fd as u32) == 0 && ok }
+}
+
+fn scan(files: &mut Files, input: *const u8) -> bool {
+    let dir = slot(files.p, ROOT_PATH);
+    let mut n = size(input);
+    if n >= PAGE { return false; }
+    while n > 0 && byte(input, n - 1) != 47 { n -= 1; }
+    if n == 0 {
+        if !path(files.p, ROOT_PATH, literal(b".\0"), b"/") { return false; }
+    } else {
+        unsafe { copy_nonoverlapping(dir, input, n); *ptr(dir, n) = 0; }
+    }
+    files.prefix = size(dir);
+    stat(input, slot(files.p, ROOT_STAT)) == 0 && collect(files, dir, 0)
+}
+
+fn module_name(b: &mut Buffer, name: *const u8) -> bool {
+    let end = size(name) - 3;
+    let mut start = 0usize;
+    text(b, b"[ ");
+    while start < end {
+        let mut i = start;
+        while i < end && byte(name, i) != 47 { i += 1; }
+        if i == start { return false; }
+        if start != 0 { text(b, b", "); }
+        quote(b, ptr(name, start), i - start);
+        start = i + 1;
+    }
+    text(b, b" ]");
+    true
+}
+
+fn unit_files(b: &mut Buffer, p: *mut u8, input: *const u8, output: *const u8, modules: bool) -> bool {
+    if !separate(p, input, output) { return false; }
+    text(b, b" [ ([], ");
+    if !source(b, ptr(p, RAW), input) { return false; }
+    add(b, 41);
+    if modules {
+        let mut files = Files { p: p, count: 0, prefix: 0 };
+        if !scan(&mut files, input) {
+            return error(b"rattle-native: cannot enumerate modules or file limit exceeded\n");
+        }
+        let mut i = 0usize;
+        while i < files.count {
+            let name = unsafe { *sorted(&files, i) };
+            if !separate(p, name, output) { return false; }
+            text(b, b", (");
+            if !module_name(b, ptr(name, files.prefix)) { return false; }
+            text(b, b", ");
+            if !source(b, ptr(p, RAW), name) { return false; }
+            add(b, 41);
+            if b.used > b.limit { return false; }
+            i += 1;
+        }
+    }
+    text(b, b" ]");
+    true
+}
+
+struct Project {
+    staged: bool,
+    wire: bool,
+    modules: bool,
+    first: usize,
+    end: usize,
+}
+
+fn known(p: *mut u8, count: usize, name: *const u8) -> bool {
+    let mut i = 0usize;
+    while i < count {
+        if equal_path(slot(p, UNIT_NAMES + i), name) { return true; }
+        i += 1;
+    }
+    false
+}
+
+fn token(p: *mut u8, dest: usize, data: *const u8, start: usize, end: usize) -> bool {
+    if start >= end || end - start >= PAGE { return false; }
+    let name = slot(p, dest);
+    unsafe {
+        copy_nonoverlapping(name, ptr(data, start), end - start);
+        *ptr(name, end - start) = 0;
+    }
+    true
+}
+
+fn delimiter(s: *const u8, start: usize, mark: u8) -> usize {
+    let mut i = start;
+    while byte(s, i) != 0 && byte(s, i) != mark { i += 1; }
+    i
+}
+
+fn library(b: &mut Buffer, p: *mut u8, spec: *const u8, output: *const u8,
+           count: usize, core: bool) -> bool {
+    if count >= UNIT_CAP { return error(b"rattle-native: too many crates\n"); }
+    let eq = delimiter(spec, 0, 61);
+    if byte(spec, eq) == 0 || !token(p, UNIT_NAMES + count, spec, 0, eq) { return false; }
+    let name = slot(p, UNIT_NAMES + count);
+    if same(name, b"app") || same(name, b"core") != core || known(p, count, name) {
+        return error(b"rattle-native: duplicate or reserved crate name\n");
+    }
+    let mut i = delimiter(spec, eq + 1, 44);
+    if !token(p, UNIT_PATH, spec, eq + 1, i) { return false; }
+    text(b, b"source_crate ");
+    quote(b, name, size(name));
+    let mut visible = 0usize;
+    while byte(spec, i) == 44 {
+        let start = i + 1;
+        i = delimiter(spec, start, 44);
+        if !token(p, UNIT_SPEC, spec, start, i) { return false; }
+        let dep = slot(p, UNIT_SPEC);
+        if same(dep, b"core") { continue; }
+        if !known(p, count, dep) {
+            return error(b"rattle-native: dependency must be declared before its user\n");
+        }
+        if visible == 0 { text(b, b" [ "); } else { text(b, b", "); }
+        quote(b, dep, size(dep));
+        visible += 1;
+    }
+    if visible == 0 { text(b, b" []"); } else { text(b, b" ]"); }
+    unit_files(b, p, slot(p, UNIT_PATH), output, true)
+}
+
+fn query(p: *mut u8, input: *const u8, output: *const u8, plan: &Project) -> bool {
+    let mut b = buffer(p);
+    if plan.staged { text(&mut b, b"from Build.Every use value as resolved\n"); }
+    text(&mut b, b"from RattleA64 use Output, ");
+    if plan.staged { text(&mut b, b"emit_stage0"); } else { text(&mut b, b"emit_all"); }
+    text(&mut b, b", source_crate, ascii, joined\nfrom std.List use [], \xe2\x97\x8c\xe2\x88\xb7\xe2\x97\x8c\npub run : Output\nrun = ");
+    let mut visible = 0usize;
+    let mut custom = false;
+    if plan.staged {
+        text(&mut b, b"emit_stage0 resolved [ ");
+        if !token(p, UNIT_NAMES, literal(b"std"), 0, 3) { return false; }
+        visible = 1;
+    } else {
+        text(&mut b, b"emit_all [ ");
+        if plan.first < plan.end {
+            let spec = argv(plan.first + 1);
+            custom = match_bytes(spec, 0, size(spec), b"core=");
+        }
+        if !custom {
+            text(&mut b, b"source_crate (joined [ ascii \"core\" ]) [] [ ([], ");
+            if !source(&mut b, ptr(p, RAW), slot(p, CORE)) { return false; }
+            text(&mut b, b") ],\n    ");
+        }
+    }
+    let mut i = plan.first;
+    while i < plan.end {
+        let core = custom && i == plan.first;
+        if !library(&mut b, p, argv(i + 1), output, visible, core) { return false; }
+        if !core { visible += 1; }
+        text(&mut b, b",\n    ");
+        i += 2;
+    }
+    text(&mut b, b"source_crate (joined [ ascii \"app\" ]) ");
+    if visible == 0 {
+        text(&mut b, b"[]");
+    } else {
+        text(&mut b, b"[ ");
+        i = 0;
+        while i < visible {
+            if i > 0 { text(&mut b, b", "); }
+            let name = slot(p, UNIT_NAMES + i);
+            quote(&mut b, name, size(name));
+            i += 1;
+        }
+        text(&mut b, b" ]");
+    }
+    if !unit_files(&mut b, p, input, output, plan.modules) { return false; }
+    text(&mut b, b" ]\n");
     store(slot(p, LIB), &b)
 }
 
@@ -469,8 +752,10 @@ fn codegen(p: *mut u8) -> bool {
 }
 
 fn build(p: *mut u8, root: *const u8, input: *const u8, output: *const u8,
-         staged: bool, wire: bool) -> bool {
-    if !mkdir(slot(p, SRC)) || (!staged && !project(p, root)) || !query(p, input, staged) {
+         plan: &Project) -> bool {
+    let staged = plan.staged;
+    let wire = plan.wire;
+    if !mkdir(slot(p, SRC)) || (!staged && !project(p, root)) || !query(p, input, output, plan) {
         return error(b"rattle-native: could not prepare reference query\n");
     }
     if staged {
@@ -490,14 +775,24 @@ fn build(p: *mut u8, root: *const u8, input: *const u8, output: *const u8,
 }
 
 fn usage() -> u8 {
-    error(b"usage: rattle-native --unproved [--stage0-std CACHE] [--emit-wire] INPUT.rt -o OUTPUT\nTrusted sources only. The experimental ARM64 compiler has no machine-code proof.\n");
+    error(b"usage: rattle-native --unproved [--stage0-std CACHE] [--emit-wire] [--modules] [--crate NAME=ROOT.rt[,DEPS] ...] INPUT.rt -o OUTPUT\nTrusted sources only. The experimental ARM64 compiler has no machine-code proof.\n");
     2
 }
 
 fn main() -> u8 {
     let n = argc();
+    if n == 3 && same(argv(2), b"--help") {
+        print(b"rattle-native --unproved [--stage0-std CACHE] [--emit-wire] [--modules] [--crate NAME=ROOT.rt[,DEPS] ...] INPUT.rt -o OUTPUT\n");
+        print(b"Compile trusted Rattle sources to a static Linux ARM64 executable.\n");
+        print(b"  --stage0-std CACHE   trusted indexed std and a private cache (Python 3.11+)\n");
+        print(b"  --emit-wire          write trusted decimal MIR instead of an ELF file\n");
+        print(b"  --modules            collect .rt files under the application directory\n");
+        print(b"  --crate NAME=FILE    add a library and its modules, dependencies first\n");
+        print(b"Experimental target. AnTT is required. No ARM64 machine-code guarantee.\n");
+        return 0;
+    }
     if n == 3 && same(argv(2), b"--version") {
-        print(b"rattle-native 0.9.0 (Linux AArch64, experimental unproved target)\n");
+        print(b"rattle-native 0.10.0 (Linux AArch64, experimental unproved target)\n");
         return 0;
     }
     if n < 6 || !same(argv(2), b"--unproved") { return usage(); }
@@ -511,6 +806,13 @@ fn main() -> u8 {
     }
     let wire = same(argv(i), b"--emit-wire");
     if wire { i += 1; }
+    let modules = same(argv(i), b"--modules");
+    if modules { i += 1; }
+    let first = i;
+    while i + 2 < n && same(argv(i), b"--crate") {
+        i += 2;
+    }
+    let plan = Project { staged: staged, wire: wire, modules: modules, first: first, end: i };
     if n != i + 3 || !same(argv(i + 1), b"-o") { return usage(); }
     let input = argv(i);
     let output = argv(i + 2);
@@ -522,7 +824,7 @@ fn main() -> u8 {
     }
     if !separate(p, input, output) || !separate(p, argv(0), output)
         || !separate(p, slot(p, LAUNCHER), output)
-        || (!wire && !separate(p, slot(p, SEED), output)) { return 1; }
+        || !separate(p, slot(p, SEED), output) { return 1; }
     if staged {
         if !separate(p, slot(p, SCRIPT), output) || !separate(p, slot(p, WORKER), output) {
             return 1;
@@ -534,7 +836,7 @@ fn main() -> u8 {
         error(b"rattle-native: cannot create private build directory beside output\n");
         return 1;
     }
-    let ok = build(p, root, input, output, staged, wire);
+    let ok = build(p, root, input, output, &plan);
     cleanup(p);
     if ok { 0 } else { 1 }
 }

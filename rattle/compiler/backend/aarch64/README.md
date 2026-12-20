@@ -88,7 +88,7 @@ If you move the binary, set `RATTLE_A64_ROOT` to this directory.
   [iov.rt](examples/iov.rt) uses readv, writev, close, getpid and exit_group.
   [process.rt](examples/process.rt) uses openat, fork and wait4. File and
   process calls used by bootstrap/driver.rt include mkdirat, unlinkat,
-  renameat, fchmod, dup3, chdir, newfstatat and execve. The AArch64 fork
+  renameat, fchmod, dup3, chdir, newfstatat, getdents64 and execve. The AArch64 fork
   wrapper uses clone with SIGCHLD and a private address space.
   For calls outside Encoding.Lang, Linux.antt supplies typed MIR
   bodies for the exact external system call names. No general syscall
@@ -130,10 +130,26 @@ ELF 程序。请只编译可信源码，并显式传入 `--unproved`。目前可
 见 `examples/` 和 `tests/`。已编译并运行原版 Sculta-Rattle 0.1.0 的
 `src/main.rt`。Rattle 编写的代码生成器已能从自身的 MIR 重建自己，并能编译上述完整应用。
 发行包的 `bin/rattle-native` 能从 `.rt` 源码重建驱动和代码生成器。
+从 0.10.0 起，可以用 `--modules` 扫描应用模块，用 `--crate` 指定依赖库。
+`--stage0-std` 可复用发行包内已计算的标准库条目，首次使用仍需要私有缓存目录。
 该入口仍使用上游 AnTT 前端。`bin/rattle-aarch64` 保留 Rust 后端和更多选项。
 完整标准库、完整编译器自举和 ARM 机器码证明仍待完成。
 
 ## Distributing a Linux ARM64 build
+
+For a one-command bootstrap after building AnTT and setting ANTT as above,
+run this in rattle/compiler/backend/aarch64 on a Linux ARM64 machine.
+Choose a fresh location with execute permissions.
+
+    work=$(mktemp -d)
+    bash tools/bootstrap-native.sh --unproved "$work/compiler"
+    "$work/compiler/local/bin/rattle-native" --help
+
+The local development install uses the checkout and AnTT by symlink.
+Its driver, second and elf files are ready for use as --native-driver,
+--seed and --elf-writer respectively. Keep this directory until packaging
+is complete. The installed local launcher can compile freestanding files
+and multi-crate projects. Staged std builds use the distribution below.
 
 From a clean checkout, after building the matching driver and AnTT on
 AArch64, run the following with Python 3.11+, Cargo and Rust on PATH.
@@ -145,6 +161,18 @@ ELF writer in the distribution, append these arguments to that command.
 
     --core-index /tmp/arm-std --elf-writer /tmp/rattle-elf --seed /tmp/seed-compiler \
         --native-driver /tmp/native-driver --query-worker tools/queries/target/release/rattle-antt-query
+
+To include reusable, evaluated standard-library items, add
+--library-cache /path/to/private-cache after a successful staged
+compilation with the same checkout, worker and index. Only use a cache
+you control. tools/package.py selects successful, numeric library entries
+from that exact namespace. The bundle includes no cached application data.
+These normal forms are computed by RattleA64.Batch.piece from the library
+index and item ID alone. A clean build can reuse them without writing into
+the installation. A changed worker, index, staged script or AnTT source
+will select a different namespace. New library items still go through
+AnTT, as do the application, reachability and final MIR serialization.
+The --stage0-std and --stage0-libs trust assumptions still apply.
 
 This collects the native executables, source mounts, port code, examples and
 third-party notices. The tarball includes SHA256SUMS. Extract it on a Linux
@@ -437,6 +465,7 @@ upstream optimizer, proof checker and self-hosted compiler are separate.
 From the root of a Linux AArch64 bundle, try
 
     work=$(mktemp -d)
+    ./bin/rattle-native --help
     ./bin/rattle-native --unproved examples/calls.rt -o "$work/calls"
     "$work/calls"
     echo "$?"    # 73
@@ -463,15 +492,30 @@ tools/package.py.
     chmod 700 "$work/seed"
     "$cc" --unproved --codegen "$work/seed" bootstrap/driver.rt -o "$work/driver"
 
-The native driver accepts a single freestanding source file, or a
-single application against the bundled trusted std index. For the
-latter, pass a private cache directory. The same stage0 trust and memory
+The native driver accepts freestanding sources or an application against
+the bundled trusted std index. For the latter, pass a private cache directory. The same stage0 trust and memory
 requirements as the staged front end above apply. This path additionally
 requires /usr/bin/python3 (3.11 or newer) and bin/rattle-antt-query.
 
     ./bin/rattle-native --unproved --stage0-std "$work/cache" \
         /path/to/sculta-rattle/src/main.rt -o "$work/sculta"
     "$work/sculta" box 2 3 4 > "$work/box.obj"
+
+For a multi-file program, list each crate in dependency order as
+--crate NAME=ROOT.rt[,DEP...]. Crates always include their modules. The
+application collects its modules when --modules is present. Keep the main
+file of each crate in its own directory. A relative path such as
+geometry/mesh.rt becomes the module path geometry::mesh. Hidden directories
+and symlinked directories below the root are skipped. Input files are
+sorted by path component after the root. Files sharing the root's inode
+are skipped. Directory depth is limited to 64, with at most 4,096 extra
+files per crate and 128 visible crate names.
+
+    ./bin/rattle-native --unproved --modules \
+        --crate scale=examples/multi/scale/lib.rt \
+        examples/multi/app/main.rt -o "$work/perimeter"
+    "$work/perimeter"
+    echo "$?"    # 28
 
 The launcher supplies the absolute installation root and the query
 worker path. The driver executes known programs directly using execve.
@@ -485,9 +529,9 @@ Check it before removal. The driver refuses to reuse such a directory.
 Each source file must be smaller than 8 MiB. The driver reserves a
 128 MiB mapping plus 256 KiB of bookkeeping. The query and the normal
 form must each fit in a 64 MiB buffer. The backend's limits still apply.
-The native CLI requires flags in the order shown. For project directories,
-multiple crates, alternative indices and other options, use the bundled
-rattle-aarch64 driver.
+The native CLI requires flags in the order shown by --help. For alternative
+indices, other --extern combinations or replaying MIR with a different
+backend, use the bundled rattle-aarch64 driver.
 
 ## Checked branch displacement arithmetic
 

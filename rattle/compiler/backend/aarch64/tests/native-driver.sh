@@ -18,6 +18,7 @@ unset RATTLE_A64_ROOT RATTLE_A64_SEED RATTLE_A64_QUERY ANTT
 driver="$root/bin/rattle-native"
 cd "$root/rattle/compiler/backend/aarch64"
 "$driver" --version
+"$driver" --help | grep -q -- "--modules"
 "$driver" --unproved bootstrap/driver.rt -o "$work/driver"
 cmp "$work/driver" "$root/libexec/rattle-native"
 "$work/driver" "$root" --unproved bootstrap/seed.rt -o "$work/seed"
@@ -30,6 +31,16 @@ code=0
 "$work/process" || code=$?
 test "$code" = 71
 echo "Escaped input, file I/O, process creation and exit status passed"
+cp -R examples/multi "$work/tree"
+mkdir "$work/tree/app/.hidden"
+printf 'ignore me' > "$work/tree/app/.hidden/bad.rt"
+ln -s .. "$work/tree/app/loop"
+args=(--unproved --modules --crate "scale=$work/tree/scale/lib.rt" "$work/tree/app/main.rt")
+"$driver" "${args[@]}" -o "$work/perimeter"
+code=0
+"$work/perimeter" || code=$?
+test "$code" = 28
+echo "Cross-crate calls and hidden directory handling passed"
 cp "$work/process" "$work/backup"
 printf 'fn main() -> u8 { ' > "$work/error.rt"
 ln "$work/error.rt" "$work/alias.rt"
@@ -39,6 +50,10 @@ reject() {
         exit 1
     fi
 }
+reject "${args[@]}" -o "$work/tree/app/dims.rt"
+grep -q 'distinct regular file' "$work/diagnostic"
+reject --unproved --crate "scale=$work/tree/scale/lib.rt,missing" examples/process.rt -o "$work/process"
+grep -q 'dependency must be declared' "$work/diagnostic"
 reject examples/process.rt -o "$work/process"
 grep -q 'usage:' "$work/diagnostic"
 reject --unproved "$work/error.rt" -o "$work/alias.rt"

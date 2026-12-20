@@ -119,7 +119,7 @@ app = prepare resolved """ + data + "\n" +
         "".join(f"pub d{i} : Piece\nd{i} = piece resolved {i}\n" for i in range(1, count)))
 
 
-def needed(app, count, aliases, get, library, extra):
+def needed(app, count, aliases, get, library, extra, prebuilt):
     """Trace concrete references and conservatively include candidate methods.
 
     A reference may come from a closure nested several times inside an item.
@@ -169,7 +169,9 @@ def needed(app, count, aliases, get, library, extra):
     while pending:
         item = pending.popleft()
         file = library / str(item)
-        if file.exists():
+        if str(item) in prebuilt:
+            result = prebuilt[str(item)]
+        elif file.exists():
             result = file.read_text()
         else:
             result = get(f"d{item}")
@@ -258,6 +260,18 @@ def encode(helper, work, source, order):
         return " ".join(parts) + "\n"
 
 
+def checked_library(library, count):
+    """Only accept positive, in-index item IDs and successful normal forms."""
+    if not isinstance(library, dict):
+        raise ValueError("expected a library item table")
+    for key, value in library.items():
+        if not (isinstance(key, str) and key.isascii() and key.isdigit()
+                and str(int(key)) == key and 0 < int(key) < count
+                and isinstance(value, str) and value.startswith("loaded ")):
+            raise ValueError("malformed prebuilt library item")
+    return library
+
+
 def compile_stages(base, helper, index, query, count):
     library = base / "library"
     library.mkdir(exist_ok=True)
@@ -267,6 +281,14 @@ def compile_stages(base, helper, index, query, count):
     if product.exists():
         report("reusing the staged program")
         return product
+    # A package can carry normal forms of piece(resolved, id). These
+    # depend only on the indexed libraries. Keep app, survey, translations
+    # of any new items and generated code local to the caller.
+    prebuilt = {}
+    bundled = index / f"stage0-{base.name}.json"
+    if bundled.is_file():
+        prebuilt = checked_library(json.loads(bundled.read_text(encoding="utf-8")), count)
+        report(f"bundled library items {len(prebuilt)}")
     with session(helper, unit, crate_source(query, count), index) as get:
         profile = list(map(int, normal_words(get("info")).split()))
         if len(profile) < 5 or profile[0] != count or (len(profile) - 5) % 2:
@@ -284,7 +306,7 @@ def compile_stages(base, helper, index, query, count):
         report(f"checked application, entry {main}, {count} indexed items")
         extra = []
         while True:
-            accepted, skipped = needed(app, count, aliases, get, library, extra)
+            accepted, skipped = needed(app, count, aliases, get, library, extra, prebuilt)
             source = relink(traits, app, accepted)
             order = survey(helper, unit, source, main)
             if isinstance(order, list):
@@ -308,6 +330,19 @@ def digest_text(s):
     return hashlib.sha256(s.encode()).hexdigest()
 
 
+def signature(index, helper):
+    """Match only a bundle built with the same worker, sources and index."""
+    table = index / "src/Every.antt"
+    data = table.read_bytes()
+    count = 1 + max(int(item[1]) for item in re.finditer(rb"record \{id = (\d+); name = ", data))
+    del data
+    files = [Path(__file__), helper, table, index / "src/Lib.antt"]
+    for directory in [FRONT, ROOT / "../../../reference", ROOT / "../../../logic/semantics",
+                      ROOT / "../../../logic/guarantees/typecheck", ROOT / "../../../antt/lib"]:
+        files.extend(sorted(directory.rglob("*.antt")))
+    return count, digest(files)
+
+
 def main():
     os.umask(0o077)
     query = sys.stdin.buffer.read().decode("utf-8")
@@ -317,17 +352,8 @@ def main():
     if not helper:
         raise ValueError("build tools/queries or set RATTLE_A64_QUERY to rattle-antt-query")
     helper = Path(helper).resolve()
-    table = index / "src/Every.antt"
-    data = table.read_bytes()
-    count = 1 + max(int(item[1]) for item in re.finditer(rb"record \{id = (\d+); name = ", data))
-    del data
-    # The upstream revision is fixed by this port. Include the actual
-    # compiler, indexed terms and AnTT sources in the cache fingerprint.
-    files = [Path(__file__), helper, table, index / "src/Lib.antt"]
-    for directory in [FRONT, ROOT / "../../../reference", ROOT / "../../../logic/semantics",
-                      ROOT / "../../../logic/guarantees/typecheck", ROOT / "../../../antt/lib"]:
-        files.extend(sorted(directory.rglob("*.antt")))
-    base = cache / digest(files)
+    count, key = signature(index, helper)
+    base = cache / key
     base.mkdir(parents=True, exist_ok=True)
     report(f"opening {count} library entries")
     with (base / "lock").open("a") as lock:

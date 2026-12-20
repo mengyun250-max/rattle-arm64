@@ -7,8 +7,28 @@ This independent fork adds an unproved Linux AArch64 target. It can build
 the [Sculta-Rattle CLI](rattle/compiler/backend/aarch64/README.md#full-sculta-rattle-cli-with-a-staged-front-end)
 and rebuild its [native source driver and MIR compiler](rattle/compiler/backend/aarch64/README.md#native-source-driver-in-rattle)
 from Rattle sources. AnTT is still required for the reference front end.
-Use only trusted sources. The upstream project and its verification scope
-follow below.
+Use only trusted sources. A [checked arithmetic model for branch relocations](rattle/compiler/backend/aarch64/README.md#checked-branch-displacement-arithmetic)
+covers the signed immediate and bit fields. The complete upstream compiler,
+optimizations and machine-code correctness theorem still target x86-64.
+
+### ARM64 快速开始
+
+在 Linux ARM64 上使用仓库指定的 Rust 工具链。先构建 AnTT，再生成
+原生驱动、代码生成器和链接器。脚本会从源码重建前两个组件并核对字节。
+
+```sh
+(cd antt && cargo build --release --locked -p antt)
+export ANTT="$PWD/antt/target/release/antt"
+cd rattle/compiler/backend/aarch64
+work=$(mktemp -d)
+bash tools/bootstrap-native.sh --unproved "$work/compiler"
+"$work/compiler/local/bin/rattle-native" --unproved examples/echo.rt -o "$work/echo"
+printf 'Rattle ARM64\n' | "$work/echo"
+```
+
+发布包解压后可以直接运行 `./bin/rattle-native --help`。只编译可信源码。
+[多文件工程和 Sculta-Rattle 编译示例](rattle/compiler/backend/aarch64/README.md#native-source-driver-in-rattle)
+说明了标准库、内存和运行环境要求。下方保留上游项目介绍。
 
 ---
 

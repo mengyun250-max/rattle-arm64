@@ -5,6 +5,7 @@ import argparse
 import gzip
 import hashlib
 import io
+import json
 import os
 from pathlib import Path
 import re
@@ -26,7 +27,10 @@ parser.add_argument("--elf-writer", type=Path, help="compiled bootstrap/elf.rt")
 parser.add_argument("--query-worker", type=Path, help="rattle-antt-query from tools/queries")
 parser.add_argument("--seed", type=Path, help="second generation of bootstrap/seed.rt")
 parser.add_argument("--native-driver", type=Path, help="compiled bootstrap/driver.rt")
+parser.add_argument("--library-cache", type=Path, help="private trusted --staged directory for matching indexed library terms")
 args = parser.parse_args()
+if args.library_cache and not (args.core_index and args.query_worker):
+    parser.error("--library-cache needs both --core-index and --query-worker")
 if args.native_driver and not args.seed:
     parser.error("--native-driver needs --seed")
 
@@ -62,6 +66,25 @@ if not output(str(args.driver.absolute()), "--version").startswith("rattle-aarch
     raise SystemExit("driver version differs from Cargo.toml")
 
 optional = []
+if args.library_cache:
+    # Only pure library normal forms are distributable here. Never package a
+    # user program, MIR file, path, diagnostic, or another cache namespace.
+    import staged
+    count, key = staged.signature(args.core_index, args.query_worker)
+    cache = args.library_cache / key / "library"
+    if not cache.is_dir():
+        raise SystemExit("no library cache for this exact front end, worker and index")
+    pieces = {}
+    for entry in sorted(cache.iterdir()):
+        if entry.name.isascii() and entry.name.isdigit() and not entry.is_symlink() and entry.is_file():
+            value = entry.read_text(encoding="utf-8")
+            if value.startswith("loaded "):
+                pieces[entry.name] = value
+    if not pieces:
+        raise SystemExit("no reusable indexed library definitions")
+    data = json.dumps(staged.checked_library(pieces, count), ensure_ascii=False, separators=(",", ":"))
+    add(f"core-index/stage0-{key}.json", data.encode("utf-8"))
+    optional.append(f"  # Includes {len(pieces)} precomputed library entries for the staged mode.")
 if args.core_index:
     for module in ("Lib.antt", "Every.antt"):
         add("core-index/src/" + module, args.core_index / "src" / module)
@@ -109,6 +132,9 @@ if args.native_driver:
     add("libexec/rattle-native", args.native_driver, True)
     optional.append("  ./bin/rattle-native --unproved examples/process.rt -o ./process")
     optional.append('  ./process; echo "$?"  # 71')
+    optional.append("  ./bin/rattle-native --unproved --modules --crate scale=examples/multi/scale/lib.rt "
+                    "examples/multi/app/main.rt -o ./perimeter")
+    optional.append('  ./perimeter; echo "$?"  # 28')
     optional.append("  bash rattle/compiler/backend/aarch64/tests/native-driver.sh .")
 if args.query_worker:
     add("bin/rattle-antt-query", args.query_worker, True)
