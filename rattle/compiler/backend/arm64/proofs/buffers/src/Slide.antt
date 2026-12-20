@@ -1,0 +1,60 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Increasing-address copy. The left-shift in getdents overlaps its
+-- source. Only future reads have to be disjoint from each write.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌<◌, ◌≤◌, ◌%◌
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Path use refl, ◌≡◌, ◌∙◌
+from A64.Machine use Bank
+from A64.Byte use get, store, stored, fits, base, size, unchanged
+from A64Buffers.Bytes use Words, Outside, shorter, different, other_cell
+
+abbrev pub slide : Bank → ℕ → ℕ → ℕ → Bank
+slide m p q zero = m
+slide m p q (suc n) = slide (store m q (get m p)) (p + 1) (q + 1) n
+
+abbrev pub Safe : ℕ → ℕ → ℕ → Type 0
+Safe p q n = (q ≤ p) ⊎ (p + n ≤ q)
+
+pub tail : (p q n : ℕ) → Safe p q (suc n) → Safe (p + 1) (q + 1) n
+tail p q n (inl early) = inl (omega)
+tail p q n (inr late) = inr (omega)
+
+pub future : (p q n i : ℕ) → Safe p q (suc n) → i < n → q ≢ p + 1 + i
+future p q n i (inl early) small = omega
+future p q n i (inr late) small = omega
+
+pub words : (m : Bank) (p q n : ℕ) → Words m → Words (slide m p q n)
+words m p q zero valid = valid
+words m p q (suc n) valid =
+    words (store m q (get m p)) (p + 1) (q + 1) n (fits m q (get m p) valid)
+
+pub away : (m : Bank) (p q n a : ℕ) → Outside q n a → get (slide m p q n) a ≡ get m a
+away m p q zero a out = refl
+away m p q (suc n) a out =
+    away (store m q (get m p)) (p + 1) (q + 1) n a (shorter q n a out) ∙
+        unchanged m q (get m p) a (different q n a out)
+
+pub cell : (m : Bank) (p q n a : ℕ) → (a + 8 ≤ q) ⊎ (q + n ≤ a) →
+    slide m p q n a ≡ m a
+cell m p q zero a other = refl
+cell m p q (suc n) a (inl left) =
+    cell (store m q (get m p)) (p + 1) (q + 1) n a (inl (omega)) ∙
+        other_cell m q 1 (get m p) a (inl left)
+cell m p q (suc n) a (inr right) =
+    cell (store m q (get m p)) (p + 1) (q + 1) n a (inr (omega)) ∙
+        other_cell m q 1 (get m p) a (inr (omega))
+
+pub copied : (m : Bank) (p q n i : ℕ) → Words m → Safe p q n → i < n →
+    get (slide m p q n) (q + i) ≡ get m (p + i)
+copied m p q zero i valid safe small = grind_qf
+copied m p q (suc n) zero valid safe small =
+    let a : q + 0 ≡ q = omega in
+    let b : p + 0 ≡ p = omega in
+    rw (a, b) (away (store m q (get m p)) (p + 1) (q + 1) n q (inl (omega)) ∙
+        stored m q (get m p) (valid (base q)) ∙ (omega (size m p)))
+copied m p q (suc n) (suc i) valid safe small =
+    let a : q + suc i ≡ q + 1 + i = omega in
+    let b : p + suc i ≡ p + 1 + i = omega in
+    rw (a, b) (copied (store m q (get m p)) (p + 1) (q + 1) n i
+        (fits m q (get m p) valid) (tail p q n safe) (omega) ∙
+        unchanged m q (get m p) (p + 1 + i) (future p q n i safe (omega)))

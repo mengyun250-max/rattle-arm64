@@ -1,0 +1,81 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Two five-instruction byte loops. Decode from the ELF. Both byte
+-- addresses and the counters have architectural 64-bit wraparound.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌
+from native.Bool use leb, eqb
+from std.Bool use cond, not, ◌&&◌
+from std.Path use refl, ◌≡◌
+from A64.Word use W, wrap
+from A64.Flags use cmp, holds
+from A64.Script use bias
+from A64.Decode use matches, rm, rn, rd
+from A64.Machine use State, Result, Next, Fault, read, put, assign, forward
+from A64.Byte use get, store
+from A64Adapters.Motion use base, instr
+from A64Adapters.Image use image, span
+from A64Buffers.Wait use at_pc
+
+abbrev pub step : State → Result
+step s =
+    let w = image (s.pc - bias) in
+    let n = rn w in
+    let d = rd w in
+    let x = read s.r n in
+    let y = read s.r d in
+    let a = wrap (x + read s.r (rm w)) in
+    let imm = w / 1024 % 4096 in
+    let src = not (eqb n 31) in
+    cond (leb base s.pc && leb (s.pc + 4) (base + span) && eqb (s.pc % 4) 0)
+      (cond (matches w 0xffe0fc00 0x38606800 && src)
+            (Next (assign s d (get s.mem a)))
+      (cond (matches w 0xffe0fc00 0x38206800 && src)
+            (Next (record (forward s) { mem = store s.mem a y }))
+      (cond (matches w 0xffc00000 0x39400000 && src)
+            (Next (assign s d (get s.mem (wrap (x + imm)))))
+      (cond (matches w 0xfffffc00 0x381ff000 && src)
+            (Next (record (forward s) { mem = store s.mem (wrap (x + W - 1)) y }))
+      (cond (matches w 0xfffffc00 0xf1000400 && src && not (eqb d 31))
+            (Next (record (assign s d (wrap (x + W - 1))) { nzcv = cmp x 1 }))
+      (cond (matches w 0xfffffc00 0xb3781c00)
+            (Next (assign s d (y / 65536 * 65536 + x % 256 * 256 + y % 256)))
+      (cond (matches w 0xfffffc00 0xd378dc00)
+            (Next (assign s d (wrap (x * 256)))) (instr s))))))))
+      Fault
+
+abbrev pub iterate : ℕ → Result → Result
+iterate zero r = r
+iterate (suc n) (Next s) = iterate n (step s)
+iterate (suc n) _ = Fault
+
+abbrev pub run : ℕ → State → Result
+run n s = iterate n (Next s)
+
+abbrev pub loop : ℕ → Result → Result
+loop zero r = r
+loop (suc n) r = loop n (iterate 5 r)
+
+abbrev pub extension : State → State
+extension s =
+    let i = s.r 8 in
+    let j = wrap (i + 1) in
+    let x = get s.mem (wrap (s.r 12 + i)) in
+    let f = cmp (s.r 13) j in
+    record s { pc = cond (holds f 1) (base + 0xc1c) (base + 0xc30);
+        r = put (put s.r 11 x) 8 j; nzcv = f;
+        mem = store s.mem (wrap (s.r 14 + i)) x }
+
+abbrev pub name : State → State
+name s =
+    let p = s.r 16 in
+    let n = s.r 15 in
+    let x = get s.mem (wrap (p + 0)) in
+    let f = cmp n 1 in
+    record s { pc = cond (holds f 1) (base + 0x39c) (base + 0x3b0);
+        r = put (put (put s.r 17 x) 15 (wrap (n + W - 1))) 16 (wrap (p + 1)); nzcv = f;
+        mem = store s.mem (wrap (p + W - 1)) x }
+
+pub openat2 : (s : State) → run 5 (at_pc s 0xc1c) ≡ Next (extension s)
+openat2 s = refl
+
+pub getdents : (s : State) → run 5 (at_pc s 0x39c) ≡ Next (name s)
+getdents s = refl

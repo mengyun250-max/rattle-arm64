@@ -1,0 +1,80 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌%◌, ◌<◌, ◌≤◌
+from std.Bool use true
+from std.Logic use ◌⊎◌
+from std.Path use refl, ap, subst, sym, ◌≡◌, ◌∙◌
+from A64.Word use W
+from A64.Machine use State, Bank, Map, Svc, allowed
+from A64.Flags use Flags
+from A64Calls.Stack use Room
+from A64Adapters.Branch use Finish
+from A64Adapters.Motion use entry, base, run, stopped, response
+from A64Adapters.Routes use registers
+from A64Adapters.Event use scratch, address
+from A64Adapters.FileBits use swap
+from A64Adapters.Cells use Valid
+from A64Buffers.HowFields use writes, checked, normal, extended, log_at, Fields
+
+abbrev pub Header : Map → ℕ → ℕ → Type 0
+Header m b p =
+    ((p + 24 ≤ b - 32) ⊎ (b + 192 ≤ p)) ×
+    (allowed m true p ≡ true) × (allowed m true (p + 8) ≡ true) ×
+    (allowed m true (p + 16) ≡ true)
+
+abbrev pub Prefix : Bank → Bank → ℕ → ℕ → Type 0
+Prefix m out p a =
+    (out a ≡ swap (m p)) × (out (a + 8) ≡ m (p + 8)) ×
+    (out (a + 16) ≡ m (p + 16)) ×
+    ((i : ℕ) → (i < a) ⊎ (a + 24 ≤ i) → out i ≡ m i)
+
+pub contents : (m : Bank) (p a : ℕ) → Prefix m (writes m p a) p a
+contents m p a = (grind_qf, grind_qf, grind_qf, λ i outside. grind_qf)
+
+abbrev pub Staged : Map → ℕ → State → Type 0
+Staged m b t =
+    let p = t.r 2 in
+    let a = scratch t in
+    (a ≡ b - 32) × Valid m (log_at p a) × Prefix t.mem (checked t).mem p a
+
+pub stage : (m : Map) (b : ℕ) (t : State) → Room m b → m.low + 32 ≤ b → t.sp ≡ b →
+    Fields t → Header m b (t.r 2) → Staged m b t
+stage m b t room spare bottom fields hdr =
+    let p = t.r 2 in
+    let a = scratch t in
+    let dst : a ≡ b - 32 = omega room.3 in
+    let align : a % 16 ≡ 0 = omega room.0 in
+    (dst, (align, grind_qf (room.0, room.2, room.3),
+        (align, grind_qf (room.0, room.2, room.3), grind_qf (room.0, room.2, room.3),
+            (hdr.3, (hdr.2, (hdr.1, refl))))),
+     subst (λ bank. Prefix t.mem bank p a) (sym fields.3) (contents t.mem p a))
+
+abbrev pub ordinary : State → State
+ordinary t = stopped (normal t) 8
+
+abbrev pub mapped : State → State
+mapped t = stopped (extended t) 8
+
+abbrev pub Request : State → Type 0
+Request t =
+    let k = ordinary t in
+    (run 8 (normal t) ≡ Svc 0 k) × (k.pc ≡ base + 0x8a8) × (k.r 8 ≡ 437) ×
+    (registers k ≡ (t.r 0, t.r 1, scratch t, 24, 0, 0)) ×
+    (k.mem ≡ (checked t).mem) × (k.sp ≡ scratch t) × (k.r 18 ≡ t.r 18) ×
+    ((raw : ℕ) (mem : Bank) (f : Flags) → Finish t (response k raw mem f) 5 raw mem)
+
+abbrev pub Allocate : State → Type 0
+Allocate t =
+    let k = mapped t in
+    (run 8 (extended t) ≡ Svc 0 k) × (k.pc ≡ base + 0xbd8) × (k.r 8 ≡ 222) ×
+    (registers k ≡ (0, t.r 3, 3, 34, W - 1, 0)) ×
+    (k.mem ≡ (checked t).mem) × (k.sp ≡ scratch t) × (k.r 18 ≡ t.r 18) ×
+    (k.r 11 ≡ swap (t.mem (t.r 2))) × (k.r 12 ≡ t.r 2) × (k.r 13 ≡ t.r 3)
+
+pub openat2 : (s : State) (lr : ℕ) →
+    let t = entry s 437 lr in Fields t → Request t × Allocate t
+openat2 s lr fields =
+    ((refl, refl, refl,
+        ap (λ a. (s.r 0, s.r 1, a, 24, 0, 0)) (address (s.sp + W - 32)),
+        refl, refl, refl,
+        λ raw mem f. (refl, refl, refl, refl, refl, refl)),
+     (refl, refl, refl, refl, refl, refl, refl, fields.2, refl, refl))

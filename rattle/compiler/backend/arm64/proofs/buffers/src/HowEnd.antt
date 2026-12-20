@@ -1,0 +1,59 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Open using the copied object, unmap that exact range and return
+-- the first reply despite clobbering X0 with a second syscall.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from std.Path use refl, ap, ◌≡◌, ◌∙◌
+from A64.Word use W, wrap
+from A64.Flags use Flags
+from A64.Machine use Map, Bank, State, Svc
+from A64Calls.Stack use Intact
+from A64Calls.Spill use saved
+from A64Calls.Dispatch use Deliver
+from A64Adapters.Motion use base, stopped, run, response
+from A64Adapters.Closure use Return, close
+from A64Adapters.Event use scratch
+from A64Adapters.Routes use registers
+from A64Buffers.Wait use at_pc
+
+abbrev pub call : State → State
+call u = stopped (at_pc u 0xc30) 8
+
+abbrev pub Kept : State → State → ℕ → Type 0
+Kept t u p =
+    (u.pc ≡ base + 0xc30) × (u.r 10 ≡ t.r 0) × (u.r 9 ≡ t.r 1) ×
+    (u.r 14 ≡ p) × (u.r 13 ≡ t.r 3) × (u.sp ≡ scratch t) ×
+    (u.r 18 ≡ t.r 18) × (u.r 30 ≡ t.r 30)
+
+abbrev pub Released : Map → ℕ → State → Bank → State → State → ℕ → Type 0
+Released m b z v t u p =
+    let k = call u in
+    (run 8 u ≡ Svc 0 k) × (k.pc ≡ base + 0xc4c) × (k.r 8 ≡ 437) ×
+    (registers k ≡ (t.r 0, t.r 1, p, t.r 3, 0, 0)) ×
+    (k.mem ≡ u.mem) × (k.sp ≡ scratch t) × (k.r 18 ≡ t.r 18) ×
+    ((raw : ℕ) (mem : Bank) (f : Flags) →
+        let s = response k raw mem f in
+        let a = stopped s 9 in
+        (run 9 s ≡ Svc 0 a) × (a.pc ≡ base + 0xc70) × (a.r 8 ≡ 215) ×
+        (registers a ≡ (p, t.r 3, 0, 0, 0, 0)) × (a.r 11 ≡ raw) ×
+        (a.mem ≡ mem) × (a.sp ≡ scratch t) × (a.r 18 ≡ t.r 18) ×
+        ((rc : ℕ) (after : Bank) (flags : Flags) → Intact b (saved b z v).cells after →
+            Return m b z v t (response a rc after flags) 4 raw after))
+
+pub finish : (m : Map) (b : ℕ) (z : State) (v : Bank) (t u : State) (p : ℕ) →
+    32 ≤ t.sp → t.sp < W → Deliver m b z v t → Kept t u p → Released m b z v t u p
+finish m b z v t u p low hi deliver info =
+    let start : u ≡ at_pc u 0xc30 = ap (λ a. record u { pc = a }) info.0 in
+    let n = t.r 3 in
+    (ap (run 8) start ∙ refl, refl, refl,
+     ap (λ x. (x, u.r 9, u.r 14, u.r 13, 0, 0)) info.1 ∙
+     ap (λ x. (t.r 0, x, u.r 14, u.r 13, 0, 0)) info.2 ∙
+     ap (λ x. (t.r 0, t.r 1, x, u.r 13, 0, 0)) info.3 ∙
+     ap (λ x. (t.r 0, t.r 1, p, x, 0, 0)) info.4,
+     refl, info.5, info.6,
+     λ raw mem f.
+        let a = stopped (response (call u) raw mem f) 9 in
+        (refl, refl, refl, ap (λ x. (x, u.r 13, 0, 0, 0, 0)) info.3 ∙
+            ap (λ x. (p, x, 0, 0, 0, 0)) info.4, refl, refl, info.5, info.6,
+         λ rc after flags intact.
+            close m b z v t (response a rc after flags) 4 raw after low hi deliver intact
+                (refl, info.7, ap (λ x. wrap (x + 32)) info.5, refl, info.6, refl)))

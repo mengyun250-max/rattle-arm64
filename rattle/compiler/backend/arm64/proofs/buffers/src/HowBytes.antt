@@ -1,0 +1,91 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Account for the 8-byte store before the byte loop. Preserve all
+-- bytes outside the temporary object, including its last cell's slack.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌%◌, ◌<◌, ◌≤◌
+from std.Bool use true, false
+from std.Logic use ◌⊎◌, inl, inr
+from std.Path use refl, ◌≡◌, ◌∙◌
+from A64.Word use W
+from A64.Machine use Map, Bank, put, allowed
+from A64.Byte use get
+from A64Calls.Stack use Intact
+from A64Adapters.FileBits use swap
+from A64Buffers.Bytes use Region, Words, Outside
+from A64Buffers.Slide use slide, away, copied, cell, words, Safe
+
+abbrev pub Separate : ℕ → ℕ → ℕ → Type 0
+Separate p q n = (p + n ≤ q) ⊎ (q + n ≤ p)
+
+abbrev pub Free : ℕ → ℕ → ℕ → Type 0
+Free b q n = (q + n ≤ b) ⊎ (b + 192 ≤ q)
+
+pub frame : (b q n i : ℕ) → i < 24 → Free b q n →
+    (b + 8 * i + 8 ≤ q) ⊎ (q + n ≤ b + 8 * i)
+frame b q n i hi (inl before) = inr (omega)
+frame b q n i hi (inr after) = inl (omega)
+
+abbrev pub Space : Map → ℕ → Bank → Bank → ℕ → ℕ → ℕ → Type 0
+Space m b old mem p q n =
+    Words mem × Region m true p n × Region m false q n × (allowed m false q ≡ true) ×
+    Separate p q n × Free b q n × Free b p n ×
+    ((i : ℕ) → 8 ≤ i → i < n → get mem (p + i) ≡ get old (p + i))
+
+abbrev pub Copied : ℕ → Bank → Bank → Bank → Bank → ℕ → ℕ → ℕ → Type 0
+Copied b frame old mem out p q n =
+    Words out × Intact b frame out × (out q ≡ swap (old p)) ×
+    ((i : ℕ) → 8 ≤ i → i < n → get out (q + i) ≡ get old (p + i)) ×
+    ((a : ℕ) → Outside q n a → get out a ≡ get mem a)
+
+pub future : (p q n : ℕ) → 8 ≤ n → Separate p q n → Safe (p + 8) (q + 8) (n - 8)
+future p q n ok (inl left) = inr (omega)
+future p q n ok (inr right) = inl (omega)
+
+pub other : (mem : Bank) (x q a : ℕ) → q % 8 ≡ 0 → Outside q 8 a →
+    get (put mem q x) a ≡ get mem a
+other mem x q a aligned (inl before) = grind_qf
+other mem x q a aligned (inr after) = grind_qf
+
+pub distinct : (p q n i : ℕ) → i < n → 8 ≤ n → Separate p q n → Outside q 8 (p + i)
+distinct p q n i bound ok (inl early) = inl (omega)
+distinct p q n i bound ok (inr late) = inr (omega)
+
+abbrev pub make : Bank → Bank → ℕ → ℕ → ℕ → Bank
+make old mem p q n = slide (put mem q (swap (old p))) (p + 8) (q + 8) (n - 8)
+
+pub describe : (m : Map) (b : ℕ) (saved old mem : Bank) (p q n : ℕ) →
+    8 ≤ n → Space m b old mem p q n → Intact b saved mem →
+    Copied b saved old mem (make old mem p q n) p q n
+describe m b saved old mem p q n ok input live =
+    let x = swap (old p) in
+    let start = put mem q x in
+    let aligned : q % 8 ≡ 0 = grind_qf input.3 in
+    let fit : Words start = λ a. grind_qf only (input.0 a, small) in
+    let first : start q ≡ x = grind_qf in
+    (words start (p + 8) (q + 8) (n - 8) fit,
+     (λ i hi used. same_frame (b + 8 * i) (frame b q n i hi input.5) ∙ live i hi used),
+     cell start (p + 8) (q + 8) (n - 8) q (inl (omega)) ∙ first,
+     (λ i lo hi.
+        let a : q + i ≡ q + 8 + (i - 8) = omega in
+        let c : p + 8 + (i - 8) ≡ p + i = omega in
+        let exact = copied start (p + 8) (q + 8) (n - 8) (i - 8)
+            fit (future p q n ok input.4) (omega) in
+        let forward : get (make old mem p q n) (q + i) ≡ get start (p + i) =
+                rw a (exact ∙ (rw c refl)) in
+        forward ∙ other mem x q (p + i) aligned (distinct p q n i hi ok input.4) ∙
+             input.7 i lo hi),
+     λ a out. away start (p + 8) (q + 8) (n - 8) a (rest a out) ∙
+        other mem x q a aligned (head a out))
+  where
+    small : swap (old p) < W
+    small = omega
+    same_frame : (a : ℕ) → (a + 8 ≤ q) ⊎ (q + n ≤ a) → make old mem p q n a ≡ mem a
+    same_frame a (inl left) =
+        cell (put mem q (swap (old p))) (p + 8) (q + 8) (n - 8) a (inl (omega)) ∙ (grind_qf)
+    same_frame a (inr right) =
+        cell (put mem q (swap (old p))) (p + 8) (q + 8) (n - 8) a (inr (omega)) ∙ (grind_qf)
+    rest : (a : ℕ) → Outside q n a → Outside (q + 8) (n - 8) a
+    rest a (inl left) = inl (omega)
+    rest a (inr right) = inr (omega)
+    head : (a : ℕ) → Outside q n a → Outside q 8 a
+    head a (inl left) = inl (omega)
+    head a (inr right) = inr (omega)

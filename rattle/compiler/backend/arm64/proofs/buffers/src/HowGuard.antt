@@ -1,0 +1,89 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Unsigned range check in the actual openat2 path. On either side
+-- of the supported interval, forward the original pointer and size.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.Bool use eqb
+from std.Bool use Bool, beq, cond, true, false
+from std.Path use refl, ap, ◌≡◌
+from std.Logic use inl, inr, ◌⊎◌
+from A64.Word use W, wrap
+from A64.Machine use State, Result, Next, Bank, Svc
+from A64.Flags use Flags, holds, cmp
+from A64Adapters.Branch use state, Finish
+from A64Adapters.Motion use entry, base, run, response, stopped
+from A64Adapters.Routes use registers
+from A64Adapters.Event use scratch
+from A64Buffers.Wait use at_pc
+
+abbrev pub first : State → State
+first t = state t (run 20 t)
+
+abbrev pub cmp_size : State → State
+cmp_size t =
+    let s = at_pc (first t) 0x848 in
+    state s (run 4 s)
+
+abbrev pub copy : State → State
+copy t = at_pc (cmp_size t) 0x85c
+
+abbrev pub bypass : State → State
+bypass t = at_pc (first t) 0xb3c
+
+abbrev pub skip : State → State
+skip t = at_pc (cmp_size t) 0xb3c
+
+abbrev pub Forward : State → State → Type 0
+Forward t s =
+    let k = stopped s 8 in
+    (run 8 s ≡ Svc 0 k) × (k.pc ≡ base + 0xb58) × (k.r 8 ≡ 437) ×
+    (registers k ≡ (t.r 0, t.r 1, t.r 2, t.r 3, 0, 0)) ×
+    (k.mem ≡ t.mem) × (k.sp ≡ scratch t) × (k.r 18 ≡ t.r 18) ×
+    ((raw : ℕ) (mem : Bank) (f : Flags) → Finish t (response k raw mem f) 3 raw mem)
+
+abbrev pub Small : ℕ → Type 0
+Small n = (24 ≤ n) × (n ≤ 65536)
+
+abbrev pub Other : ℕ → Type 0
+Other n = (n < 24) ⊎ (65536 < n)
+
+abbrev pub rejected : ℕ → Bool
+rejected n = holds (cmp (wrap (wrap (n + W - 65536) + W - 1)) (W - 65514)) 9
+
+pub outside : (n : ℕ) → n < W → Other n → rejected n ≡ true
+outside n word (inl short) = grind_qf
+outside n word (inr long) = grind_qf
+
+pub inside : (n : ℕ) → Small n → rejected n ≡ false
+inside n fits = grind_qf (fits.0, fits.1)
+
+abbrev pub Start : State → Type 0
+Start t =
+    let s = first t in
+    let n = t.r 3 in
+    (run 20 t ≡ Next s) × (s.pc ≡ base + 0x844) ×
+    (t.r 2 ≡ 0 → (run 1 s ≡ Next (bypass t)) × Forward t (bypass t)) ×
+    (0 < t.r 2 →
+        (run 1 s ≡ Next (at_pc s 0x848)) ×
+        (run 4 (at_pc s 0x848) ≡ Next (cmp_size t)) ×
+        (n < W → Other n → (run 1 (cmp_size t) ≡ Next (skip t)) × Forward t (skip t)) ×
+        (Small n → run 1 (cmp_size t) ≡ Next (copy t)))
+
+pub openat2 : (z : State) (lr : ℕ) → Start (entry z 437 lr)
+openat2 z lr =
+    let t = entry z 437 lr in
+    let cb : Bool → Result = λ b. Next (record (first t) {
+        pc = cond b (base + 0xb3c) (base + 0x848) }) in
+    let ls : Bool → Result = λ b. Next (record (cmp_size t) {
+        pc = cond b (base + 0xb3c) (base + 0x85c) }) in
+    (refl, refl,
+     (λ null.
+        let yes : beq true (eqb (t.r 2) 0) ≡ true = grind_qf in
+        (ap cb yes, (refl, refl, refl, refl, refl, refl, refl,
+            λ raw mem f. (refl, refl, refl, refl, refl, refl)))),
+     λ pos.
+        let no : beq true (eqb (t.r 2) 0) ≡ false = grind_qf in
+        (ap cb no, refl,
+         (λ word other. (ap ls (outside (t.r 3) word other),
+            (refl, refl, refl, refl, refl, refl, refl,
+            λ raw mem f. (refl, refl, refl, refl, refl, refl)))),
+         λ fits. ap ls (inside (t.r 3) fits)))

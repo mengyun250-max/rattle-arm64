@@ -1,0 +1,70 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- mmap + 4095 compared with 4096. A zero address and each of the
+-- 4095 Linux error words take the same ENOMEM return.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from std.Bool use Bool, true, false, cond
+from std.Path use refl, ap, ◌≡◌, ◌∙◌
+from A64.Word use W, wrap
+from A64.Machine use State, Bank, Result, Next, put
+from A64.Flags use Flags, cmp, holds
+from A64Adapters.Branch use state, Finish
+from A64Adapters.Motion use entry, base, run, response
+from A64Adapters.Event use scratch
+from A64Adapters.Cells use result, Access, Empty
+from A64Adapters.FileBits use correct, compiled, swap
+from A64Buffers.Wait use at_pc
+from A64Buffers.HowStack use mapped
+
+abbrev pub success : ℕ → Bool
+success p = holds (cmp (wrap (p + 4095)) 4096) 2
+
+pub bad : (p : ℕ) → W - 4095 ≤ p → p < W → success p ≡ false
+bad p lo hi = grind_qf
+
+pub good : (p : ℕ) → 0 < p → p < W - 4095 → success p ≡ true
+good p lo hi = grind_qf
+
+abbrev pub branch : State → ℕ → State
+branch s a = at_pc (state s (run 2 s)) a
+
+abbrev pub store : State → State
+store s = branch s 0xc10
+
+abbrev pub start : State → State
+start s = state (store s) (result (store s) 3).0
+
+abbrev pub Prepared : State → State → ℕ → Type 0
+Prepared t s p =
+    let u = start s in
+    (run 3 s ≡ Next (store s)) × (result (store s) 3 ≡ (Next u, Access false p Empty)) ×
+    (u.pc ≡ base + 0xc1c) × (u.r 8 ≡ 8) ×
+    (u.r 9 ≡ t.r 1) × (u.r 10 ≡ t.r 0) ×
+    (u.r 12 ≡ t.r 2) × (u.r 13 ≡ t.r 3) × (u.r 14 ≡ p) ×
+    (u.sp ≡ scratch t) × (u.r 18 ≡ t.r 18) × (u.r 30 ≡ t.r 30) ×
+    (u.mem ≡ put s.mem p (swap (t.mem (t.r 2))))
+
+abbrev pub Failure : State → State → Type 0
+Failure t s = (run 3 s ≡ Next (branch s 0xbe8)) × Finish t (branch s 0xbe8) 5 (W - 12) s.mem
+
+abbrev pub Route : State → Type 0
+Route t = (p : ℕ) (mem : Bank) (f : Flags) →
+    let s = response (mapped t) p mem f in
+    (p ≡ 0 → Failure t s) ×
+    (W - 4095 ≤ p → p < W → Failure t s) ×
+    (0 < p → p < W - 4095 → Prepared t s p)
+
+pub openat2 : (z : State) (lr : ℕ) → Route (entry z 437 lr)
+openat2 z lr p mem f =
+    let t = entry z 437 lr in
+    let s = response (mapped t) p mem f in
+    let hs : Bool → Result = λ b. Next (record (store s) { pc = cond b (base + 0xc10) (base + 0xbe8) }) in
+    let x = t.mem (t.r 2) in
+    let a : p + 0 ≡ p = omega in
+    let log = ap (λ i. (Next (start s), Access false i Empty)) a in
+    let change = ap (λ i. put mem i (compiled x)) a ∙ ap (put mem p) (correct x) in
+    ((λ null.
+        let fail : success p ≡ false = grind_qf in
+        (ap hs fail, (refl, refl, refl, refl, refl, refl))),
+     (λ lo hi. (ap hs (bad p lo hi), (refl, refl, refl, refl, refl, refl))),
+     λ pos hi. (ap hs (good p pos hi), log, refl, refl, refl, refl,
+                refl, refl, refl, refl, refl, refl, change))

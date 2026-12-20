@@ -1,0 +1,51 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from std.Path use refl, ap, subst, sym, ◌≡◌, ◌∙◌
+from A64.Word use W
+from A64.Machine use Map, Bank, State
+from A64Calls.Stack use Intact
+from A64Calls.Spill use saved
+from A64Calls.Dispatch use Deliver
+from A64Adapters.Cells use Valid, result
+from A64Buffers.ByteLoop use execute, Done, Ext, extend
+from A64Buffers.Slide use slide
+from A64Buffers.HowMap use Prepared, start, store
+from A64Buffers.HowBytes use Space, Copied, make, describe
+from A64Buffers.HowEnd use Kept, Released, finish
+
+abbrev pub Sent : Map → ℕ → State → Bank → State → State → ℕ → Type 0
+Sent m b z v t s q =
+    let p = t.r 2 in
+    let n = t.r 3 in
+    let frame = (saved b z v).cells in
+    let u = start s in
+    Valid m (result (store s) 3).1 ×
+    ((y : State) × Done (Ext u) u y (p + 8) (q + 8) (n - 8) ×
+        Copied b frame t.mem s.mem y.mem p q n × Kept t y q × Released m b z v t y q)
+
+pub send : (m : Map) (b : ℕ) (z : State) (v : Bank) (t s : State) (q : ℕ) →
+    32 ≤ t.sp → t.sp < W → Deliver m b z v t → 24 < t.r 3 → t.r 3 ≤ 65536 →
+    Prepared t s q → Space m b t.mem s.mem (t.r 2) q (t.r 3) →
+    Intact b (saved b z v).cells s.mem → Sent m b z v t s q
+send m b z v t s q low hi deliver large small prep space live =
+    let u = start s in
+    let p = t.r 2 in
+    let n = t.r 3 in
+    let frame = (saved b z v).cells in
+    let valid = subst (Valid m) (sym (ap (λ pair. pair.1) prep.1)) (space.3, refl) in
+    let ready : Ext u u (p + 8) (q + 8) (n - 8) =
+        (prep.2 ∙ (grind_qf), omega (prep.3, prep.6), omega (prep.3, prep.8),
+            omega (prep.3, prep.7), omega prep.7, omega space.1.0, omega space.2.0,
+            refl, refl, refl, λ i high. refl) in
+    let path = execute (n - 8) (Ext u) (extend u) u (p + 8) (q + 8) ready in
+    let y = path.0 in
+    let r = path.1.1 in
+    let kept : Kept t y q =
+        (r.0, r.9 ∙ prep.5, r.8 ∙ prep.4, r.10 14 (omega) ∙ prep.8,
+         r.10 13 (omega) ∙ prep.7, r.7 ∙ prep.9, r.10 18 (omega) ∙ prep.10,
+         r.10 30 (omega) ∙ prep.11) in
+    let out : y.mem ≡ make t.mem s.mem p q n =
+        path.1.2 ∙ ap (λ mem. slide mem (p + 8) (q + 8) (n - 8)) prep.12 in
+    let payload = describe m b frame t.mem s.mem p q n (omega) space live in
+    (valid, (y, path.1, subst (λ mem. Copied b frame t.mem s.mem mem p q n) (sym out) payload,
+        kept, finish m b z v t y q low hi deliver kept))

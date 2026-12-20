@@ -1,0 +1,84 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The same induction covers both loops. The invariant carries the
+-- actual register convention for each of the two different encodings.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.Bool use eqb
+from std.Bool use cond
+from std.Path use refl, ap, ◌≡◌, ◌∙◌
+from A64.Word use W, wrap
+from A64.Machine use State, Next
+from A64.Byte use store, get
+from A64Adapters.Motion use base
+from A64Buffers.Wait use at_pc
+from A64Buffers.Slide use slide
+from A64Buffers.ByteStep use run, loop, iterate, extension, name, openat2, getdents
+
+abbrev pub Inv : Type 1
+Inv = State → ℕ → ℕ → ℕ → Type 0
+
+abbrev pub Advance : Inv → Type 0
+Advance inv = (s : State) (p q n : ℕ) → inv s p q (suc n) →
+    (t : State) × (run 5 s ≡ Next t) × inv t (p + 1) (q + 1) n ×
+    (t.mem ≡ store s.mem q (get s.mem p))
+
+abbrev pub Done : Inv → State → State → ℕ → ℕ → ℕ → Type 0
+Done inv s t p q n =
+    (loop n (Next s) ≡ Next t) × inv t (p + n) (q + n) 0 ×
+    (t.mem ≡ slide s.mem p q n)
+
+pub execute : (n : ℕ) (inv : Inv) → Advance inv → (s : State) (p q : ℕ) →
+    inv s p q n → (t : State) × Done inv s t p q n
+execute zero inv move s p q ready =
+    let x : p + 0 ≡ p = omega in
+    let y : q + 0 ≡ q = omega in
+    (s, (refl, rw (x, y) ready, refl))
+execute (suc n) inv move s p q ready =
+    let single = move s p q n ready in
+    let u = single.0 in
+    let rest = execute n inv move u (p + 1) (q + 1) single.2 in
+    let x : p + suc n ≡ p + 1 + n = omega in
+    let y : q + suc n ≡ q + 1 + n = omega in
+    (rest.0, (ap (loop n) single.1 ∙ rest.1.0, rw (x, y) rest.1.1,
+        rest.1.2 ∙ ap (λ m. slide m (p + 1) (q + 1) n) single.3))
+
+abbrev pub Ext : State → Inv
+Ext z s p q n =
+    (s.pc ≡ cond (eqb n 0) (base + 0xc30) (base + 0xc1c)) ×
+    (s.r 12 + s.r 8 ≡ p) × (s.r 14 + s.r 8 ≡ q) ×
+    (s.r 8 + n ≡ s.r 13) × (s.r 13 < W) ×
+    (p + n ≤ W) × (q + n ≤ W) ×
+    (s.sp ≡ z.sp) × (s.r 9 ≡ z.r 9) × (s.r 10 ≡ z.r 10) ×
+    ((i : ℕ) → 12 ≤ i → s.r i ≡ z.r i)
+
+pub extend : (z : State) → Advance (Ext z)
+extend z s p q n ready =
+    let pc : s.pc ≡ base + 0xc1c = ready.0 ∙ (grind_qf) in
+    let same : s ≡ at_pc s 0xc1c = ap (λ a. record s { pc = a }) pc in
+    let a : wrap (s.r 12 + s.r 8) ≡ p = omega (ready.1, ready.5) in
+    let b : wrap (s.r 14 + s.r 8) ≡ q = omega (ready.2, ready.6) in
+    let i : wrap (s.r 8 + 1) ≡ s.r 8 + 1 = omega (ready.3, ready.4) in
+    (extension s, ap (run 5) same ∙ openat2 s,
+        (grind_qf (i, ready.3, ready.4), omega ready.1, omega ready.2, omega ready.3,
+         ready.4, omega ready.5, omega ready.6, ready.7, ready.8, ready.9,
+         λ j high. (grind_qf) ∙ ready.10 j high),
+        rw (a, b) refl)
+
+abbrev pub Name : State → Inv
+Name z s p q n =
+    (s.pc ≡ cond (eqb n 0) (base + 0x3b0) (base + 0x39c)) ×
+    (s.r 16 ≡ wrap p) × (p ≡ q + 1) × (s.r 15 ≡ n) × (p + n ≤ W) ×
+    (s.sp ≡ z.sp) × ((i : ℕ) → i < 15 → s.r i ≡ z.r i) ×
+    ((i : ℕ) → 18 ≤ i → s.r i ≡ z.r i)
+
+pub shift : (z : State) → Advance (Name z)
+shift z s p q n ready =
+    let pc : s.pc ≡ base + 0x39c = ready.0 ∙ (grind_qf) in
+    let same : s ≡ at_pc s 0x39c = ap (λ a. record s { pc = a }) pc in
+    let a : wrap (s.r 16 + 0) ≡ p = omega (ready.1, ready.4) in
+    let b : wrap (s.r 16 + W - 1) ≡ q = omega (ready.1, ready.2, ready.4) in
+    (name s, ap (run 5) same ∙ getdents s,
+        (grind_qf (ready.2, ready.3, ready.4), omega (ready.1, ready.4), omega ready.2,
+         omega (ready.2, ready.3, ready.4), omega ready.4, ready.5,
+         (λ j low. (grind_qf) ∙ ready.6 j low),
+         λ j high. (grind_qf) ∙ ready.7 j high),
+        rw (a, b) refl)

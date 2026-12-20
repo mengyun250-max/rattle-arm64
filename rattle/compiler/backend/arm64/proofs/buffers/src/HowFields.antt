@@ -1,0 +1,104 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The open_how prefix. A Q0 lane pair carries mode and resolve across
+-- the intervening scalar flag conversion. Trace both aligned cells of
+-- an unscaled 128-bit transfer and retain the check on the SP itself.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌%◌, ◌<◌, ◌≤◌
+from native.Bool use leb, eqb
+from std.Bool use Bool, true, false, cond, not, ◌&&◌
+from std.Path use refl, ap, ◌≡◌, ◌∙◌
+from A64.Script use bias
+from A64.Word use W
+from A64.Flags use cmp, holds
+from A64.Decode use matches, rn, rd
+from A64.Machine use State, Result, Next, Fault, Bank, put, forward, read, assign
+from A64Adapters.Motion use entry, base, instr, run
+from A64Adapters.Branch use state
+from A64Adapters.Event use scratch
+from A64Adapters.Image use image, span
+from A64Adapters.FileBits use compiled, swap, correct
+from A64Adapters.Cells use Log, Empty, Access, Save, Pair
+from A64Buffers.Wait use at_pc
+from A64Buffers.HowGuard use copy
+
+abbrev pub Q : Type 0
+Q = ℕ × ℕ
+
+abbrev pub Seq : Type 0
+Seq = Result × Q × Log
+
+abbrev pub step : State → Q → Log → Seq
+step s v log =
+    let w = image (s.pc - bias) in
+    let n = rn w in
+    let d = rd w in
+    let p = read s.r n in
+    let x = read s.r d in
+    let sp = s.sp in
+    let gpr = not (eqb n 31) in
+    let store : Bank → Result = λ m. Next (record (forward s) { mem = m }) in
+    cond (leb base s.pc && leb (s.pc + 4) (base + span) && eqb (s.pc % 4) 0)
+      (cond (matches w 0xfffffc00 0xf9400000 && gpr)
+            (Next (assign s d (s.mem p)), v, Access true p log)
+      (cond (matches w 0xfffffc1f 0x3cc08000 && gpr)
+            (Next (forward s), (s.mem (p + 8), s.mem (p + 16)),
+                Access true (p + 16) (Access true (p + 8) log))
+      (cond (eqb w 0x3c8083e0)
+            (store (put (put s.mem (sp + 8) v.0) (sp + 16) v.1), v, Pair sp (sp + 8) log)
+      (cond (matches w 0xffffffe0 0xf90003e0)
+            (store (put s.mem sp x), v, Save sp sp log)
+            (instr s, v, log)))))
+      (Fault, v, log)
+
+abbrev pub execute : ℕ → Seq → Seq
+execute zero pair = pair
+execute (suc n) (Next s, v, log) = execute n (step s v log)
+execute (suc n) _ = (Fault, (0, 0), Empty)
+
+abbrev pub trace : State → Q → Seq
+trace t q = execute 11 (Next (copy t), q, Empty)
+
+abbrev pub checked : State → State
+checked t = state t (trace t (0, 0)).0
+
+abbrev pub normal : State → State
+normal t = at_pc (checked t) 0x88c
+
+abbrev pub extended : State → State
+extended t = at_pc (checked t) 0xbbc
+
+abbrev pub writes : Bank → ℕ → ℕ → Bank
+writes m p a = put (put (put m (a + 8) (m (p + 8))) (a + 16) (m (p + 16))) a (swap (m p))
+
+abbrev pub log_at : ℕ → ℕ → Log
+log_at p a = Save a a (Pair a (a + 8)
+    (Access true (p + 16) (Access true (p + 8) (Access true p Empty))))
+
+abbrev pub Fields : State → Type 0
+Fields t =
+    let u = checked t in
+    let p = t.r 2 in
+    let n = t.r 3 in
+    let a = scratch t in
+    ((q : Q) → trace t q ≡ (Next u, (t.mem (p + 8), t.mem (p + 16)), log_at p a)) ×
+    (u.pc ≡ base + 0x888) × (u.r 11 ≡ swap (t.mem p)) ×
+    (u.mem ≡ writes t.mem p a) × (u.sp ≡ a) ×
+    (n ≡ 24 → run 1 u ≡ Next (normal t)) ×
+    (24 < n → n ≤ 65536 → run 1 u ≡ Next (extended t))
+
+pub openat2 : (s : State) (lr : ℕ) → Fields (entry s 437 lr)
+openat2 s lr =
+    let t = entry s 437 lr in
+    let p = t.r 2 in
+    let n = t.r 3 in
+    let a = scratch t in
+    let converted = correct (t.mem p) in
+    let set : ℕ → Bank = λ x. put (put (put t.mem (a + 8) (t.mem (p + 8)))
+                                                (a + 16) (t.mem (p + 16))) a x in
+    let branch : Bool → Result = λ b. Next (record (checked t) { pc = cond b (base + 0xbbc) (base + 0x88c) }) in
+    ((λ q. refl), refl, converted, ap set converted, refl,
+     (λ exact.
+        let no : holds (cmp n 24) 1 ≡ false = grind_qf in
+        ap branch no),
+     λ large small.
+        let yes : holds (cmp n 24) 1 ≡ true = grind_qf in
+        ap branch yes)

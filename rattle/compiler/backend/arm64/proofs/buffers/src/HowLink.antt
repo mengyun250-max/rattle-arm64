@@ -1,0 +1,93 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌-◌, ◌<◌, ◌≤◌
+from std.Path use refl, ◌≡◌
+from A64.Word use W
+from A64.Flags use Flags
+from A64.Machine use Bank, State
+from A64Calls.Spill use saved, entered
+from A64Calls.Stack use Intact
+from A64Calls.Compat use jumped
+from A64Adapters.Image use target
+from A64Adapters.Bridge use mapped
+from A64Adapters.Site use Contract, Body, Linked, join
+from A64Adapters.Motion use response, stopped
+from A64Adapters.Closure use Return, close
+from A64Buffers.HowGuard use Start, Small, Other, bypass, skip
+from A64Buffers.HowFields use Fields
+from A64Buffers.HowStack use Staged, Header, Request, Allocate, ordinary
+from A64Buffers.HowBytes use Space
+from A64Buffers.HowCopy use Sent, send
+from A64Buffers.HowMap use branch, Prepared
+use A64Adapters.Slots as S
+use A64Buffers.HowGuard as G
+use A64Buffers.HowFields as F
+use A64Buffers.HowStack as H
+use A64Buffers.HowMap as A
+
+abbrev pub Extended : Contract
+Extended m b z v t =
+    let frame = (saved b z v).cells in
+    Allocate t × A.Route t ×
+    ((q : ℕ) (mem : Bank) (f : Flags) →
+        let s = response (H.mapped t) q mem f in
+        (q ≡ 0 → Intact b frame mem → Return m b z v t (branch s 0xbe8) 5 (W - 12) mem) ×
+        (W - 4095 ≤ q → q < W → Intact b frame mem →
+            Return m b z v t (branch s 0xbe8) 5 (W - 12) mem) ×
+        (0 < q → q < W - 4095 → Prepared t s q ×
+            (Space m b t.mem mem (t.r 2) q (t.r 3) → Intact b frame mem → Sent m b z v t s q)))
+
+abbrev pub Verified : Contract
+Verified m b z v t =
+    let frame = (saved b z v).cells in
+    let n = t.r 3 in
+    Start t ×
+    (t.r 2 ≡ 0 → (raw : ℕ) (mem : Bank) (f : Flags) → Intact b frame mem →
+        Return m b z v t (response (stopped (bypass t) 8) raw mem f) 3 raw mem) ×
+    (0 < t.r 2 →
+        (n < W → Other n → (raw : ℕ) (mem : Bank) (f : Flags) → Intact b frame mem →
+            Return m b z v t (response (stopped (skip t) 8) raw mem f) 3 raw mem) ×
+        (Small n → Header m b (t.r 2) → Fields t × Staged m b t ×
+         (n ≡ 24 → Request t ×
+            ((raw : ℕ) (mem : Bank) (f : Flags) → Intact b frame mem →
+                Return m b z v t (response (ordinary t) raw mem f) 5 raw mem)) ×
+         (24 < n → Extended m b z v t)))
+
+pub verify : Body 437 Verified
+verify initial b z v room spare bottom deliver =
+    let m = mapped initial in
+    let w = entered b z v in
+    let t = jumped m w 437 target in
+    let lr = t.r 30 in
+    let low : 32 ≤ t.sp = omega in
+    let hi : t.sp < W = omega room.3 in
+    let guard = G.openat2 w lr in
+    let fields = F.openat2 w lr in
+    let calls = H.openat2 w lr fields in
+    let alloc = A.openat2 w lr in
+    (guard,
+     (λ null raw mem f live.
+        close m b z v t (response (stopped (bypass t) 8) raw mem f) 3 raw mem low hi deliver live
+            ((guard.2 null).1.7 raw mem f)),
+     λ pos.
+        ((λ word other raw mem f live.
+            close m b z v t (response (stopped (skip t) 8) raw mem f) 3 raw mem low hi deliver live
+                (((guard.3 pos).2 word other).1.7 raw mem f)),
+         λ small hdr.
+            (fields, H.stage m b t room spare bottom fields hdr,
+             (λ exact. (calls.0, λ raw mem f live.
+                close m b z v t (response (ordinary t) raw mem f) 5 raw mem low hi deliver live
+                    (calls.0.7 raw mem f))),
+             λ large. (calls.1, alloc, λ q mem f.
+                let s = response (H.mapped t) q mem f in
+                let r = alloc q mem f in
+                ((λ null live.
+                    close m b z v t (branch s 0xbe8) 5 (W - 12) mem low hi deliver live
+                        (r.0 null).1),
+                 (λ lo word live.
+                    close m b z v t (branch s 0xbe8) 5 (W - 12) mem low hi deliver live
+                        (r.1 lo word).1),
+                 λ ptr ok. (r.2 ptr ok,
+                    send m b z v t s q low hi deliver large small.1 (r.2 ptr ok)))))))
+
+pub openat2 : Linked S.slot18 Verified
+openat2 = join S.slot18 Verified (omega, omega, omega) refl refl verify
