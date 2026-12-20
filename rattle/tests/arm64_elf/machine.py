@@ -528,7 +528,7 @@ def function_symbols(elf):
         raise ValueError("invalid ELF64 header")
     offset, = struct.unpack_from("<Q", elf, 40)
     stride, count = struct.unpack_from("<HH", elf, 58)
-    if not count or stride != 64 or offset + stride * count > len(elf):
+    if not count or offset < 64 or stride != 64 or offset + stride * count > len(elf):
         raise ValueError("no ordinary ELF section table (--case boot also accepts --main-offset)")
 
     def section(index):
@@ -550,6 +550,14 @@ def function_symbols(elf):
             name, info, _, shndx, address, size = struct.unpack_from("<IBBHQQ", elf, pos)
             if not shndx or info & 15 != 2:  # defined STT_FUNC
                 continue
+            text = section(shndx)
+            # This ELF profile has identity file offsets. A symbol merely
+            # naming a valid RX address without belonging to an allocated,
+            # executable, file-backed section is not an independent target.
+            if (text[1] != 1 or text[2] & 7 != 6 or text[3] != text[4] or
+                    address % 4 or not size or size % 4 or
+                    not text[3] <= address < address + size <= text[3] + text[5]):
+                raise ValueError("ELF function outside a file-backed executable section")
             if name >= names[5]:
                 raise ValueError("symbol name outside string table")
             begin = names[4] + name
@@ -562,8 +570,8 @@ def function_symbols(elf):
 
 def main_symbol(elf):
     """Read a main expectation independently of the instruction at the call."""
-    entries = {(address, label) for label, address, _ in function_symbols(elf)
-               if label == "main" or label.endswith("::main")}
+    entries = [(address, label) for label, address, _ in function_symbols(elf)
+               if label == "main" or label.endswith("::main")]
     if len(entries) != 1:
         raise ValueError("expected one defined main symbol, provide --main-offset")
     return entries.pop()
@@ -618,7 +626,7 @@ def adapter_input(elf):
     from runtime_calls import ADAPTER_NAMES, adapter_slots, resolve
     symbols = list(function_symbols(elf))
     target, sites = resolve(symbols, ADAPTER_NAMES)
-    span, = [size for name, _, size in symbols if name == "__a64_compat"]
+    span, = (size for name, _, size in symbols if name == "__a64_compat")
     if span != 3192:
         raise ValueError("unexpected __a64_compat layout for this revision")
     entry, = struct.unpack_from("<Q", elf, 24)
