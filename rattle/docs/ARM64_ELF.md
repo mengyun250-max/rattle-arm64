@@ -1,0 +1,194 @@
+# Rattle 0.19.0 的 ARM64 ELF 移植
+
+这是一个独立维护的移植版本。起点为 [Anthropic Rattle 3237c149](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56)，
+A64 指令编码、汇编器和构建调度参考了 [punnerud/rattle 的 arm64-macos 分支 cb2ebf0f](https://github.com/punnerud/rattle/tree/cb2ebf0f7f3bf5e59cddfd7fcca5cf2bfb5372b7)。
+版权与来源见 [NOTICE](../../NOTICE)。这里的版本号标识本移植，和上游的版本独立。
+
+## 直接使用
+
+两个发行包的目标均为 `aarch64-android`，包含同一个 Rattle 编译器入口、匹配的 7 个标准库模块、
+例程和可以从源码重建编译器的 `bin/rattle-bootstrap`。Android 包使用 Bionic 和 `/system/bin/linker64`。
+静态包使用 musl，适用于没有 Android 动态加载器的 ARM64 Linux 开发环境。
+移动端需将压缩包解到允许执行的终端私有目录。使用可信来源的代码。
+
+在解压后的工具包目录执行以下命令。`.rti`、`.rtc` 和 `.rto` 需同版本、同目标、同目录。
+
+```sh
+./bin/rattle --help
+./bin/rattle build --unproved --target aarch64-android --threads 2 \
+    --library-crates core,os,access,heap,global,alloc,std \
+    --crate-name bank --output ./bank \
+    core=lib/core.rti os=lib/os.rti access=lib/access.rti heap=lib/heap.rti \
+    global=lib/global.rti alloc=lib/alloc.rti std=lib/std.rti \
+    bank=examples/bank/src/main.rt,core,std
+./bank > bank.txt
+cmp bank.txt examples/bank/expected.txt
+```
+
+将上面的 `bank` 同时换成 `arm64_elf` 或 `arm64_io`，即可编译相应的目标平台或系统调用测试。
+这两项在成功时返回 0。编译 Sculta-Rattle 时，将 `--crate-name` 设成 `sculta`、
+`--output` 设成 `./sculta-rattle`，最后一项写成 `sculta=/path/to/Sculta-Rattle/src/main.rt,core,std`。
+例如 `./sculta-rattle torus 4 1 16 8 > torus.obj`。
+
+## 哪些代码生成了可执行文件
+
+- 入口在 [compiler/cli/rattle](../compiler/cli/rattle/src/main.rt)。解析、类型检查、MIR、
+  基线代码生成和链接仍在 Rattle 编译器中运行。原版的 AnTT 通过其 Rust 接口和编译器生成的
+  `antt.shims` 链接。构建脚本只在重建编译器时使用。
+- [A64 汇编器](../compiler/backend/arm64/assembler/src) 接收基线后端的指令和标签。
+  [寄存器映射](../compiler/backend/arm64/assembler/src/encode.rt) 使前六个参数对应 x0 至 x5，
+  内部返回寄存器为 x6。调用 C 时按 AAPCS64 转换。保留 Android 的 x18，
+  用 ARMv8-A 的 NZCV、条件选择、独占读写和 CLREX 实现标志与原子操作。
+  普通代码无需 FEAT_FlagM、FlagM2 或 LSE。
+- [ELF 链接器](../compiler/backend/link/src/arm64_elf.rt) 处理分支范围、远跳和地址重定位。
+  普通程序为 ELF64 小端、EM_AARCH64、ET_DYN 静态 PIE。入口在读静态指针之前应用
+  R_AARCH64_RELATIVE。代码和可写数据分段，栈不可执行。LOAD 段按 16384 字节对齐，
+  ADRP 仍以 4096 字节为寻址单位。
+- 带外部 C 导入或导出的程序生成 [ET_REL 对象](../compiler/backend/link/src/arm64_elf/relocatable.rt)。
+  例如将上例的输入改为需要 libc 的程序，输出命名为 `prog.o`，然后在 NDK 主机上运行
+  `aarch64-linux-android28-clang -pie -Wl,-z,max-page-size=16384 -o prog prog.o`。
+  自己声明的外部函数还需提供对应的目标文件或库。ELF 使用 AAPCS64 的栈槽、双寄存器对齐
+  和可变参数规则。
+- [运行时系统调用](../compiler/backend/runtime/src/arm64_linux.rt) 使用 x8 和 SVC。
+  [编号表](../compiler/backend/runtime/src/arm64_linux/numbers.rt) 覆盖 212 个不同的模型调用号。
+  其中 175 个直达内核，37 个经 [兼容层](../compiler/backend/runtime/arm64_linux/compat.c)
+  处理参数、标志、旧系统调用或数据布局。可用性还受内核和平台权限影响。
+  独立程序采用 clone 与 futex，调用 C 的程序采用 pthread。C 辅助例程编入后端，
+  普通程序的编译无需 C 编译器。
+
+ABI 依据包括 [Arm ELF 规范](https://github.com/ARM-software/abi-aa/blob/main/aaelf64/aaelf64.rst)、
+[Android ABI 文档](https://developer.android.com/ndk/guides/abis)、
+[Android 页大小说明](https://developer.android.com/guide/practices/page-sizes)
+和 [Linux 系统调用编号表](https://github.com/torvalds/linux/blob/master/scripts/syscall.tbl)。
+
+## 从源码重建
+
+在 ARM64 Linux 主机上准备 Bash、GNU 工具、Python 3、仓库指定的 Rust nightly
+和一份可信的 ARM64 种子。以下示例从仓库根目录开始，路径请避免空格。
+
+[下载 0.19.0 引导包](https://github.com/mengyun250-max/rattle-arm64/raw/refs/tags/aarch64-seed-v0.19.0/rattle/bootstrap/prebuilt/rattle-bootstrap-0.19.0-arm64.tar.gz)
+或用 Git 取回独立的种子标签。以下命令在仓库根目录执行。引导包只含编译步骤，
+日常的 `rattle build` 和证明步骤使用上面介绍的完整版。
+
+```sh
+git fetch origin tag aarch64-seed-v0.19.0
+name=rattle-bootstrap-0.19.0-arm64.tar.gz
+git show "aarch64-seed-v0.19.0:rattle/bootstrap/prebuilt/$name" > "$name"
+echo "4d61a682ce15c800c0eb95b98963005792056da1e98a41808940c3489fcac906  $name" | sha256sum -c -
+tar -xzf "$name"
+export SDK="$PWD/rattle-bootstrap-0.19.0-arm64"
+```
+
+引导编译器只负责编译步骤。完整编译器也可以充当种子。
+
+```sh
+export RUSTUP_TOOLCHAIN=nightly-2026-08-15
+rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+rustup target add aarch64-linux-android aarch64-unknown-linux-musl
+(cd antt && cargo build --locked --release -p antt)
+export PATH="$PWD/antt/target/release:$PATH"
+cd rattle
+export RATTLE_TARGET=aarch64-android
+export RATTLE_WORK="$PWD/build/arm64-release"
+export RATTLE_SEED="$SDK/bin/rattle-bootstrap"
+export JOBS=3
+bash bootstrap/arm64-elf.sh prepare
+bash bootstrap/arm64-elf.sh bootstrap
+export RATTLE_SEED="$RATTLE_WORK/rattle-bootstrap"
+bash bootstrap/arm64-elf.sh compiler
+bash bootstrap/arm64-elf.sh library
+```
+
+`prepare` 从 AnTT 和仓库的定义生成 ABI 表、逻辑校验清单和源码版本。
+`bootstrap` 生成独立的 58 模块编译器，`compiler` 生成 210 模块的
+`rattle.o` 和 `antt.shims`。`library` 输出与种子文件格式匹配的 `lib/`。
+源码版本变化后，应使用刚生成的引导编译器继续构建。需要 Linux 的 `cfg(target_os)` 时，
+用独立工作目录将 `RATTLE_TARGET` 改为 `aarch64-linux` 并重建配套库。
+跨工作目录的源码位置采用相对于 `rattle/` 的拼写，同一份源码可以复用相同的文件名。
+
+### 链接宿主命令行
+
+下列命令使用 NDK r29 的 API 28 目标库和 Rust 工具链附带的本机 LLD。
+`PREBUILT` 指向 NDK 中含 `sysroot` 的目录。这里读取的是 ARM64 目标文件。
+
+```sh
+export PREBUILT=/path/to/android-ndk-r29/toolchains/llvm/prebuilt/linux-x86_64
+export ANDROID_LIBDIR="$PREBUILT/sysroot/usr/lib/aarch64-linux-android/28"
+export ANDROID_RUNTIME="$PREBUILT/lib/clang/21/lib/linux"
+bash bootstrap/arm64-image.sh android
+bash bootstrap/arm64-image.sh musl
+```
+
+也提供 `ANDROID_CC=/path/to/aarch64-linux-android28-clang` 的驱动入口。
+在能运行该驱动的主机上可取消 `ANDROID_LIBDIR` 再使用它。本次验证的是直接调用 LLD 的路径。
+最终文件位于 `$RATTLE_WORK/rattle-android` 和 `$RATTLE_WORK/rattle-musl`。
+
+### 定向检查
+
+```sh
+bash tests/arm64_elf/assembler.sh
+python3 compiler/backend/runtime/arm64_linux/embed.py \
+    --cc 'zig cc -target aarch64-linux-musl -mcpu=cortex_a53' --check
+```
+
+汇编器用例通过真实的 `assembler`、`object`、`std` 等库检查
+[plan.s](../compiler/backend/arm64/assembler/tests/stage0/plan.s) 的 39 条机器指令、
+5 个逻辑重定位位置以及代码拼接。地址对在 ELF 中对应两条重定位。
+`embed.py` 只在维护内核适配层时需要，使用 Zig 0.14.1 所带的 Clang 编译
+9 个独立例程，核对受版本管理的指令字，拒绝存在代码段外部重定位的输入。
+
+### 0.19.0 实测记录
+
+编译器源码标识为 `2fca81d7b27b15f5`。在 ARM64 开发环境执行了以下检查。
+
+| 检查 | 结果 |
+| --- | --- |
+| 引导编译器 | 58 个模块的 174 个构建步骤均通过 |
+| 含 AnTT 接口的命令行 | 210 个模块的 630 个构建步骤均通过 |
+| Android 编译器重新链接自己的 210 个模块 | 生成的 `rattle.o` 与引导编译器链接的文件逐字节相同 |
+| 模块化标准库 | 7 个模块共 21 个接口和对象文件 |
+| 三组上游 C 互操作示例 | `libc`、`values`、`wide_results` 经外部链接后在移植期间运行通过 |
+| [Sculta-Rattle 几何命令行](https://github.com/ShuaixinHuang/sculta-rattle/tree/e6a02c60fc92f29e0bd5a2696163cb944dbc6f4d) | 直接编译原作者的 `src/main.rt`。10 种操作各取一个样例，顶点有限、面索引有效，OBJ 与 0.18 移植版的对应输出逐字节相同 |
+
+`rattle.o` 的 SHA-256 为 `738f16fd5139c6aa8d096b806bb8de7eab57950586e735b1eaea158ffd937242`。
+该比较只针对链接步骤。构建步骤数不代表语言功能覆盖率。
+
+[最小合约检查](../tests/arm64_elf/contract/check.sh)要求 `main` 的返回值等于 7。
+在前面的 `prepare` 和宿主链接完成后，从 `rattle/` 执行下列命令。
+
+```sh
+bash tests/arm64_elf/contract/check.sh "$RATTLE_WORK/rattle-musl"
+```
+
+本次实测通过 AOSP `linker64` 调用 Android 编译器。`logic` 处理 42 个逻辑库，
+`theorem`、`typing`、`verdict --mir` 在独立进程中完成。`verdict --mir` 写整程序的验证结果。
+`interpret` 读取 `mir` 生成的单模块文件。同一源程序的解释结果和单独用 `--unproved`
+编译的 ARM64 可执行文件均返回 7。直接要求 `verdict` 生成已证明的 ARM64 程序被正确拒绝。
+
+### 引导信任边界
+
+本次移植最初使用 [punnerud 发布的 stage1b](https://github.com/punnerud/rattle/releases/tag/stage1b-arm64-macos-2026-12-19)
+作为可信起点，其 SHA-256 为 `ed04ae30034c7e63659258f3a38b125de4ca09eb57d2631717e1c19b5360d891`。
+开发期间曾使用临时 Mach-O 转换和系统调用适配来获得第一份可运行的 A64 编译器。
+当前重建从已能直接生成 ELF 的 Rattle 种子开始，交付的编译器和用户程序均不依赖该转换过程。
+从此种子重建和比较字节可以检查构建一致性，不能证明初始种子可信。
+
+## 证明与限制
+
+上游 AnTT 把自身源码标记和可执行文件的 GNU 构建标识一起写入缓存。
+某些 ARM64 用户空间加载器使 `/proc/self/exe` 指向加载器。两个发行包均为静态链接 AnTT 的
+宿主，启用 `rattle-elf-host` 后通过 [dl_iterate_phdr](https://man7.org/linux/man-pages/man3/dl_iterate_phdr.3.html)
+定位包含当前回调的映像，只读取不可写的 PT_LOAD 内的 PT_NOTE。AnTT 自己解析 GNU 标识。
+没有可用标识时沿用进程级隔离，跨进程复用仍会被拒绝。
+该选项由 ARM64 宿主构建脚本开启，默认 AnTT 构建不启用它。
+
+- 编译器包含原版解析器、类型检查和证明命令。生成可执行文件的路径仍需 `--unproved`。
+  上游程序证明引用 Linux x86-64 语义，不能推出 ARM64 机器码或 Android 系统调用实现的正确性。
+- `-O3` 和基于 x86-64 快速编码器的开发构建未移植。ARM64 ELF 的默认生成器为 baseline。
+  增量链接重新输出整个 ELF。`--image` 的 x86-64 镜像不能用于 ARM64。
+- 目标程序在 ARM64 开发环境中运行，Android 版通过 [AOSP 的运行时](https://android.googlesource.com/platform/prebuilts/runtime/+/refs/heads/main/mainline/runtime/apex/)
+  的 `linker64` 与 Bionic 验证。该开发环境没有系统生成的 `/linkerconfig/ld.config.txt`，
+  直接调用加载器会显示对应警告。没有在用户手机上安装。实际内核页长为 4096 字节。
+  尚未在 16 KiB 内核、所有 Android 版本或厂商沙箱下逐项验证。
+- 核对过系统调用编号和适配分支的覆盖关系，运行用例覆盖文件状态、目录、管道、
+  poll、epoll、时钟、线程、线程局部存储、原子操作和部分 C ABI。尚未对全部系统调用逐个做运行验证。

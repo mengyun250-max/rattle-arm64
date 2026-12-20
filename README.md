@@ -1,4 +1,37 @@
-# Rattle · ARM64 Linux port
+# Rattle for Android ARM64 · 0.19.0
+
+[中文构建与验证说明](rattle/docs/ARM64_ELF.md) · [引导包和校验值](https://github.com/mengyun250-max/rattle-arm64/tree/aarch64-seed-v0.19.0/rattle/bootstrap/prebuilt) · [汇编器](rattle/compiler/backend/arm64/assembler/src) · [ELF 链接器](rattle/compiler/backend/link/src/arm64_elf.rt) · [系统调用](rattle/compiler/backend/runtime/src/arm64_linux.rt)
+
+本仓库是独立维护的 ARM64 移植。0.19 直接构建上游 Rattle 的
+[命令行入口](rattle/compiler/cli/rattle/src/main.rt)、解析器、类型检查器、MIR、
+标准库与 AnTT 接口。原有基线代码生成器通过 A64 汇编器输出 ARMv8-A 指令。
+Android 是默认目标，普通程序由编译器自己链接为静态 PIE，带 C 导入或导出的程序
+输出可交给 NDK 的 ELF 目标文件。源码和引导过程见[移植说明](rattle/docs/ARM64_ELF.md)。
+
+**当前限制**　编译可执行文件要显式使用 `--unproved`。ARM64 机器码尚无正确性证明。
+优化和快速后端仍依赖 x86-64，ARM64 使用基线后端。只处理可信源码。
+
+### 用 0.19 工具包跑上游示例
+
+将对应的工具包解压到可执行文件系统，进入含 `bin`、`lib`、`examples` 的目录。
+Android 的共享存储常常不能直接执行 ELF。请在终端应用的私有主目录中解压。
+
+```sh
+./bin/rattle build --unproved --target aarch64-android --threads 2 \
+  --library-crates core,os,access,heap,global,alloc,std \
+  --crate-name bank --output ./bank \
+  core=lib/core.rti os=lib/os.rti access=lib/access.rti heap=lib/heap.rti \
+  global=lib/global.rti alloc=lib/alloc.rti std=lib/std.rti \
+  bank=examples/bank/src/main.rt,core,std
+./bank
+```
+
+The 0.19 port builds the upstream 210-crate Rattle CLI for AArch64 ELF.
+See [the build and ABI notes](rattle/docs/ARM64_ELF.md) for the bootstrap
+seed, the NDK link and the limits of proof coverage.
+
+<details>
+<summary>0.18 及更早版本的实验性 Linux 后端与历史用法</summary>
 
 [Build and test the experimental AArch64 compiler](rattle/compiler/backend/aarch64/README.md)
 · [示例程序](rattle/compiler/backend/aarch64/examples)
@@ -16,7 +49,7 @@ runs the original compiler's `syntax` library on single Rattle files.
 The complete upstream compiler,
 optimizations and machine-code correctness theorem still target x86-64.
 
-### ARM64 快速开始
+### 0.18 历史工具链快速开始
 
 在 Linux ARM64 上使用仓库指定的 Rust 工具链。先构建 AnTT，再生成
 原生驱动、代码生成器和链接器。脚本会从源码重建前两个组件并核对字节。
@@ -49,6 +82,8 @@ printf 'Rattle ARM64\n' | "$work/echo"
 可以运行[上游线程池、编码和数据结构示例](rattle/compiler/backend/aarch64/tests/indexed/compiler_jobs.rt)。
 编译器索引合计 35,816 项，按需编译的验证范围见[说明](rattle/compiler/backend/aarch64/README.md#compiler-crate-check)。
 这些检查尚未覆盖整个上游编译器。下方保留上游项目介绍。
+
+</details>
 
 ---
 

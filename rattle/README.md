@@ -1,5 +1,7 @@
 # Rattle
 
+> For the independent **Android ARM64 ELF** port in this fork, use the [ARM64 build instructions](docs/ARM64_ELF.md). The machine-code theorem and the five-stage build below describe upstream x86-64. The ARM64 executable path requires `--unproved`.
+
 This folder contains the Rattle language: its compiler, program logic, standard library and examples. If you are new to Rattle, build the compiler below and then read [the guide](docs/GUIDE.md).
 
 ## How it works
