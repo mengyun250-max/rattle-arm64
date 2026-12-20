@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Hints for RattleA64.Batch.survey. The reference implementation still
 // chooses each specialization and verifies the final set of call targets.
-use crate::{ALIAS, CAP, COUNT, END, INVALID, LENGTH, LIBRARY, NAME, OFFSET, PRESENT,
+use crate::{ALIAS, CAP, COUNT, END, INVALID, LENGTH, LIBRARY, NAME, OFFSET, PRESENT, REPLY,
     START, TABLE, USED, add, buffer, byte, decimal, digits, error, evidence,
     find, load, matches, number, ptr, report, set, value};
 use crate::channel::{Worker, get};
@@ -179,15 +179,36 @@ fn inspect(p: *mut u8, s: *const u8, n: usize) -> bool {
     true
 }
 
-fn request(p: *mut u8, w: &Worker, id: usize) -> bool {
+fn piece(p: *mut u8, w: &Worker, id: usize, dest: *mut u8, space: usize) -> usize {
     let mut name = buffer(p, NAME, 64);
     add(&mut name, 100);
     decimal(&mut name, id);
     add(&mut name, 0);
+    get(w, name.start, dest, space)
+}
+
+// Some speculative candidates are unused. Report a refused body only
+// if the final survey actually needs it. Re-querying the same worker
+// on failure keeps large diagnostics out of the persistent library table.
+pub fn explain(p: *mut u8, w: &Worker, id: usize) {
+    let count = load(p, COUNT);
+    if id == 0 || id >= count { return; }
+    let alias = load(p, ALIAS + id);
+    let item = if alias == 0 { id } else { alias };
+    if item >= count || load(p, PRESENT + item) != 2 { return; }
+    report(b"rattle-std: required library item ");
+    number(p, item);
+    report(b" was omitted\n");
+    let out = ptr(p, REPLY);
+    let n = piece(p, w, item, out, CAP);
+    evidence(out, n);
+}
+
+fn request(p: *mut u8, w: &Worker, id: usize) -> bool {
     let at = load(p, USED);
     if at >= CAP { return error(b"rattle-std: library storage exhausted\n"); }
     let dest = ptr(p, TABLE + at);
-    let n = get(w, name.start, dest, CAP - at);
+    let n = piece(p, w, id, dest, CAP - at);
     if n <= 7 || !matches(dest, 0, n, b"loaded ") {
         if matches(dest, 0, n, b"omitted ") {
             set(p, OMITTED, load(p, OMITTED) + 1);
@@ -202,7 +223,13 @@ fn request(p: *mut u8, w: &Worker, id: usize) -> bool {
     set(p, OFFSET + id, TABLE + at + 7);
     set(p, LENGTH + id, n - 7);
     set(p, USED, at + n);
-    set(p, FETCHED, load(p, FETCHED) + 1);
+    let fetched = load(p, FETCHED) + 1;
+    set(p, FETCHED, fetched);
+    if fetched % 256 == 0 {
+        report(b"rattle-std: translated ");
+        number(p, fetched);
+        report(b" library items\n");
+    }
     true
 }
 

@@ -9,6 +9,20 @@ use std::path::Path;
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 fn main() -> Result<(), String> {
+    // The kernel unwinds on a task budget and returns a typed refusal.
+    // A page can be retried in smaller pieces. Keep the reason visible
+    // without Rust's default "Box<dyn Any>" for these handled limits.
+    let unexpected = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if let Some(limit) = info
+            .payload()
+            .downcast_ref::<antt_terms::store::ResourceLimitExceeded>()
+        {
+            eprintln!("rattle-antt-query: {:?} limit {}", limit.resource, limit.limit);
+        } else {
+            unexpected(info);
+        }
+    }));
     antt_terms::with_large_stack(run)
 }
 fn run(stack: antt_terms::StackBudget) -> Result<(), String> {

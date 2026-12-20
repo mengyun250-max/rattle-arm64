@@ -36,6 +36,8 @@ const WORKER: usize = 16;
 const LAUNCHER: usize = 17;
 const STD_BUILD: usize = 18;
 const STD_TABLE: usize = 19;
+const MANIFEST: usize = 20;
+const INDEX_FILE: usize = 21;
 
 fn ptr(p: *const u8, k: usize) -> *mut u8 {
     with_addr(p, addr(p) + k)
@@ -317,8 +319,8 @@ fn project(p: *mut u8, root: *const u8, native_std: bool) -> bool {
         if !json_root(&mut b, root) { return false; }
         text(&mut b, b"/rattle/antt/lib/native\"");
         text(&mut b, b",\"Build\":\"");
-        if !json_root(&mut b, root) { return false; }
-        text(&mut b, b"/core-index\"");
+        if !json_root(&mut b, slot(p, INDEX)) { return false; }
+        add(&mut b, 34);
     }
     text(&mut b, b"},\"native-extensions\":[\"nat\",\"char\",\"string\"]}");
     store(slot(p, PROJECT), &b)
@@ -522,8 +524,50 @@ struct Project {
     native_std: bool,
     wire: bool,
     modules: bool,
+    externs: usize,
     first: usize,
     end: usize,
+}
+
+// Validate index names before starting the much more expensive AnTT worker.
+// The manifest (one name per line) is part of both stock and custom indexes.
+fn listed(s: *const u8, n: usize, name: *const u8) -> bool {
+    let len = size(name);
+    let mut start = 0usize;
+    while start < n {
+        let mut end = start;
+        while end < n && byte(s, end) != 10 { end += 1; }
+        if end - start == len && unsafe { compare_bytes(ptr(s, start), name, len) == 0 } {
+            return true;
+        }
+        start = end + 1;
+    }
+    false
+}
+
+fn check_index(p: *mut u8, output: *const u8, count: usize) -> bool {
+    let dir = slot(p, INDEX);
+    if !path(p, MANIFEST, dir, b"/crates.txt") || !separate(p, slot(p, MANIFEST), output) {
+        return error(b"rattle-native: expected a readable crates.txt in the index\n");
+    }
+    let s = ptr(p, RAW);
+    let n = load(s, slot(p, MANIFEST), SOURCE_LIMIT);
+    if n >= SOURCE_LIMIT || !listed(s, n, literal(b"core\0")) || !listed(s, n, literal(b"std\0")) {
+        return error(b"rattle-native: expected an index with core and std\n");
+    }
+    let mut i = 1usize;
+    while i < count {
+        let name = slot(p, UNIT_NAMES + i);
+        if !listed(s, n, name) {
+            error(b"rattle-native: missing indexed crate ");
+            send(2, name, size(name));
+            return error(b"\n");
+        }
+        i += 1;
+    }
+    path(p, INDEX_FILE, dir, b"/src/Every.antt") && separate(p, slot(p, INDEX_FILE), output)
+        && path(p, INDEX_FILE, dir, b"/src/Lib.antt") && separate(p, slot(p, INDEX_FILE), output)
+        && path(p, INDEX_FILE, dir, b"/antt-project.json") && separate(p, slot(p, INDEX_FILE), output)
 }
 
 fn known(p: *mut u8, count: usize, name: *const u8) -> bool {
@@ -594,6 +638,19 @@ fn query(p: *mut u8, input: *const u8, output: *const u8, plan: &Project) -> boo
         text(&mut b, b"emit_stage0 resolved [ ");
         if !token(p, UNIT_NAMES, literal(b"std"), 0, 3) { return false; }
         visible = 1;
+        // Indexed crates share the same dependency order and name space
+        // as source crates. Keep core implicit and std visible exactly once.
+        let mut pos = plan.externs;
+        while pos < plan.first {
+            let ext = argv(pos + 1);
+            if visible >= UNIT_CAP || !token(p, UNIT_NAMES + visible, ext, 0, size(ext))
+                || same(ext, b"app") || same(ext, b"core") || known(p, visible, ext) {
+                return error(b"rattle-native: invalid or duplicate indexed crate\n");
+            }
+            visible += 1;
+            pos += 2;
+        }
+        if !check_index(p, output, visible) { return false; }
     } else {
         text(&mut b, b"emit_all [ ");
         if plan.first < plan.end {
@@ -821,25 +878,27 @@ fn build(p: *mut u8, root: *const u8, input: *const u8, output: *const u8,
 }
 
 fn usage() -> u8 {
-    error(b"usage: rattle-native --unproved [--std | --stage0-std CACHE] [--emit-wire] [--modules] [--crate NAME=ROOT.rt[,DEPS] ...] INPUT.rt -o OUTPUT\nTrusted sources only. The experimental ARM64 compiler has no machine-code proof.\n");
+    error(b"usage: rattle-native --unproved [--std | --stage0-std CACHE] [--core-index DIR] [--emit-wire] [--modules] [--extern NAME ...] [--crate NAME=ROOT.rt[,DEPS] ...] INPUT.rt -o OUTPUT\nTrusted sources only. The experimental ARM64 compiler has no machine-code proof.\n");
     2
 }
 
 fn main() -> u8 {
     let n = argc();
     if n == 3 && same(argv(2), b"--help") {
-        print(b"rattle-native --unproved [--std | --stage0-std CACHE] [--emit-wire] [--modules] [--crate NAME=ROOT.rt[,DEPS] ...] INPUT.rt -o OUTPUT\n");
+        print(b"rattle-native --unproved [--std | --stage0-std CACHE] [--core-index DIR] [--emit-wire] [--modules] [--extern NAME ...] [--crate NAME=ROOT.rt[,DEPS] ...] INPUT.rt -o OUTPUT\n");
         print(b"Compile trusted Rattle sources to a static Linux ARM64 executable.\n");
         print(b"  --std                trusted indexed std with the native Rattle staging tool\n");
         print(b"  --stage0-std CACHE   trusted indexed std and a private cache (Python 3.11+)\n");
         print(b"  --emit-wire          write trusted decimal MIR instead of an ELF file\n");
+        print(b"  --core-index DIR     absolute path to another trusted std index in staged modes\n");
+        print(b"  --extern NAME        additional indexed crate (std already visible)\n");
         print(b"  --modules            collect .rt files under the application directory\n");
         print(b"  --crate NAME=FILE    add a library and its modules, dependencies first\n");
         print(b"Experimental target. AnTT is required. No ARM64 machine-code guarantee.\n");
         return 0;
     }
     if n == 3 && same(argv(2), b"--version") {
-        print(b"rattle-native 0.16.0 (Linux AArch64, experimental unproved target)\n");
+        print(b"rattle-native 0.17.0 (Linux AArch64, experimental unproved target)\n");
         return 0;
     }
     if n < 6 || !same(argv(2), b"--unproved") { return usage(); }
@@ -855,15 +914,27 @@ fn main() -> u8 {
         if n < 8 || size(argv(4)) == 0 { return usage(); }
         i += 2;
     }
+    // AnTT and the staging process change directories. Only absolute
+    // paths identify the same index in both processes.
+    let mut index = 0usize;
+    if staged && same(argv(i), b"--core-index") {
+        if n < i + 5 || byte(argv(i + 1), 0) != 47 { return usage(); }
+        index = i + 1;
+        i += 2;
+    }
     let wire = same(argv(i), b"--emit-wire");
     if wire { i += 1; }
     let modules = same(argv(i), b"--modules");
     if modules { i += 1; }
+    let externs = i;
+    while staged && i + 2 < n && same(argv(i), b"--extern") {
+        i += 2;
+    }
     let first = i;
     while i + 2 < n && same(argv(i), b"--crate") {
         i += 2;
     }
-    let plan = Project { staged: staged, native_std: native_std, wire: wire, modules: modules, first: first, end: i };
+    let plan = Project { staged: staged, native_std: native_std, wire: wire, modules: modules, externs: externs, first: first, end: i };
     if n != i + 3 || !same(argv(i + 1), b"-o") { return usage(); }
     let input = argv(i);
     let output = argv(i + 2);
@@ -871,6 +942,11 @@ fn main() -> u8 {
     let p = unsafe { map_pages(TOTAL) };
     if addr(p) == 0 || !paths(p, root, output) {
         error(b"rattle-native: mapping failed or path too long\n");
+        return 1;
+    }
+    if index != 0 && (!token(p, INDEX, argv(index), 0, size(argv(index)))
+        || !path(p, STD_TABLE, slot(p, INDEX), b"/stage0.native")) {
+        error(b"rattle-native: index path too long\n");
         return 1;
     }
     if !separate(p, input, output) || !separate(p, argv(0), output)

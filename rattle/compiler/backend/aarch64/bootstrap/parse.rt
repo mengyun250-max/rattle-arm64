@@ -1,0 +1,81 @@
+#![dialect(Rust)]
+// SPDX-License-Identifier: Apache-2.0
+// Standalone syntax inspector for one trusted UTF-8 Rattle file on stdin.
+// The upstream parser deliberately postpones function bodies. Visit each
+// declaration list after parse_file and parse the corresponding body text.
+use std::io::{self, Read};
+use syntax::{parse_body, parse_file, ItemKind};
+
+fn diagnostic(src: &str, offset: usize, issue: syntax::Error) -> u8 {
+    let mut line = 1usize;
+    let mut begin = 0usize;
+    let mut i = 0usize;
+    while i < offset && i < src.len() {
+        if src.as_bytes()[i] == 10 {
+            line += 1;
+            begin = i + 1;
+        }
+        i += 1;
+    }
+    eprintln!("stdin:{}:{}: {:?} (byte {})", line, offset - begin + 1, issue, offset);
+    1
+}
+
+fn main() -> u8 {
+    let mut text = String::new();
+    if io::stdin().read_to_string(&mut text).is_err() {
+        eprintln!("rattle-parse: could not read UTF-8 source on stdin");
+        return 2;
+    }
+    let src = text.as_str();
+    let mut declarations = 0usize;
+    let mut bodies = 0usize;
+    // Keep ranges in the original file so diagnostics in local functions
+    // still use absolute positions. Work lists avoid recursion on input.
+    let mut ranges = vec![(0usize, src.len())];
+    while let Some((start, end)) = ranges.pop() {
+        let file = parse_file(&src[start..end]);
+        if !file.errors().is_empty() {
+            let (span, issue) = file.errors()[0];
+            return diagnostic(src, start + span.start() as usize, issue);
+        }
+        let mut pending = vec![file.items()];
+        while let Some(items) = pending.pop() {
+            for i in 0..items.len() {
+                declarations += 1;
+                match items.element(i).kind() {
+                    ItemKind::Impl(t) => pending.push(t.members()),
+                    ItemKind::Trait(t) => pending.push(t.members()),
+                    ItemKind::Module { items: Some(children), .. } => pending.push(children),
+                    ItemKind::Extern { items: children, .. } => pending.push(children),
+                    ItemKind::Function(f) => {
+                        if let Some(b) = f.body() {
+                            let base = start + b.span().start() as usize;
+                            match parse_body(b.as_str()) {
+                                Err((span, issue)) => {
+                                    return diagnostic(src, base + span.start() as usize, issue);
+                                }
+                                Ok(body) => {
+                                    bodies += 1;
+                                    for item in body.items() {
+                                        let span = item.span();
+                                        let begin = base + span.start() as usize;
+                                        let finish = begin + span.len() as usize;
+                                        if begin <= start || finish > end {
+                                            eprintln!("rattle-parse: invalid nested item span");
+                                            return 2;
+                                        }
+                                        ranges.push((begin, finish));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    println!("bytes={} items={} function_bodies={}", src.len(), declarations, bodies);
+    0
+}

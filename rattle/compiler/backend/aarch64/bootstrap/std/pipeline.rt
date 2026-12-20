@@ -7,7 +7,7 @@ use crate::{Buffer, APP, CAP, COUNT, CWD, END, LENGTH, LIBRARY, MAIN, OFFSET,
     evidence, find, literal, load, matches, number, ptr, read_all, read_app,
     read_profile, report, send, size, text};
 use crate::channel::{Worker, idle, start, get, finish};
-use crate::collect::{queue, needed, owner};
+use crate::collect::{queue, needed, owner, explain};
 use crate::batch::{order, encode};
 
 fn header(b: &mut Buffer) {
@@ -154,9 +154,11 @@ fn survey(p: *mut u8, exe: *const u8, b: &mut Buffer, w: &Worker) -> usize {
             return count;
         }
         let before = load(p, LIBRARY);
-        if digits(s, 10, n) != n || !queue(p, owner(s, 10, n)) || load(p, LIBRARY) == before {
+        let id = owner(s, 10, n);
+        if digits(s, 10, n) != n || !queue(p, id) || load(p, LIBRARY) == before {
             report(b"rattle-std: unresolved library item\n");
             evidence(s, n);
+            explain(p, w, id);
             return 0;
         }
     }

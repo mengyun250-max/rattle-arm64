@@ -10,7 +10,10 @@ from Rattle sources. AnTT is still required for the reference front end.
 The bundled `--std` path talks to AnTT directly from Rattle. It runs the
 upstream `fraction_arithmetic`, `sequences` and `lunar_lander` examples with
 byte-identical expected output. Use only trusted sources. The [checked arithmetic models](rattle/compiler/backend/aarch64/README.md#checked-branch-and-callback-address-arithmetic)
-cover branch displacements, bit fields and static callback addresses. The complete upstream compiler,
+cover branch displacements, bit fields, static callback addresses and
+byte-vector bitmasks. A separate [native parser](rattle/compiler/backend/aarch64/bootstrap/parse.rt)
+runs the original compiler's `syntax` library on single Rattle files.
+The complete upstream compiler,
 optimizations and machine-code correctness theorem still target x86-64.
 
 ### ARM64 快速开始
@@ -37,6 +40,9 @@ printf 'Rattle ARM64\n' | "$work/echo"
 0.16 支持[静态函数表](rattle/compiler/backend/aarch64/examples/static_fn.rt)、
 标准库的 [`Result` 返回和流刷新](rattle/compiler/backend/aarch64/examples/buffered.rt)，
 可编译原编译器的 [`limits` 与 `base` 两个库](rattle/compiler/backend/aarch64/README.md#compiler-crate-check)并调用其中的函数。
+0.17 增加有符号和无符号字节向量比较。带编译器索引的发布包可运行
+`./bin/rattle-parse < 程序.rt`，通过原版 `syntax` 库检查声明和函数体，
+报错时给出行号和字节列。此工具只解析单个文件，不展开宏，也不检查类型或契约。
 这些检查尚未覆盖整个上游编译器。下方保留上游项目介绍。
 
 ---

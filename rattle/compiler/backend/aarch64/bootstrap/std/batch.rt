@@ -118,7 +118,13 @@ fn part(p: *mut u8, w: &Worker, b: &mut Buffer, i: usize, k: usize) -> bool {
     if k > 1 && find(s, 0, n, b"ResourceLimit") != n {
         return part(p, w, b, i, k / 2) && part(p, w, b, i + k / 2, k - k / 2);
     }
-    words(b, s, n)
+    if words(b, s, n) { return true; }
+    report(b"rattle-std: could not encode function instance ");
+    number(p, i);
+    report(b" (page size ");
+    number(p, k);
+    report(b")\n");
+    false
 }
 
 fn collect(p: *mut u8, w: &Worker, b: &mut Buffer, count: usize) -> bool {
@@ -128,7 +134,14 @@ fn collect(p: *mut u8, w: &Worker, b: &mut Buffer, count: usize) -> bool {
     let mut i = 0usize;
     while i < count {
         if !part(p, w, b, i, portion(count - i)) { return false; }
-        i += 64;
+        i += portion(count - i);
+        if i % 256 == 0 || i == count {
+            report(b"rattle-std: encoded ");
+            number(p, i);
+            report(b" of ");
+            number(p, count);
+            report(b" function instances\n");
+        }
     }
     add(b, 10);
     b.used <= b.limit

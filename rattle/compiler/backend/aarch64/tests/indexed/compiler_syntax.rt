@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: Apache-2.0
+use syntax::{first_token, parse_file, trivia_len, TokenKind};
+
+fn main() -> u8 {
+    if trivia_len(b"  /* x */ \nitem") != 11 { return 1; }
+    let (kind, n) = first_token(b"name_8(3)");
+    if kind != TokenKind::Identifier || n != 6 { return 2; }
+    let ok = parse_file("fn answer() -> u8 { 42 } struct Here;");
+    if !ok.errors().is_empty() || ok.items().len() != 2 { return 3; }
+    let bad = parse_file("fn (");
+    if bad.errors().is_empty() { return 4; }
+    63
+}

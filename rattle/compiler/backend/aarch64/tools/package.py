@@ -23,6 +23,9 @@ parser.add_argument("driver", type=Path)
 parser.add_argument("antt", type=Path)
 parser.add_argument("output", type=Path)
 parser.add_argument("--core-index", type=Path, help="compact index from tools/core-index.sh")
+parser.add_argument("--compiler-index", type=Path, help="trusted std plus compiler libraries from tools/compiler-index.sh")
+parser.add_argument("--compiler-cache", type=Path, help="private staged cache built with --compiler-index")
+parser.add_argument("--parser", type=Path, help="standalone stdin parser compiled from bootstrap/parse.rt")
 parser.add_argument("--elf-writer", type=Path, help="compiled bootstrap/elf.rt")
 parser.add_argument("--query-worker", type=Path, help="rattle-antt-query from tools/queries")
 parser.add_argument("--seed", type=Path, help="second generation of bootstrap/seed.rt")
@@ -30,6 +33,10 @@ parser.add_argument("--native-driver", type=Path, help="compiled bootstrap/drive
 parser.add_argument("--native-std", type=Path, help="compiled bootstrap/std/main.rt (with --modules)")
 parser.add_argument("--library-cache", type=Path, help="private trusted --staged directory for matching indexed library terms")
 args = parser.parse_args()
+if args.compiler_index and not args.native_std:
+    parser.error("--compiler-index needs --native-std")
+if (args.compiler_cache or args.parser) and not args.compiler_index:
+    parser.error("--compiler-cache and --parser require --compiler-index")
 if args.library_cache and not (args.core_index and args.query_worker):
     parser.error("--library-cache needs both --core-index and --query-worker")
 if args.native_std and not (args.native_driver and args.core_index and args.query_worker):
@@ -61,7 +68,7 @@ def include_tree(path, prefix, predicate):
             if predicate(file):
                 add(Path(prefix)/file.relative_to(path), file, file.suffix in (".sh", ".py"))
 
-for exe in filter(None, (args.driver, args.antt, args.elf_writer, args.query_worker, args.seed, args.native_driver, args.native_std)):
+for exe in filter(None, (args.driver, args.antt, args.elf_writer, args.query_worker, args.seed, args.native_driver, args.native_std, args.parser)):
     head = exe.read_bytes()[:20]
     if head[:6] != b"\x7fELF\x02\x01" or head[18:20] != b"\xb7\0":
         raise SystemExit(f"expected AArch64 Linux binaries: {exe}")
@@ -69,16 +76,16 @@ if not output(str(args.driver.absolute()), "--version").startswith("rattle-aarch
     raise SystemExit("driver version differs from Cargo.toml")
 
 optional = []
-pieces = {}
-if args.library_cache or args.native_std:
-    import staged
-    count, key = staged.signature(args.core_index, args.query_worker)
-if args.library_cache:
+
+def library_cache(label, directory, count, key):
+    if not directory:
+        return {}
     # Only pure library normal forms are distributable here. Never package a
     # user program, MIR file, path, diagnostic, or another cache namespace.
-    cache = args.library_cache / key / "library"
+    cache = directory / key / "library"
     if not cache.is_dir():
         raise SystemExit("no library cache for this exact front end, worker and index")
+    pieces = {}
     for entry in sorted(cache.iterdir()):
         if entry.name.isascii() and entry.name.isdigit() and not entry.is_symlink() and entry.is_file():
             value = entry.read_text(encoding="utf-8")
@@ -87,8 +94,28 @@ if args.library_cache:
     if not pieces:
         raise SystemExit("no reusable indexed library definitions")
     data = json.dumps(staged.checked_library(pieces, count), ensure_ascii=False, separators=(",", ":"))
-    add(f"core-index/stage0-{key}.json", data.encode("utf-8"))
-    optional.append(f"  # Includes {len(pieces)} precomputed library entries for the staged mode.")
+    add(f"{label}/stage0-{key}.json", data.encode("utf-8"))
+    optional.append(f"  # Includes {len(pieces)} precomputed library entries in {label}.")
+    return pieces
+
+
+def native_table(label, count, pieces):
+    # Length-prefixed trusted normal forms, with numeric IDs only.
+    # An empty table activates on-demand translation for every item.
+    table = bytearray(f"RASTD1\n{count}\n{len(pieces)}\n", "ascii")
+    for item in sorted(pieces, key=int):
+        term = pieces[item].encode("utf-8")
+        table.extend(f"{item} {len(term)}\n".encode("ascii"))
+        table.extend(term)
+    if len(table) >= 64 << 20:
+        raise SystemExit("native library table exceeds 64 MiB")
+    add(f"{label}/stage0.native", bytes(table))
+
+
+if args.library_cache or args.native_std:
+    import staged
+    count, key = staged.signature(args.core_index, args.query_worker)
+    pieces = library_cache("core-index", args.library_cache, count, key)
 if args.core_index:
     for module in ("Lib.antt", "Every.antt"):
         add("core-index/src/" + module, args.core_index / "src" / module)
@@ -100,16 +127,7 @@ if args.core_index:
     if args.native_std:
         if "std" not in crates or not 1 < count <= 131072:
             raise SystemExit("--native-std needs a supported std index")
-        # Length-prefixed trusted normal forms, with numeric IDs only.
-        # An empty table activates on-demand translation for every item.
-        table = bytearray(f"RASTD1\n{count}\n{len(pieces)}\n", "ascii")
-        for item in sorted(pieces, key=int):
-            term = pieces[item].encode("utf-8")
-            table.extend(f"{item} {len(term)}\n".encode("ascii"))
-            table.extend(term)
-        if len(table) >= 64 << 20:
-            raise SystemExit("native library table exceeds 64 MiB")
-        add("core-index/stage0.native", bytes(table))
+        native_table("core-index", count, pieces)
         add("bin/rattle-a64-std", args.native_std, True)
         optional.append("  ./bin/rattle-native --unproved --std examples/indexed/stdout.rt -o ./native-stdout")
         optional.append('  ./native-stdout; echo "$?"  # Rattle std on ARM64 and 20')
@@ -135,6 +153,45 @@ if args.core_index:
     for name in examples:
         add("examples/indexed/" + name, backend / "tests/indexed" / name)
     optional.append("  ./bin/rattle-aarch64 --unproved --core-index ./core-index examples/indexed/layout.rt -o ./layout")
+if args.compiler_index:
+    index = args.compiler_index
+    names = ["limits", "base", "syntax"]
+    manifest = index / "crates.txt"
+    if manifest.read_text().splitlines() != crates + names:
+        raise SystemExit("expected the same std crates followed by limits, base and syntax")
+    # The prefix contains each original item table. The last lookup table
+    # changes when the compiler crates are appended. Never transfer a
+    # cached normal form between these two index namespaces.
+    prefix, sep, _ = (args.core_index / "src/Every.antt").read_bytes().partition(b"\nabbrev last :")
+    with (index / "src/Every.antt").open("rb") as stream:
+        if not prefix or not sep or stream.read(len(prefix)) != prefix:
+            raise SystemExit("compiler index does not extend this std index")
+    del prefix, _
+    size, signature = staged.signature(index, args.query_worker)
+    if not count < size <= 131072:
+        raise SystemExit("unsupported compiler index size")
+    package = "compiler-index"
+    for module in ("Lib.antt", "Every.antt"):
+        add(f"{package}/src/{module}", index / "src" / module)
+    add(f"{package}/crates.txt", manifest)
+    add(f"{package}/antt-project.json", compact_index.project(root / package))
+    terms = library_cache(package, args.compiler_cache, size, signature)
+    native_table(package, size, terms)
+    for name in names:
+        directory = f"rattle/compiler/{name}/src"
+        include_tree(root / directory, directory, lambda f: f.suffix == ".rt" or notice(f))
+    optional.append("  # Optional compiler crates are in a separate trusted index.")
+    optional.append('  cat compiler-index/crates.txt')
+    add("examples/indexed/compiler_syntax.rt", backend / "tests/indexed/compiler_syntax.rt")
+    optional.append('  # Rebuild the parser test with the optional compiler index (memory intensive).')
+    optional.append('  ./bin/rattle-native --unproved --std --core-index "$PWD/compiler-index" '
+                    '--extern syntax examples/indexed/compiler_syntax.rt -o ./syntax-test')
+    optional.append('  ./syntax-test; echo "$?"  # 63')
+    if args.parser:
+        add("bin/rattle-parse", args.parser, True)
+        optional.append('  # Fast syntax inspection of a single UTF-8 file. Does not check types or contracts.')
+        optional.append('  ./bin/rattle-parse < examples/calls.rt')
+        optional.append('  bash rattle/compiler/backend/aarch64/tests/parse.sh ./bin/rattle-parse')
 if args.elf_writer:
     add("bin/rattle-a64-elf",args.elf_writer,True)
     optional.append("  ./bin/rattle-aarch64 --unproved --elf-writer ./bin/rattle-a64-elf examples/bytes.rt -o ./bytes")

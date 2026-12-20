@@ -107,8 +107,10 @@ If you move the binary, set `RATTLE_A64_ROOT` to this directory.
   The profile currently assumes 4 KiB pages. Transparent huge-page hints
   and a general-purpose allocator remain open.
 - Byte SIMD for parsing and scanning, including splats, bitwise operations,
-  wrapping add/subtract, selected comparisons and mask extraction. A 32-byte
-  vector uses two 128-bit NEON operations. Other SIMD types are unsupported.
+  wrapping add/subtract, all six signed and unsigned byte comparisons
+  and mask extraction. A 32-byte vector uses two 128-bit NEON operations.
+  [lanes_compare.rt](examples/lanes_compare.rt) checks both register halves
+  and the sign boundary. Other SIMD types are unsupported.
 - Dynamic byte copies with overlap, nonoverlapping copies, fills and comparisons.
   See [bulk.rt](examples/bulk.rt) for the freestanding runtime intrinsics.
 - The minimal core declares Linux read and write intrinsics. See
@@ -127,6 +129,13 @@ If you move the binary, set `RATTLE_A64_ROOT` to this directory.
   with no AnTT process. Only replay trusted output from the matching
   release. No source validation or proof checking occurs during replay.
   Unsupported constructs fail at the bridge or during lowering.
+  In 0.17, MIR v4 type tag 510 followed by a slot number reuses the layout
+  of an earlier local variable or parameter in this function. This avoids
+  expanding the same enum for hundreds of temporaries in a large match.
+  Neither decoder allows this tag inside an aggregate, in a static, in a
+  result type, or as a forward reference. Use matching generators for new
+  MIR. Legacy streams with explicit layouts remain readable. Run
+  `bash tests/local-types.sh "$bundle/bin/rattle-aarch64" "$bundle/bin/rattle-a64-seed"`.
 - No full standard library, ownership or contract verification, optimizing
   passes, full upstream compiler bootstrap or ARM machine proof. Strict add, subtract, multiply,
   divide and shift faults branch to an undefined-instruction trap. This is
@@ -226,6 +235,73 @@ also builds `compiler/base` from its original module tree and runs a client
 using `Span`, `IdVec`, `ItemId` and `CompilationConfig` together. Neither
 test builds the full upstream driver or validates its proofs.
 
+### Trusted compiler library indexes
+
+The native driver accepts `--core-index /absolute/path` after `--std` or
+`--stage0-std CACHE`. A custom index must include std and match the front
+end. The native path expects a matching `stage0.native` table. Use
+`--extern NAME` before any `--crate` options to expose another indexed
+library. Core is implicit, and std is already visible in both modes.
+An indexed library is a trusted input. Its reachable bodies are translated
+on demand. This does not validate all bodies or proofs in that library.
+
+The following optional experiment needs a complete checkout. Supply a
+trusted standard library index produced by `tools/core-index.sh --unproved
+... --std` or the corresponding directory in a matching bundle.
+
+    work=$(mktemp -d)
+    bash tools/compiler-index.sh --unproved "$bundle/core-index" "$work/compiler"
+    cat "$work/compiler/crates.txt"
+
+The script uses the upstream stage0 parser on batches of files and then
+names `limits`, `base` and `syntax` in dependency order. It leaves the std
+index untouched. An interrupted run can resume with the same arguments
+and source revision. Keep the work directory private. Since a new crate
+can affect method lookup, the extended table initially contains no cached
+library bodies. With the pinned sources, the script indexed 73 files in
+16 parser batches. It added 335 items for `limits`, 361 for `base` and
+1,576 for `syntax` to the standard 31,672 entries.
+
+Run from the backend checkout using either the index above or a matching
+bundle's `compiler-index`. The following example loads `syntax` only for
+this build. It exercises upstream `trivia_len`, `first_token`, `parse_file`
+and its syntax error reporting. The resolved types and calls come from
+the original library. The bridge does not validate the crate's x86 target
+or transport its proofs.
+
+    bash tests/compiler-syntax.sh "$bundle/bin/rattle-native" "$work/compiler"
+
+A bundle that includes `compiler-index` can also include a separately
+compiled `rattle-parse` command. It reads one UTF-8 source file on stdin
+and reports the source byte count, item count and number of function
+bodies parsed. No build tools or AnTT processes are needed to run it.
+
+    "$bundle/bin/rattle-parse" < examples/calls.rt
+    bash tests/parse.sh "$bundle/bin/rattle-parse"
+
+[The command](bootstrap/parse.rt) calls `syntax::parse_file` first. Because
+that parser defers function bodies, it calls `syntax::parse_body` for each
+body it finds. It traverses methods, inline modules, extern blocks and
+local declarations. Error locations use one-based lines and byte columns,
+with a zero-based byte offset. Status 0 means success for that file,
+1 means a syntax error and 2 indicates an input or internal span error.
+It does not open external modules, expand macros, check types or verify
+contracts. The compiler still uses the reference front end. This command
+is a separate port of part of the upstream compiler.
+
+On the Linux ARM64 development host the 0.17 build produced 1,598
+function instances, 11,509,190 bytes of MIR and a 2,349,984 byte ELF.
+Checking Sculta-Rattle `e6a02c60fc92` reports 23 items including the
+function-local `use` and 17 function bodies. The parser itself accepts
+no command line options and needs only stdin.
+
+To rebuild it, use a private cache on a Linux filesystem. This may take
+several minutes and several GiB of RAM. Use `--std` in place of
+`--stage0-std "$work/parser-cache"` to run without Python.
+
+    "$bundle/bin/rattle-native" --unproved --stage0-std "$work/parser-cache" \
+        --core-index "$work/compiler" --extern syntax bootstrap/parse.rt -o "$work/rattle-parse"
+
 ## Optional Sculta-Rattle kernel check
 
 With an existing trusted Sculta-Rattle source tree and reference CLI, run
@@ -255,7 +331,10 @@ ELF 程序。请只编译可信源码，并显式传入 `--unproved`。目前可
 方法重写和隐藏类型的大小与对齐查询。详见[示例](examples/dyn_mut.rt)。
 0.16 支持静态函数指针表、`main() -> !` 与实现 `Termination` 的入口返回值。
 启用标准库的非受限入口会在主函数前后调用流处理钩子。单次编译的函数实例上限为 8192。
-该入口仍使用上游 AnTT 前端。`bin/rattle-aarch64` 保留 Rust 后端和更多选项。
+0.17 新增 `--core-index` 和 `--extern`，可以单独加载上游编译器库。
+`bin/rattle-parse < 文件.rt` 使用移植的原版词法和语法解析器检查单个文件。
+它不展开宏，不进行类型、借用和契约检查。语法错误会报告行号和字节位置。
+编译驱动仍使用上游 AnTT 前端。`bin/rattle-aarch64` 保留 Rust 后端和更多选项。
 完整标准库、完整编译器自举和 ARM 机器码证明仍待完成。
 
 ## Distributing a Linux ARM64 build
@@ -285,6 +364,12 @@ ELF writer in the distribution, append these arguments to that command.
     --core-index /tmp/arm-std --elf-writer /tmp/rattle-elf --seed /tmp/seed-compiler \
         --native-driver /tmp/native-driver --native-std /tmp/stage \
         --query-worker tools/queries/target/release/rattle-antt-query
+
+Add `--compiler-index "$work/compiler"` to package the extended index and
+its compiler library sources. The optional `--parser "$work/rattle-parse"`
+includes the standalone tool. To ship trusted normal forms for this index,
+use `--compiler-cache "$work/parser-cache"`. The two manifests, source
+paths, table sizes and cache keys are computed independently.
 
 To include reusable, evaluated standard-library items, add
 --library-cache /path/to/private-cache after a successful staged
@@ -719,7 +804,14 @@ cases in both backends. This small synthetic MIR test isolates the index
 limit. Source-level programs can reach the normalization and memory limits
 before reaching that many instances.
 The native mode does not persist intermediate results.
-Sculta-Rattle e6a02c60fc92 produced 1,416 function instances using 1,363
+
+The 0.17 staged build of Sculta-Rattle `e6a02c60fc92` used 1,498 library
+items and emitted 1,573 function instances (2,751,221 bytes of MIR). The
+1,825,672 byte executable matched the 0.16 one exactly. The comparison
+with the reference CLI covered 11 OBJ files and a rejected input.
+
+
+In the 0.11 release Sculta-Rattle e6a02c60fc92 produced 1,416 function instances using 1,363
 precomputed library items. On the Linux AArch64 development host both
 paths emitted byte-identical MIR (3,323,862 bytes) and ELF (1,497,960 bytes).
 This result applies to that application and revision only. To resume interrupted
@@ -822,6 +914,14 @@ function label lookup. It relates the seed's one-based label to the other
 writer's zero-based word index. The pointer preserves four-byte alignment,
 recovers its instruction index and is distinct for distinct instruction
 indices. All four bytes lie within the text region for an in-range index.
+
+[proofs/src/Masks.antt](proofs/src/Masks.antt) models the byte-vector
+bitmask loop shared by [vector.rs](src/lower/vector.rs) and the seed.
+For any list of bytes, `recovered` proves that bit *i* contains the top
+bit of byte *i*, with zeros above the last lane. The `fits` bound gives
+a result below 2ⁿ for *n* lanes. The model includes the byte truncation
+and shift. It assumes the inputs to this loop and does not verify the
+NEON operations producing them.
 
 These lemmas concern unbounded natural-number arithmetic. Relating the
 source implementations to that model, proving machine execution semantics
