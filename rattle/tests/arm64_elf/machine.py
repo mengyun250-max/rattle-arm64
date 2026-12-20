@@ -65,11 +65,12 @@ CASES = {
          (0x12040, 0x1205c)),
         ((0xf16c, 0x20000000, "A64.Wide"), (0xf220, 0x40000000, "A64.Wide"),
          (0x12048, 32, "A64.Syscall"), (0x12054, 0x10000, "A64.Syscall"),
-         (0x41e8, 1, "A64.WideBoot"), (0x11590, 0x2000, "A64.WideBoot")),
+         (0x41e8, 1, "A64.WideBoot"), (0x11590, 0x2000, "A64.RelaLoop")),
         "u128 wrapping_add and wrapping_sub in 28 steps, or BRK #0 in 8, plus write ABI and 43 RELATIVE entries up to main"),
 }
 
 REQUIRED = {
+    "A64.RelaLoop": {"contract_loop", "minimum_loop", "wide_loop", "apply_all", "finish", "relocate"},
     "A64.WideBoot": {"start", "relocated", "entered", "all_slots", "patched"},
     "A64.WideImage": {"image"},
     "A64.Wide": {"classify", "all_u128"},
