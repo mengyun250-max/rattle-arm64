@@ -1,0 +1,197 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Wide immediate encoders and the two-instruction page-relative sequence.
+-- Field bounds justify a sum of disjoint bits as well as the OR encoder.
+from Prim.Native.Nat use ℕ, bit_or, ◌+◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌^◌
+from native.Bits use bit_laws
+from native.Bool use ltb, eqb
+from std.Bool use Bool, true, false, cond
+from std.Logic use ◌≢◌
+from std.Path use ap, refl, ◌≡◌, ◌∙◌
+from A64.Word use W, wrap, signed_add, little, fetch32
+from A64.Decode use decode, MoveZ, MoveK, Page, Offset, set
+from A64.Patch use patch, wide_bits, page_patch, low12_bits
+from A64.Relocation use page_bits, adrp_split, pages, in_range, target_page, keep, load64, materialize
+from A64.Machine use Map, State, Next, execute, assign, forward, base_reg, read, fetch, step, run, compose
+
+abbrev pub immediate : Bool → ℕ → ℕ → ℕ → ℕ
+immediate k d i j = (cond k 0xf2800000 0xd2800000) + j * 2097152 + i * 32 + d
+
+pub by_or : (k : Bool) (d i j : ℕ) → d < 32 → i < 65536 → j < 4 →
+    bit_or (bit_or (bit_or (cond k 0xf2800000 0xd2800000) (j * 2097152)) (i * 32)) d ≡
+    immediate k d i j
+by_or false d i j hd hi hj = grind bit_laws
+by_or true d i j hd hi hj = grind bit_laws
+
+pub decode_z : (d i j : ℕ) → d < 32 → i < 65536 → j < 4 →
+    decode (little (immediate false d i j)) ≡ MoveZ d i (2 ^ (16 * j))
+decode_z d i j hd hi hj =
+    let w = immediate false d i j in
+    let ok : ltb w 4294967296 ≡ true = grind_qf in
+    let major : w / 67108864 ≡ 52 = omega in
+    let byte : w / 16777216 ≡ 210 = omega in
+    let head : w / 8388608 ≡ 421 = omega in
+    let dest : w % 32 ≡ d = omega in
+    let imm : w / 32 % 65536 ≡ i = omega in
+    let hw : w / 2097152 % 4 ≡ j = omega in
+    rw (fetch32 w (omega), ok, major, byte, head, dest, imm, hw) refl
+
+pub decode_k : (d i j : ℕ) → d < 32 → i < 65536 → j < 4 →
+    decode (little (immediate true d i j)) ≡ MoveK d i (2 ^ (16 * j))
+decode_k d i j hd hi hj =
+    let w = immediate true d i j in
+    let ok : ltb w 4294967296 ≡ true = grind_qf in
+    let major : w / 67108864 ≡ 60 = omega in
+    let byte : w / 16777216 ≡ 242 = omega in
+    let head : w / 8388608 ≡ 485 = omega in
+    let dest : w % 32 ≡ d = omega in
+    let imm : w / 32 % 65536 ≡ i = omega in
+    let hw : w / 2097152 % 4 ≡ j = omega in
+    rw (fetch32 w (omega), ok, major, byte, head, dest, imm, hw) refl
+
+pub mov_patch : (k : Bool) (d old i j : ℕ) →
+    d < 32 → old < 65536 → i < 65536 → j < 4 →
+    patch (immediate k d old j) 0xffe0001f (i * 32) ≡ immediate k d i j
+mov_patch k d old i j hd ho hi hj =
+    rw (wide_bits (immediate k d old j) i (grind_qf) hi) grind_qf
+
+abbrev pub adrp : ℕ → ℕ → ℕ
+adrp d i = 0x90000000 + page_bits i + d
+
+abbrev pub add : ℕ → ℕ → ℕ → ℕ
+add d n i = 0x91000000 + i * 1024 + n * 32 + d
+
+pub add_patch : (d n old i : ℕ) → d < 32 → n < 32 → old < 4096 → i < 4096 →
+    patch (add d n old) 0xffc003ff (i * 1024) ≡ add d n i
+add_patch d n old i hd hn ho hi = rw (low12_bits (add d n old) i (omega) hi) (omega)
+
+pub decode_add : (d n i : ℕ) → d < 32 → n < 32 → i < 4096 →
+    decode (little (add d n i)) ≡ Offset false d n i
+decode_add d n i hd hn hi =
+    let w = add d n i in
+    let ok : ltb w 4294967296 ≡ true = grind_qf in
+    let major : w / 67108864 ≡ 36 = omega in
+    let byte : w / 16777216 ≡ 145 = omega in
+    let head : w / 8388608 ≡ 290 = omega in
+    let dest : w % 32 ≡ d = omega in
+    let source : w / 32 % 32 ≡ n = omega in
+    let imm : w / 1024 % 4096 ≡ i = omega in
+    let shift : set w 22 ≡ false = grind_qf in
+    let one : i * 1 ≡ i = omega in
+    rw (fetch32 w (omega), ok, major, byte, head, dest, source, imm, shift, one) refl
+
+pub decode_page : (d i : ℕ) → d < 32 → i < 2097152 →
+    decode (little (adrp d i)) ≡ Page d i
+decode_page d i hd hi =
+    let w = adrp d i in
+    let ok : ltb w 4294967296 ≡ true = grind_qf in
+    let b : eqb (w / 67108864) 5 ≡ false = grind_qf in
+    let bl : eqb (w / 67108864) 37 ≡ false = grind_qf in
+    let bc : eqb (w / 16777216) 84 ≡ false = grind_qf in
+    let z : eqb (w / 8388608) 421 ≡ false = grind_qf in
+    let k : eqb (w / 8388608) 485 ≡ false = grind_qf in
+    let a : eqb (w / 8388608) 290 ≡ false = grind_qf in
+    let s : eqb (w / 8388608) 418 ≡ false = grind_qf in
+    let top : set w 31 ≡ true = grind_qf in
+    let op : w / 16777216 % 32 ≡ 16 = omega in
+    let dest : w % 32 ≡ d = omega in
+    rw (fetch32 w (omega), ok, b, bl, bc, z, k, a, s, top, op, dest, adrp_split i d hi hd) refl
+
+pub wrote : (s : State) (d value : ℕ) → d < 31 → (assign s d value).r d ≡ value
+wrote s d value valid = rw (not_zr, same) refl
+  where
+    not_zr : eqb d 31 ≡ false
+    not_zr = grind_qf
+    same : eqb d d ≡ true
+    same = grind_qf
+
+pub as_base : (s : State) (d value : ℕ) → d < 31 → base_reg (assign s d value) d ≡ value
+as_base s d value ok =
+    let a : eqb d 31 ≡ false = grind_qf in
+    let b : eqb d d ≡ true = grind_qf in
+    rw (a, b) refl
+
+-- Both existing immediate fields may be dirty. Rd can coincide with Rn.
+abbrev pub page_word : ℕ → ℕ → ℕ → ℕ
+page_word n old i = little (patch (adrp n old) 0x9f00001f (page_bits i))
+
+abbrev pub low_word : ℕ → ℕ → ℕ → ℕ → ℕ
+low_word d n old i = little (patch (add d n old) 0xffc003ff (i * 1024))
+
+abbrev pub base_address : ℕ → ℕ → ℕ
+base_address p t = signed_add (p / 4096 * 4096) (pages p t) 1048576 4096
+
+pub page_pair : (map : Map) (s : State) (d n t old old_low : ℕ) →
+    d < 31 → n < 31 → t < W → s.pc < W → old < 2097152 → old_low < 4096 →
+    in_range (s.pc / 4096) (t / 4096) 1048576 →
+    fetch map s.pc ≡ decode (page_word n old (pages s.pc t)) →
+    fetch map (forward s).pc ≡ decode (low_word d n old_low (t % 4096)) →
+    run map 2 s ≡ Next (assign (assign s n (base_address s.pc t)) d t)
+page_pair map s d n t old old_low hd hn ht hp ho hl range p q =
+    let page = base_address s.pc t in
+    let u = assign s n page in
+    let i = pages s.pc t in
+    let first : decode (page_word n old i) ≡ Page n i =
+            rw (page_patch n old i (omega) ho (omega)) (decode_page n i (omega) (omega)) in
+    let second : decode (low_word d n old_low (t % 4096)) ≡ Offset false d n (t % 4096) =
+            rw (add_patch d n old_low (t % 4096) (omega) (omega) hl (omega))
+                (decode_add d n (t % 4096) (omega) (omega) (omega)) in
+    let no_sp : eqb d 31 ≡ false = grind_qf in
+    let sum : wrap (page + t % 4096) ≡ t = omega (target_page s.pc t hp ht range) in
+    let a : step map s ≡ Next u = ap (execute map s) (p ∙ first) in
+    let b : step map u ≡ Next (assign u d t) =
+            ap (execute map u) (q ∙ second) ∙ rw (no_sp, as_base s n page hn, sum) refl in
+    compose map 1 _ _ _ a b
+
+abbrev pub moved : Bool → ℕ → ℕ → ℕ → ℕ → ℕ
+moved k d old i j = little (patch (immediate k d old j) 0xffe0001f (i * 32))
+
+pub movz : (map : Map) (s : State) (d old i : ℕ) →
+    d < 31 → old < 65536 → i < 65536 →
+    fetch map s.pc ≡ decode (moved false d old i 0) →
+    step map s ≡ Next (assign s d i)
+movz map s d old i hd ho hi present =
+    let dec : decode (moved false d old i 0) ≡ MoveZ d i 1 =
+            rw (mov_patch false d old i 0 (omega) ho hi (omega))
+                (decode_z d i 0 (omega) hi (omega)) in
+    ap (execute map s) (present ∙ dec) ∙ ap (λ x. Next (assign s d x)) (omega)
+
+pub movk : (map : Map) (s : State) (d old i j prev : ℕ) →
+    d < 31 → old < 65536 → i < 65536 → j < 4 →
+    fetch map (forward s).pc ≡ decode (moved true d old i j) →
+    step map (assign s d prev) ≡ Next (assign (assign s d prev) d (keep prev i (2 ^ (16 * j))))
+movk map s d old i j prev hd ho hi hj present =
+    let u = assign s d prev in
+    let dec : decode (moved true d old i j) ≡ MoveK d i (2 ^ (16 * j)) =
+            rw (mov_patch true d old i j (omega) ho hi hj) (decode_k d i j (omega) hi hj) in
+    let v : read u.r d ≡ prev =
+            let valid : eqb d 31 ≡ false = grind_qf in
+            let same : eqb d d ≡ true = grind_qf in
+            rw (valid, same) refl in
+    ap (execute map u) (present ∙ dec) ∙ ap (λ x. Next (assign u d (keep x i (2 ^ (16 * j))))) v
+
+-- All four instruction words are fetched from the map. Covers every x in
+-- [0,2^64), every GPR and every previous content of each relocation slot.
+pub constant : (map : Map) (s : State) (d x a b c f : ℕ) →
+    d < 31 → x < W → a < 65536 → b < 65536 → c < 65536 → f < 65536 →
+    fetch map s.pc ≡ decode (moved false d a (x % 65536) 0) →
+    fetch map (forward s).pc ≡ decode (moved true d b (x / 65536 % 65536) 1) →
+    fetch map (forward (forward s)).pc ≡ decode (moved true d c (x / 4294967296 % 65536) 2) →
+    fetch map (forward (forward (forward s))).pc ≡ decode (moved true d f (x / 281474976710656) 3) →
+    (u : State) × (run map 4 s ≡ Next u) × (u.r d ≡ x) × (u.pc ≡ wrap (s.pc + 16)) ×
+        (u.sp ≡ s.sp) × (u.mem ≡ s.mem) × (u.nzcv ≡ s.nzcv) ×
+        ((i : ℕ) → i ≢ d → u.r i ≡ s.r i)
+constant map s d x a b c f hd hx ha hb hc hf p q r t =
+    let lo = x % 65536 in
+    let mid = keep lo (x / 65536 % 65536) 65536 in
+    let hi = keep mid (x / 4294967296 % 65536) 4294967296 in
+    let one = assign s d lo in
+    let two = assign one d mid in
+    let three = assign two d hi in
+    let last = assign three d (load64 x) in
+    let path : run map 4 s ≡ Next last =
+            compose map 3 _ _ _ (movz map s d a lo hd ha (omega) p) (
+            compose map 2 _ _ _ (movk map s d b (x / 65536 % 65536) 1 lo hd hb (omega) (omega) q) (
+            compose map 1 _ _ _ (movk map one d c (x / 4294967296 % 65536) 2 mid hd hc (omega) (omega) r)
+                (movk map two d f (x / 281474976710656) 3 hi hd hf (omega) (omega) t))) in
+    (last, path, wrote three d (load64 x) hd ∙ materialize x hx, omega,
+     refl, refl, refl, λ i ne. grind_qf)

@@ -91,31 +91,43 @@ integer w =
     let d = rd w in
     let n = rn w in
     let m = rm w in
-    let imm = (w / 1024 % 4096) * cond (set w 22) 4096 1 in
-    cond (matches w 0xbf800000 0x91000000) (Offset (set w 30) d n imm) (
     cond (matches w 0x9fe0fc00 0x8b000000) (RegOp (set w 30) (set w 29) d n m) (
     cond (matches w 0x9fe0fc00 0x9a000000) (CarryOp (set w 30) (set w 29) d n m) (
-    cond (matches w 0xff800000 0xd2800000) (MoveZ d (imm16 w) (lane w)) (
-    cond (matches w 0xff800000 0xf2800000) (MoveK d (imm16 w) (lane w)) (
     cond (matches w 0x7fe0ffe0 0x2a0003e0) (MoveR (set w 31) d m) (
     cond (matches w 0xfffffc00 0x12001c00 && not (eqb d 31)) (MaskByte d n) (
     cond (matches w 0xfffffc00 0x52030000 && not (eqb d 31)) (FlipBit29 d n) (
-    cond (matches w 0x9f000000 0x90000000) (Page d (page_field w)) (
-    selection w)))))))))
+    selection w)))))
 
-abbrev pub control : ℕ → Inst
-control w =
+abbrev pub other : ℕ → Inst
+other w =
     let displacement = w / 32 % 524288 in
-    cond (eqb (w / 67108864) 5) (Direct false (w % 67108864)) (
-    cond (eqb (w / 67108864) 37) (Direct true (w % 67108864)) (
-    cond (eqb (w / 16777216) 84 && not (set w 4)) (Conditional (w % 16) displacement) (
     cond (matches w 0x7e000000 0x34000000) (CompareZero (set w 31) (set w 24) (rd w) displacement) (
     cond (matches w 0x7e000000 0x36000000)
         (TestBit (set w 24) (rd w) (w / 524288 % 32 + w / 2147483648 * 32) (w / 32 % 16384)) (
     cond (matches w 0xfffffc1f 0xd61f0000) (Indirect false (rn w)) (
     cond (matches w 0xfffffc1f 0xd63f0000) (Indirect true (rn w)) (
     cond (matches w 0xfffffc1f 0xd65f0000) (Return (rn w)) (
-    integer w))))))))
+    integer w)))))
+
+-- Keep the immediate forms used for linking and syscall numbers in
+-- arithmetic fields so their decodes can be proved for symbolic operands.
+abbrev pub immediate : ℕ → Inst
+immediate w =
+    let head = w / 8388608 in
+    let imm = (w / 1024 % 4096) * cond (set w 22) 4096 1 in
+    cond (eqb head 0x1a5) (MoveZ (rd w) (imm16 w) (lane w)) (
+    cond (eqb head 0x1e5) (MoveK (rd w) (imm16 w) (lane w)) (
+    cond (eqb head 0x122) (Offset false (rd w) (rn w) imm) (
+    cond (eqb head 0x1a2) (Offset true (rd w) (rn w) imm) (
+    cond (set w 31 && eqb (w / 16777216 % 32) 16) (Page (rd w) (page_field w)) (
+    other w)))))
+
+abbrev pub control : ℕ → Inst
+control w =
+    cond (eqb (w / 67108864) 5) (Direct false (w % 67108864)) (
+    cond (eqb (w / 67108864) 37) (Direct true (w % 67108864)) (
+    cond (eqb (w / 16777216) 84 && not (set w 4)) (Conditional (w % 16) (w / 32 % 524288)) (
+    immediate w)))
 
 abbrev pub decode : ℕ → Inst
 decode w = cond (ltb w 4294967296) (control w) Bad

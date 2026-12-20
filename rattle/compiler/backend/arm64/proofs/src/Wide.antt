@@ -1,0 +1,453 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Both real u128 functions in the core library have the same frame layout.
+-- Use a single proof, checking the bytes at BOTH positions for every step.
+-- Addresses below are those of wrapping_add. The second copy is 0xb0 later.
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb
+from std.Bool use Bool, true, false, cond
+from std.Logic use ◌≢◌, ◌⊎◌, inl, inr
+from std.Path use refl, ◌≡◌
+from A64.Word use W, H, wrap, signed_add
+from A64.Decode use Inst, decode, Direct, PairSP, Offset, RegOp, CarryOp, Conditional, Breakpoint,
+    MoveR, Unscaled, Return
+from A64.Flags use cmp, guard_pass, guard_fail, arithmetic
+from A64.Machine use Map, State, Result, Next, Brk, put, cell, execute, step, run, compose, chain
+from A64.Frame use Entry, area, at_pc, pc_ok, link_slot
+from A64.Arithmetic use D, join, split, rhs, low, high, cin, double_word, double_carry
+from A64.WideImage use image
+
+abbrev pub site : Bool → ℕ → ℕ
+site sub a = cond sub (a + 0xb0) a
+
+abbrev trap_offset : Bool → ℕ
+trap_offset sub = cond sub 0x9f3 0xa1f
+
+both : (sub : Bool) (a : ℕ) (op : Bool → Inst) →
+    decode (image a) ≡ op false → decode (image (a + 0xb0)) ≡ op true →
+    decode (image (site sub a)) ≡ op sub
+both false a op add sub = add
+both true a op add sub = sub
+
+mod _ (e : Entry) (sub : Bool) where
+  abbrev pub env : Map
+  env = area image e
+
+  abbrev pc : ℕ → ℕ
+  pc a = e.bias + site sub a
+
+  abbrev pub before : State
+  before = record { pc = pc 0x1120c; sp = e.top; r = e.regs; nzcv = e.flags; mem = e.stack }
+
+  abbrev pub enough : Type 0
+  enough = e.regs 27 ≤ e.top - 144
+
+  abbrev pub tight : Type 0
+  tight = e.top - 144 < e.regs 27
+
+  abbrev at : State → ℕ → State
+  at s a = record s { pc = pc a }
+
+  abbrev set_reg : State → ℕ → ℕ → ℕ → State
+  set_reg s a n value = record (at s a) { r = put s.r n value }
+
+  abbrev spill : State → ℕ → ℕ → ℕ → State
+  spill s a displacement value = record (at s a) { mem = put s.mem (e.top - displacement) value }
+
+  advance : (a : ℕ) → a < 0x12000 → wrap (pc a + 4) ≡ pc (a + 4)
+  advance a ok = grind_qf (pc_ok e)
+
+  -- The two instruction fields can differ. Even the alternative branch
+  -- immediates have to decode from the image before this rule applies.
+  here : (s : State) (a : ℕ) (op : Bool → Inst) (out : Result) →
+      s.pc ≡ pc a → a % 4 ≡ 0 → a < 0x12000 →
+      decode (image a) ≡ op false → decode (image (a + 0xb0)) ≡ op true →
+      execute env s (op sub) ≡ out → step env s ≡ out
+  here s a op out p al ok x y exec =
+      at_pc image e s (site sub a) (op sub) out p (grind_qf) (grind_qf) (both sub a op x y) exec
+
+  abbrev s20 : State
+  s20 = set_reg before 0xf120 30 (pc 0x11210)
+
+  call : step env before ≡ Next s20
+  call =
+      let to : signed_add (pc 0x1120c) 0x3fff7c5 33554432 4 ≡ pc 0xf120 = grind_qf (pc_ok e) in
+      here before 0x1120c (λ _. Direct true 0x3fff7c5) _ refl refl (omega) refl refl
+          (rw (to, advance 0x1120c (omega)) refl)
+
+  abbrev s24 : State
+  s24 = record (at s20 0xf124) {
+      sp = e.top - 16;
+      mem = put (put e.stack (e.top - 16) (e.regs 29)) (e.top - 8) (pc 0x11210);
+  }
+
+  push : step env s20 ≡ Next s24
+  push =
+      let addr : signed_add e.top 126 64 8 ≡ e.top - 16 = omega (e.reserved, e.lower_half) in
+      let fp : cell env (e.top - 16) ≡ true = grind_qf (e.aligned, e.reserved, e.lower_half) in
+      let lr : cell env (e.top - 8) ≡ true = grind_qf (e.aligned, e.reserved, e.lower_half) in
+      here s20 0xf120 (λ _. PairSP false 29 30 126) _ refl refl (omega) refl refl
+          (rw (addr, link_slot e, fp, lr, e.aligned, advance 0xf120 (omega)) refl)
+
+  abbrev s28 : State
+  s28 = set_reg s24 0xf128 29 (e.top - 16)
+
+  fp_val : wrap (e.top - 16 + 0) ≡ e.top - 16
+  fp_val = omega e.lower_half
+
+  set_fp : step env s24 ≡ Next s28
+  set_fp = here s24 0xf124 (λ _. Offset false 29 31 0) _ refl refl (omega) refl refl
+      (rw (fp_val, advance 0xf124 (omega)) refl)
+
+  abbrev s2c : State
+  s2c = set_reg s28 0xf12c 6 (e.top - 144)
+
+  propose : step env s28 ≡ Next s2c
+  propose =
+      let sub : wrap (e.top - 16 + W - 128) ≡ e.top - 144 =
+              omega (e.lower_half, e.reserved, e.separate) in
+      here s28 0xf128 (λ _. Offset true 6 29 128) _ refl refl (omega) refl refl
+          (rw (sub, advance 0xf128 (omega)) refl)
+
+  abbrev s30 : State
+  s30 = record (at s2c 0xf130) { nzcv = cmp (e.top - 144) (e.regs 27) }
+
+  guard : step env s2c ≡ Next s30
+  guard = here s2c 0xf12c (λ _. RegOp true true 31 6 27) _ refl refl (omega) refl refl
+      (rw (advance 0xf12c (omega)) refl)
+
+  abbrev s34 : State
+  s34 = at s30 0xf134
+
+  abbrev failed : State
+  failed = record s34 { pc = e.bias + 0x119b0 }
+
+  abbrev pub Trapped : Type 0
+  Trapped = (s : State) × (run env 8 before ≡ Brk 0 s) ×
+      (s.pc ≡ e.bias + 0x119b0) × (s.sp ≡ e.top - 16) ×
+      ((a : ℕ) → a ≢ e.top - 8 → a ≢ e.top - 16 → s.mem a ≡ e.stack a)
+
+  pub stack_trap : tight → Trapped
+  stack_trap no_room =
+      let fail : step env s30 ≡ Next s34 =
+              here s30 0xf130 (λ _. Conditional 10 2) _ refl refl (omega) refl refl
+                  (rw (guard_fail (e.top - 144) (e.regs 27) (omega (e.lower_half, e.reserved)) no_room,
+                       advance 0xf130 (omega)) refl) in
+      let to : signed_add (pc 0xf134) (trap_offset sub) 33554432 4 ≡ e.bias + 0x119b0 = grind_qf (pc_ok e) in
+      let jump : step env s34 ≡ Next failed =
+              here s34 0xf134 (λ f. Direct false (trap_offset f)) _ refl refl (omega) refl refl (rw to refl) in
+      let halt : step env failed ≡ Brk 0 failed =
+              at_pc image e failed 0x119b0 (Breakpoint 0) _ refl refl (omega) refl refl in
+      let path : run env 8 before ≡ Brk 0 failed =
+              compose env 7 _ _ _ call (compose env 6 _ _ _ push (compose env 5 _ _ _ set_fp (
+              compose env 4 _ _ _ propose (compose env 3 _ _ _ guard (compose env 2 _ _ _ fail (
+              compose env 1 _ _ _ jump halt)))))) in
+      (failed, path, refl, refl, λ addr a b. grind_qf)
+
+  abbrev s38 : State
+  s38 = at s30 0xf138
+
+  allow : enough → step env s30 ≡ Next s38
+  allow fit =
+      let to : signed_add (pc 0xf130) 2 262144 4 ≡ pc 0xf138 = grind_qf (pc_ok e) in
+      here s30 0xf130 (λ _. Conditional 10 2) _ refl refl (omega) refl refl
+          (rw (guard_pass (e.top - 144) (e.regs 27) (omega e.lower_half) fit, to) refl)
+
+  abbrev s3c : State
+  s3c = record (at s38 0xf13c) { sp = e.top - 144 }
+
+  set_sp : step env s38 ≡ Next s3c
+  set_sp =
+      let sp : wrap (e.top - 144 + 0) ≡ e.top - 144 = omega e.lower_half in
+      here s38 0xf138 (λ _. Offset false 31 6 0) _ refl refl (omega) refl refl
+          (rw (sp, advance 0xf138 (omega)) refl)
+
+  -- A slot is a byte offset down from the caller's SP. Unscaled accesses
+  -- use FP = top - 16, so their signed field is (16 - d) modulo 512.
+  slot : (d : ℕ) → 40 ≤ d → d ≤ 80 →
+      signed_add (e.top - 16) (528 - d) 256 1 ≡ e.top - d
+  slot d lo hi = grind_qf (e.lower_half, e.reserved, e.separate)
+
+  accessible : (d : ℕ) → 40 ≤ d → d ≤ 80 → d % 8 ≡ 0 → enough → cell env (e.top - d) ≡ true
+  accessible d lo hi align fit = grind_qf (e.aligned, e.separate, e.lower_half)
+
+  -- Spill the two incoming register pairs, then load the arithmetic operands.
+  abbrev s40 : State
+  s40 = set_reg s3c 0xf140 6 (e.regs 0)
+
+  mov0 : step env s3c ≡ Next s40
+  mov0 =
+      here s3c 0xf13c (λ _. MoveR true 6 0) _ refl refl (omega) refl refl
+          (rw (advance 0xf13c (omega)) refl)
+
+  abbrev s44 : State
+  s44 = spill s40 0xf144 48 (e.regs 0)
+
+  save0 : enough → step env s40 ≡ Next s44
+  save0 fit =
+      here s40 0xf140 (λ _. Unscaled false 6 29 480) _ refl refl (omega) refl refl
+          (rw (slot 48 (omega) (omega), accessible 48 (omega) (omega) refl fit,
+               advance 0xf140 (omega)) refl)
+
+  abbrev s48 : State
+  s48 = set_reg s44 0xf148 6 (e.regs 1)
+
+  mov1 : step env s44 ≡ Next s48
+  mov1 =
+      here s44 0xf144 (λ _. MoveR true 6 1) _ refl refl (omega) refl refl
+          (rw (advance 0xf144 (omega)) refl)
+
+  abbrev s4c : State
+  s4c = spill s48 0xf14c 40 (e.regs 1)
+
+  save1 : enough → step env s48 ≡ Next s4c
+  save1 fit =
+      here s48 0xf148 (λ _. Unscaled false 6 29 488) _ refl refl (omega) refl refl
+          (rw (slot 40 (omega) (omega), accessible 40 (omega) (omega) refl fit,
+               advance 0xf148 (omega)) refl)
+
+  abbrev s50 : State
+  s50 = set_reg s4c 0xf150 6 (e.regs 2)
+
+  mov2 : step env s4c ≡ Next s50
+  mov2 =
+      here s4c 0xf14c (λ _. MoveR true 6 2) _ refl refl (omega) refl refl
+          (rw (advance 0xf14c (omega)) refl)
+
+  abbrev s54 : State
+  s54 = spill s50 0xf154 64 (e.regs 2)
+
+  save2 : enough → step env s50 ≡ Next s54
+  save2 fit =
+      here s50 0xf150 (λ _. Unscaled false 6 29 464) _ refl refl (omega) refl refl
+          (rw (slot 64 (omega) (omega), accessible 64 (omega) (omega) refl fit,
+               advance 0xf150 (omega)) refl)
+
+  abbrev s58 : State
+  s58 = set_reg s54 0xf158 6 (e.regs 3)
+
+  mov3 : step env s54 ≡ Next s58
+  mov3 =
+      here s54 0xf154 (λ _. MoveR true 6 3) _ refl refl (omega) refl refl
+          (rw (advance 0xf154 (omega)) refl)
+
+  abbrev s5c : State
+  s5c = spill s58 0xf15c 56 (e.regs 3)
+
+  save3 : enough → step env s58 ≡ Next s5c
+  save3 fit =
+      here s58 0xf158 (λ _. Unscaled false 6 29 472) _ refl refl (omega) refl refl
+          (rw (slot 56 (omega) (omega), accessible 56 (omega) (omega) refl fit,
+               advance 0xf158 (omega)) refl)
+
+  abbrev s60 : State
+  s60 = set_reg s5c 0xf160 6 (e.regs 0)
+
+  get0 : enough → step env s5c ≡ Next s60
+  get0 fit =
+      let read : s5c.mem (e.top - 48) ≡ e.regs 0 = grind_qf (e.reserved, e.separate) in
+      here s5c 0xf15c (λ _. Unscaled true 6 29 480) _ refl refl (omega) refl refl
+          (rw (slot 48 (omega) (omega), accessible 48 (omega) (omega) refl fit, read,
+               advance 0xf15c (omega)) refl)
+
+  abbrev s64 : State
+  s64 = set_reg s60 0xf164 2 (e.regs 1)
+
+  get1 : enough → step env s60 ≡ Next s64
+  get1 fit =
+      let read : s60.mem (e.top - 40) ≡ e.regs 1 = grind_qf (e.reserved, e.separate) in
+      here s60 0xf160 (λ _. Unscaled true 2 29 488) _ refl refl (omega) refl refl
+          (rw (slot 40 (omega) (omega), accessible 40 (omega) (omega) refl fit, read,
+               advance 0xf160 (omega)) refl)
+
+  abbrev s68 : State
+  s68 = set_reg s64 0xf168 4 (e.regs 2)
+
+  get2 : enough → step env s64 ≡ Next s68
+  get2 fit =
+      let read : s64.mem (e.top - 64) ≡ e.regs 2 = grind_qf (e.reserved, e.separate) in
+      here s64 0xf164 (λ _. Unscaled true 4 29 464) _ refl refl (omega) refl refl
+          (rw (slot 64 (omega) (omega), accessible 64 (omega) (omega) refl fit, read,
+               advance 0xf164 (omega)) refl)
+
+  abbrev s6c : State
+  s6c = set_reg s68 0xf16c 5 (e.regs 3)
+
+  get3 : enough → step env s68 ≡ Next s6c
+  get3 fit =
+      let read : s68.mem (e.top - 56) ≡ e.regs 3 = grind_qf (e.reserved, e.separate) in
+      here s68 0xf168 (λ _. Unscaled true 5 29 472) _ refl refl (omega) refl refl
+          (rw (slot 56 (omega) (omega), accessible 56 (omega) (omega) refl fit, read,
+               advance 0xf168 (omega)) refl)
+
+  abbrev lo : ℕ
+  lo = low sub (e.regs 0) (e.regs 1) (e.regs 2) (e.regs 3)
+
+  abbrev hi : ℕ
+  hi = high sub (e.regs 0) (e.regs 1) (e.regs 2) (e.regs 3)
+
+  abbrev carry : Bool
+  carry = cin sub (e.regs 0) (e.regs 1) (e.regs 2) (e.regs 3)
+
+  abbrev s70 : State
+  s70 = record (set_reg s6c 0xf170 6 lo) {
+      nzcv = arithmetic H (e.regs 0) (rhs sub (e.regs 2)) sub;
+  }
+
+  op_low : step env s6c ≡ Next s70
+  op_low = here s6c 0xf16c (λ f. RegOp f true 6 6 4) _ refl refl (omega) refl refl
+      (rw (advance 0xf16c (omega)) refl)
+
+  abbrev s74 : State
+  s74 = record (set_reg s70 0xf174 2 hi) {
+      nzcv = arithmetic H (e.regs 1) (rhs sub (e.regs 3)) carry;
+  }
+
+  op_high : step env s70 ≡ Next s74
+  op_high = here s70 0xf170 (λ f. CarryOp f true 2 2 5) _ refl refl (omega) refl refl
+      (rw (advance 0xf170 (omega)) refl)
+
+  abbrev s78 : State
+  s78 = spill s74 0xf178 80 lo
+
+  store_lo : enough → step env s74 ≡ Next s78
+  store_lo fit =
+      here s74 0xf174 (λ _. Unscaled false 6 29 448) _ refl refl (omega) refl refl
+          (rw (slot 80 (omega) (omega), accessible 80 (omega) (omega) refl fit,
+               advance 0xf174 (omega)) refl)
+
+  abbrev s7c : State
+  s7c = spill s78 0xf17c 72 hi
+
+  store_hi : enough → step env s78 ≡ Next s7c
+  store_hi fit =
+      here s78 0xf178 (λ _. Unscaled false 2 29 456) _ refl refl (omega) refl refl
+          (rw (slot 72 (omega) (omega), accessible 72 (omega) (omega) refl fit,
+               advance 0xf178 (omega)) refl)
+
+  abbrev s80 : State
+  s80 = set_reg s7c 0xf180 6 lo
+
+  result_lo : enough → step env s7c ≡ Next s80
+  result_lo fit =
+      let read : s7c.mem (e.top - 80) ≡ lo = grind_qf (e.reserved, e.separate) in
+      here s7c 0xf17c (λ _. Unscaled true 6 29 448) _ refl refl (omega) refl refl
+          (rw (slot 80 (omega) (omega), accessible 80 (omega) (omega) refl fit, read,
+               advance 0xf17c (omega)) refl)
+
+  abbrev s84 : State
+  s84 = set_reg s80 0xf184 2 hi
+
+  result_hi : enough → step env s80 ≡ Next s84
+  result_hi fit =
+      let read : s80.mem (e.top - 72) ≡ hi = grind_qf (e.reserved, e.separate) in
+      here s80 0xf180 (λ _. Unscaled true 2 29 456) _ refl refl (omega) refl refl
+          (rw (slot 72 (omega) (omega), accessible 72 (omega) (omega) refl fit, read,
+               advance 0xf180 (omega)) refl)
+
+  abbrev s88 : State
+  s88 = record (at s84 0xf188) { sp = e.top - 16 }
+
+  release : step env s84 ≡ Next s88
+  release = here s84 0xf184 (λ _. Offset false 31 29 0) _ refl refl (omega) refl refl
+      (rw (fp_val, advance 0xf184 (omega)) refl)
+
+  abbrev s8c : State
+  s8c = record (at s88 0xf18c) {
+      sp = e.top;
+      r = put (put s88.r 29 (e.regs 29)) 30 (pc 0x11210);
+  }
+
+  pop : step env s88 ≡ Next s8c
+  pop =
+      let top : signed_add (e.top - 16) 2 64 8 ≡ e.top = omega (e.reserved, e.lower_half) in
+      let align : (e.top - 16) % 16 ≡ 0 = omega (e.aligned, e.reserved) in
+      let fp : cell env (e.top - 16) ≡ true = grind_qf (e.aligned, e.reserved, e.lower_half) in
+      let lr : cell env (e.top - 8) ≡ true = grind_qf (e.aligned, e.reserved, e.lower_half) in
+      let saved_fp : s88.mem (e.top - 16) ≡ e.regs 29 = grind_qf (e.reserved, e.separate) in
+      let saved_lr : s88.mem (e.top - 8) ≡ pc 0x11210 = grind_qf (e.reserved, e.separate) in
+      here s88 0xf188 (λ _. PairSP true 29 30 2) _ refl refl (omega) refl refl
+          (rw (link_slot e, align, fp, lr, saved_fp, saved_lr, top, advance 0xf188 (omega)) refl)
+
+  abbrev result : State
+  result = at s8c 0x11210
+
+  ret : step env s8c ≡ Next result
+  ret = here s8c 0xf18c (λ _. Return 30) _ refl refl (omega) refl refl refl
+
+  prefix : enough → run env 19 before ≡ Next s6c
+  prefix fit =
+      compose env 18 _ _ _ call (
+      compose env 17 _ _ _ push (
+      compose env 16 _ _ _ set_fp (
+      compose env 15 _ _ _ propose (
+      compose env 14 _ _ _ guard (
+      compose env 13 _ _ _ (allow fit) (
+      compose env 12 _ _ _ set_sp (
+      compose env 11 _ _ _ mov0 (
+      compose env 10 _ _ _ (save0 fit) (
+      compose env 9 _ _ _ mov1 (
+      compose env 8 _ _ _ (save1 fit) (
+      compose env 7 _ _ _ mov2 (
+      compose env 6 _ _ _ (save2 fit) (
+      compose env 5 _ _ _ mov3 (
+      compose env 4 _ _ _ (save3 fit) (
+      compose env 3 _ _ _ (get0 fit) (
+      compose env 2 _ _ _ (get1 fit) (
+      compose env 1 _ _ _ (get2 fit) ((get3 fit)))))))))))))))))))
+
+  suffix : enough → run env 9 s6c ≡ Next result
+  suffix fit =
+      compose env 8 _ _ _ op_low (
+      compose env 7 _ _ _ op_high (
+      compose env 6 _ _ _ (store_lo fit) (
+      compose env 5 _ _ _ (store_hi fit) (
+      compose env 4 _ _ _ (result_lo fit) (
+      compose env 3 _ _ _ (result_hi fit) (
+      compose env 2 _ _ _ release (
+      compose env 1 _ _ _ pop (ret))))))))
+
+  abbrev lhs : ℕ
+  lhs = join (e.regs 0) (e.regs 1)
+
+  abbrev arg : ℕ
+  arg = join (e.regs 2) (e.regs 3)
+
+  -- Architectural carry means no borrow after SUBS and SBCS. Z is the
+  -- zero flag of the high limb only. No 128-bit Z flag is postulated.
+  abbrev pub Returns : Type 0
+  Returns = (s : State) × (run env 28 before ≡ Next s) ×
+      (join (s.r 6) (s.r 2) ≡ cond sub (lhs + D - arg) (lhs + arg) % D) ×
+      (s.nzcv.c ≡ cond sub (leb arg lhs) (leb D (lhs + arg))) ×
+      (s.sp ≡ e.top) × (s.pc ≡ pc 0x11210) × (s.r 30 ≡ s.pc) ×
+      ((i : ℕ) → i < 31 → i ≢ 2 → i ≢ 4 → i ≢ 5 → i ≢ 6 → i ≢ 30 → s.r i ≡ e.regs i) ×
+      ((a : ℕ) → a ≢ e.top - 8 → a ≢ e.top - 16 → a ≢ e.top - 40 → a ≢ e.top - 48 →
+          a ≢ e.top - 56 → a ≢ e.top - 64 → a ≢ e.top - 72 → a ≢ e.top - 80 → s.mem a ≡ e.stack a)
+
+  pub wrapping : enough → Returns
+  wrapping fit =
+      (result, chain env 19 9 _ _ _ (prefix fit) (suffix fit),
+       double_word sub _ _ _ _ (e.reg64 0) (e.reg64 1) (e.reg64 2) (e.reg64 3),
+       double_carry sub _ _ _ _ (e.reg64 0) (e.reg64 1) (e.reg64 2) (e.reg64 3),
+       refl, refl, refl, λ i valid a b c d f. grind_qf, λ addr a b c d f g h i. grind_qf)
+
+  pub classify : (enough × Returns) ⊎ (tight × Trapped)
+  classify =
+      let cases : (e.regs 27 ≤ e.top - 144) ⊎ (e.top - 144 < e.regs 27) = omega in
+      elim cases [ inl fit ↦ inl (fit, wrapping fit) | inr short ↦ inr (short, stack_trap short) ]
+
+-- Here is an actual admissible frame for every pair of mathematical u128
+-- inputs. Its limit is above the whole RX segment of the larger wide PIE.
+abbrev pub inputs : (x y : ℕ) → x < D → y < D → Entry
+inputs x y a b = record {
+    bias = 0x4000; top = 0x30090;
+    regs = λ i. cond (eqb i 0) (x % W) (cond (eqb i 1) (x / W)
+        (cond (eqb i 2) (y % W) (cond (eqb i 3) (y / W) 0x30000)));
+    stack = λ _. 0; flags = record { n = false; z = true; c = false; v = false };
+    page = refl; aligned = refl; lower_half = omega; reserved = omega; separate = omega;
+    reg64 = λ i. grind_qf; data64 = λ _. omega;
+}
+
+pub all_u128 : (x y : ℕ) (a : x < D) (b : y < D) (sub : Bool) →
+    let e = inputs x y a b in
+    (join (e.regs 0) (e.regs 1) ≡ x) × (join (e.regs 2) (e.regs 3) ≡ y) × Returns e sub
+all_u128 x y a b sub = (split x a, split y b, wrapping (inputs x y a b) sub (omega))

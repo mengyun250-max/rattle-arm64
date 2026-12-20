@@ -1,0 +1,131 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- arm64_linux.rt::system_call, non-COMPAT path. The SVC event and
+-- resumption after it are separate statements. Linux is not an evaluator
+-- in this semantics and a call is not assumed to return or to succeed.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌%◌, ◌<◌
+from std.Bool use false
+from std.Logic use ◌≢◌
+from std.Path use refl, ap, ◌≡◌, ◌∙◌
+from A64.Word use little, wrap
+from A64.Flags use Flags
+from A64.Decode use decode, MoveR
+from A64.Immediate use immediate, decode_z
+from A64.Machine use Bank, State, Map, Next, Svc, assign, put, execute,
+    fetch, run, step, compose
+from A64.Frame use Entry, area, fetch_at, at_pc, pc_ok
+from A64.WideImage use image
+
+abbrev pub next : ℕ → ℕ
+next p = wrap (p + 4)
+
+-- The argument narrowing prefix (if any) has already run. Save x0
+-- before writing x8. The next instruction in the image is the trap.
+abbrev pub request : State → ℕ → State
+request s n = assign (assign s 9 (s.r 0)) 8 n
+
+pub direct : (map : Map) (s : State) (n : ℕ) → n < 65536 →
+    fetch map s.pc ≡ decode 0xaa0003e9 →
+    fetch map (next s.pc) ≡ decode (little (immediate false 8 n 0)) →
+    fetch map (next (next s.pc)) ≡ decode 0xd4000001 →
+    run map 3 s ≡ Svc 0 (request s n)
+direct map s n small save number trap =
+    let t = assign s 9 (s.r 0) in
+    let a : step map s ≡ Next t = ap (execute map s) save in
+    let b : step map t ≡ Next (request s n) =
+            ap (execute map t) (number ∙ decode_z 8 n 0 (omega) small (omega)) ∙
+            ap (λ x. Next (assign t 8 x)) (omega) in
+    let c : step map (request s n) ≡ Svc 0 (request s n) =
+            ap (execute map (request s n)) trap in
+    compose map 2 _ _ _ a (compose map 1 _ _ _ b c)
+
+-- This statement works on *arbitrary* post-SVC state. Even without any
+-- kernel guarantees, the machine code copies the raw return and restores
+-- the value that actually survived in x9.
+abbrev pub restored : State → State
+restored s = record s { pc = s.r 30; r = put (put s.r 6 (s.r 0)) 0 (s.r 9) }
+
+pub resume : (map : Map) (s : State) →
+    fetch map s.pc ≡ decode 0xaa0003e6 →
+    fetch map (next s.pc) ≡ decode 0xaa0903e0 →
+    fetch map (next (next s.pc)) ≡ decode 0xd65f03c0 →
+    run map 3 s ≡ Next (restored s)
+resume map s result recover ret =
+    let t = assign s 6 (s.r 0) in
+    let u = assign t 0 (s.r 9) in
+    let a : step map s ≡ Next t = ap (execute map s) result in
+    let b : step map t ≡ Next u = ap (execute map t) recover in
+    let c : step map u ≡ Next (restored s) = ap (execute map u) ret in
+    compose map 2 _ _ _ a (compose map 1 _ _ _ b c)
+
+-- The concrete write wrapper narrows the descriptor before saving it.
+-- Linux gets the descriptor, pointer and count in x0, x1 and x2.
+mod _ (e : Entry) where
+  abbrev pub env : Map
+  env = area image e
+
+  abbrev pub entry : State
+  entry = record { pc = e.bias + 0x12040; sp = e.top; r = e.regs; nzcv = e.flags; mem = e.stack }
+
+  abbrev pub fd : ℕ
+  fd = e.regs 0 % 4294967296
+
+  abbrev narrowed : State
+  narrowed = assign entry 0 fd
+
+  abbrev trap : State
+  trap = request narrowed 64
+
+  pub call : run env 4 entry ≡ Svc 0 trap
+  call =
+      let a : step env entry ≡ Next narrowed =
+              at_pc image e entry 0x12040 (MoveR false 0 0) _ refl refl (omega) refl refl in
+      let p : narrowed.pc ≡ e.bias + 0x12044 = omega (pc_ok e) in
+      let q : next narrowed.pc ≡ e.bias + 0x12048 = omega (pc_ok e) in
+      let r : next (next narrowed.pc) ≡ e.bias + 0x1204c = omega (pc_ok e) in
+      compose env 3 _ _ _ a (direct env narrowed 64 (omega)
+          (ap (fetch env) p ∙ fetch_at image e 0x12044 refl (omega))
+          (ap (fetch env) q ∙ fetch_at image e 0x12048 refl (omega))
+          (ap (fetch env) r ∙ fetch_at image e 0x1204c refl (omega)))
+
+  -- SVC itself may change memory and may return an error. Only constrain
+  -- post-SVC registers when making the stronger two-sided ABI statement.
+  pub finish : (s : State) → s.pc ≡ e.bias + 0x12050 → run env 3 s ≡ Next (restored s)
+  finish s p =
+      let q : next s.pc ≡ e.bias + 0x12054 = omega (pc_ok e) in
+      let r : next (next s.pc) ≡ e.bias + 0x12058 = omega (pc_ok e) in
+      resume env s
+          (ap (fetch env) p ∙ fetch_at image e 0x12050 refl (omega))
+          (ap (fetch env) q ∙ fetch_at image e 0x12054 refl (omega))
+          (ap (fetch env) r ∙ fetch_at image e 0x12058 refl (omega))
+
+  abbrev pub Returned : State → State → Type 0
+  Returned t s =
+      (s.pc ≡ next t.pc) × (s.sp ≡ t.sp) ×
+      ((i : ℕ) → i < 31 → i ≢ 0 → s.r i ≡ t.r i)
+
+  -- The assumed return interface is inhabited for every result bit pattern
+  -- and every post-call memory, including unchanged memory.
+  pub any_return : (raw : ℕ) (m : Bank) (f : Flags) → (s : State) × Returned trap s ×
+      (s.r 0 ≡ raw) × (s.mem ≡ m) × (s.nzcv ≡ f)
+  any_return raw m f =
+      (record trap { pc = next trap.pc; r = put trap.r 0 raw; mem = m; nzcv = f },
+       (refl, refl, λ i valid ne. grind_qf), refl, refl, refl)
+
+  abbrev pub Deliver : State → Type 0
+  Deliver t = (s : State) → Returned t s → (u : State) ×
+      (run env 3 s ≡ Next u) × (u.r 6 ≡ s.r 0) × (u.r 0 ≡ fd) × (u.pc ≡ e.regs 30) ×
+      (u.sp ≡ e.top) × (u.mem ≡ s.mem) × (u.nzcv ≡ s.nzcv) ×
+      ((i : ℕ) → i < 31 → i ≢ 0 → i ≢ 6 → i ≢ 8 → i ≢ 9 → u.r i ≡ e.regs i)
+
+  pub deliver : Deliver trap
+  deliver s returned =
+      let p : s.pc ≡ e.bias + 0x12050 = returned.0 ∙ omega (pc_ok e) in
+      let saved = returned.2 in
+      (restored s, finish s p, refl, saved 9 (omega) (omega), saved 30 (omega) (omega),
+       returned.1, refl, refl, λ i valid a b c d. grind_qf (saved i valid a))
+
+  pub write_abi : (t : State) × (run env 4 entry ≡ Svc 0 t) ×
+      (t.pc ≡ e.bias + 0x1204c) × (t.r 8 ≡ 64) × (t.r 0 ≡ fd) × (t.r 9 ≡ fd) ×
+      (t.r 1 ≡ e.regs 1) × (t.r 2 ≡ e.regs 2) × (t.r 18 ≡ e.regs 18) ×
+      (t.sp ≡ e.top) × (t.mem ≡ e.stack) × Deliver t
+  write_abi = (trap, call, omega (pc_ok e), refl, refl, refl, refl, refl, refl, refl, refl, deliver)

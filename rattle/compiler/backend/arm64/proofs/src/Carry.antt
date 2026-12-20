@@ -1,0 +1,147 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The bridge between Rattle's abstract ALU flags and ARMv8-A NZCV.
+-- See assembler/src/flags.rt::condition, carry and invert_carry.
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌*◌, bit_xor, bit_or
+from std.Bool use Bool, true, false, cond, not, beq, ◌&&◌, ◌||◌
+from std.Logic use ◌≢◌
+from std.Path use refl, ap, ◌≡◌
+from A64.Word use little, wrap
+from A64.Flags use Flags, holds
+from A64.Decode use decode
+from A64.Machine use Map, State, Next, pack, unpack, assign, forward, execute, fetch, step, run, compose
+
+abbrev pub flip : Flags → Flags
+flip f = record f { c = not f.c }
+
+abbrev toggled : ℕ → ℕ
+toggled x = bit_xor (x % 4294967296) 0x20000000
+
+-- NZCV occupies only bits 31:28. Exhaust the 16 possible valuations.
+abbrev bits : Bool → Bool → Bool → Bool → Flags
+bits n z c v = record { n = n; z = z; c = c; v = v }
+
+bit29 : (n z c v : Bool) →
+    unpack (toggled (pack (bits n z c v))) ≡ bits n z (not c) v
+bit29 false false false false = refl
+bit29 false false false true = refl
+bit29 false false true false = refl
+bit29 false false true true = refl
+bit29 false true false false = refl
+bit29 false true false true = refl
+bit29 false true true false = refl
+bit29 false true true true = refl
+bit29 true false false false = refl
+bit29 true false false true = refl
+bit29 true false true false = refl
+bit29 true false true true = refl
+bit29 true true false false = refl
+bit29 true true false true = refl
+bit29 true true true false = refl
+bit29 true true true true = refl
+
+-- Encode the same system-register field and logical immediate as the
+-- baseline assembler, without assuming availability of FEAT_FlagM.
+abbrev pub mrs : ℕ
+mrs = little (bit_or (bit_or 0xd5300000 (0x5a10 * 32)) 15)
+
+abbrev pub eor : ℕ
+eor = little (bit_or (bit_or (bit_or 0x52000000 (3 * 64 * 1024)) (15 * 32)) 15)
+
+abbrev pub msr : ℕ
+msr = little (bit_or (bit_or 0xd5100000 (0x5a10 * 32)) 15)
+
+pub code : (mrs ≡ 0xd53b420f) × (eor ≡ 0x520301ef) × (msr ≡ 0xd51b420f)
+code = (refl, refl, refl)
+
+pub invert_carry : (map : Map) (s : State) →
+    fetch map s.pc ≡ decode mrs →
+    fetch map (forward s).pc ≡ decode eor →
+    fetch map (forward (forward s)).pc ≡ decode msr →
+    (t : State) × (run map 3 s ≡ Next t) × (t.nzcv ≡ flip s.nzcv) ×
+    (t.pc ≡ wrap (s.pc + 12)) × (t.sp ≡ s.sp) × (t.mem ≡ s.mem) ×
+    ((i : ℕ) → i ≢ 15 → t.r i ≡ s.r i)
+invert_carry map s first second third =
+    let f = s.nzcv in
+    let a = assign s 15 (pack f) in
+    let b = assign a 15 (toggled (pack f)) in
+    let t = record (forward b) { nzcv = unpack (b.r 15) } in
+    let x : step map s ≡ Next a = ap (execute map s) first in
+    let y : step map a ≡ Next b = ap (execute map a) second in
+    let z : step map b ≡ Next t = ap (execute map b) third in
+    (t, compose map 2 _ _ _ x (compose map 1 _ _ _ y z), bit29 f.n f.z f.c f.v,
+     omega, refl, refl, λ i ne. grind_qf)
+
+-- direct=true for AddLike and Logic, direct=false for SubLike. The
+-- input describes a valid flag state. No integer parity or Unknown read
+-- is permitted by the source assembler.
+pub data Test : Type 0 where
+    Below : Test
+    AboveOrEqual : Test
+    Equal : Test
+    NotEqual : Test
+    BelowOrEqual : Test
+    Above : Test
+    Less : Test
+    GreaterOrEqual : Test
+    LessOrEqual : Test
+    Greater : Test
+
+abbrev pub cf : Bool → Flags → Bool
+cf direct f = cond direct f.c (not f.c)
+
+abbrev pub expected : Flags → Bool → Test → Bool
+expected f direct Below = cf direct f
+expected f direct AboveOrEqual = not (cf direct f)
+expected f direct Equal = f.z
+expected f direct NotEqual = not f.z
+expected f direct BelowOrEqual = cf direct f || f.z
+expected f direct Above = not (cf direct f) && not f.z
+expected f direct Less = not (beq f.n f.v)
+expected f direct GreaterOrEqual = beq f.n f.v
+expected f direct LessOrEqual = not (beq f.n f.v) || f.z
+expected f direct Greater = beq f.n f.v && not f.z
+
+abbrev pub select : Bool → Test → ℕ
+select direct Below = cond direct 2 3
+select direct AboveOrEqual = cond direct 3 2
+select direct Equal = 0
+select direct NotEqual = 1
+select direct BelowOrEqual = 9
+select direct Above = 8
+select direct Less = 11
+select direct GreaterOrEqual = 10
+select direct LessOrEqual = 13
+select direct Greater = 12
+
+abbrev pub prepare : Flags → Bool → Test → Flags
+prepare f direct BelowOrEqual = cond direct (flip f) f
+prepare f direct Above = cond direct (flip f) f
+prepare f direct _ = f
+
+pub condition : (f : Flags) (direct : Bool) (k : Test) →
+    holds (prepare f direct k) (select direct k) ≡ expected f direct k
+condition f true Below = refl
+condition f false Below = refl
+condition f true AboveOrEqual = refl
+condition f false AboveOrEqual = grind_qf
+condition f direct Equal = refl
+condition f direct NotEqual = refl
+condition f true BelowOrEqual = grind_qf
+condition f false BelowOrEqual = grind_qf
+condition f true Above = refl
+condition f false Above = grind_qf
+condition f direct Less = refl
+condition f direct GreaterOrEqual = refl
+condition f direct LessOrEqual = grind_qf
+condition f direct Greater = refl
+
+-- The requested carry polarity is true for ADC, false for SBB.
+abbrev pub adjusted : Flags → Bool → Bool → Flags
+adjusted f direct want = cond (beq direct want) f (flip f)
+
+pub polarity : (f : Flags) (direct want : Bool) →
+    cf want (adjusted f direct want) ≡ cf direct f
+polarity f true true = refl
+polarity f true false = grind_qf
+polarity f false true = refl
+polarity f false false = refl

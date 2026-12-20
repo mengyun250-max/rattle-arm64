@@ -50,9 +50,20 @@ CASES = {
         ((0xc048, 0x1000, "A64.Minimum"), (0xc060, 1, "A64.Minimum"),
          (0xc078, 0x8000, "A64.Minimum"), (0xc088, 32, "A64.Minimum")),
         "all pairs of u64, BL through RET in 29 or 27 steps, or BRK #0 in 8"),
+    "wide": Case(
+        "wide", "arm64_wide", 0x114c0,
+        ((0xf120, 0xf190), (0xf1d0, 0xf240),
+         (0x1120c, 0x11210), (0x112bc, 0x112c0), (0x119b0, 0x119b4),
+         (0x12040, 0x1205c)),
+        ((0xf16c, 0x20000000, "A64.Wide"), (0xf220, 0x40000000, "A64.Wide"),
+         (0x12048, 32, "A64.Syscall"), (0x12054, 0x10000, "A64.Syscall")),
+        "u128 wrapping_add and wrapping_sub in 28 steps, or BRK #0 in 8, plus write ABI"),
 }
 
 REQUIRED = {
+    "A64.WideImage": {"image"},
+    "A64.Wide": {"classify", "all_u128"},
+    "A64.Syscall": {"write_abi"},
     "A64.ContractImage": {"image"},
     "A64.Verdict": {"contract", "exit7", "stack_trap"},
     "A64.MinimumImage": {"image"},
@@ -177,6 +188,7 @@ def main():
     parser.add_argument("--elf", type=Path, help="check this already built PIE without running it")
     parser.add_argument("--report", type=Path, help="write the full AnTT JSON report of the positive check")
     parser.add_argument("--negative", action="store_true", help="also check deliberate byte changes")
+    parser.add_argument("--sdk", type=Path, help="installed ARM64 SDK root (needed to build wide)")
     args = parser.parse_args()
     case = CASES[args.case]
     with tempfile.TemporaryDirectory() as tmp:
@@ -185,10 +197,21 @@ def main():
         if path is None:
             path = work / case.name
             source = Path("tests/arm64_elf") / case.name / "src/main.rt"
-            subprocess.run([os.environ.get("RATTLE_COMPILER", "rattle"), "build", "--unproved",
-                            "--crate-name", case.crate, "--target", "aarch64-android",
-                            "--threads", "1", "--output", str(path), f"{case.crate}={source}"],
-                           check=True, env=dict(os.environ, RATTLE_STACK_BYTES="67108864"))
+            compiler = os.environ.get("RATTLE_COMPILER", "rattle")
+            build = [compiler, "build", "--unproved", "--crate-name", case.crate,
+                     "--target", "aarch64-android", "--threads", "1", "--output", str(path)]
+            crate = f"{case.crate}={source}"
+            if case.name == "wide":
+                sdk = args.sdk or Path(shutil.which(compiler) or compiler).resolve().parent.parent
+                libs = ["core", "os", "access", "heap", "global", "alloc", "std"]
+                build.extend(["--library-crates", ",".join(libs)])
+                for lib in libs:
+                    interface = sdk / "lib" / f"{lib}.rti"
+                    if not interface.is_file():
+                        parser.error(f"missing {interface}, specify --sdk or --elf")
+                    build.append(f"{lib}={interface}")
+                crate += ",core,std"
+            subprocess.run([*build, crate], check=True, env=dict(os.environ, RATTLE_STACK_BYTES="67108864"))
         if args.report and args.report.exists() and path.samefile(args.report):
             parser.error("report and ELF paths must differ")
         verify(path.read_bytes(), work, case, args.report, args.negative)
