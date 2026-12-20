@@ -148,6 +148,16 @@ Opening an arbitrary `with_witness` scope, trait-object constant
 initializers, and general runtime `Any` comparisons remain unsupported.
 Neither backend proves memory safety.
 
+For applications the AArch64 bridge asks the reference trait solver to
+postpone an ambiguous choice between thin and wide receivers. Inference
+revisits the obligation once a closure parameter or another argument
+supplies the pointee type. An unsolved obligation still fails the final
+check. The reference entry points `define` and `translate` retain their
+previous policy. The unmodified `shape_report` example exercises an
+iterator filter over boxed trait objects.
+
+    bash tests/first-programs.sh "$bundle/bin/rattle-native" shape_report
+
 Run the focused checks from the backend directory with a 0.15+ bundle.
 
     bash tests/dyn.sh "$bundle/bin/rattle-aarch64" "$bundle/bin/rattle-a64-seed"

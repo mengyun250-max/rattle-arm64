@@ -8,7 +8,7 @@ work=$(mktemp -d)
 trap 'rm -r -- "$work"' EXIT
 base=../../../tests/first_programs
 shift
-if (( $# == 0 )); then set -- fraction_arithmetic sequences lunar_lander; fi
+if (( $# == 0 )); then set -- fraction_arithmetic sequences lunar_lander shape_report; fi
 for name in "$@"; do
     [[ $name =~ ^[a-z_]+$ ]] || { echo "invalid example name" >&2; exit 2; }
     "$cc" --unproved --std "$base/$name/src/main.rt" -o "$work/$name"

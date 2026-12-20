@@ -33,7 +33,8 @@ points_to_unknown items τ = (fold step τ).1
 
 -- `answers` gives the different ways in which some candidates would solve the goal.
 mod _ (env : ParamEnv) (goal : Bound) (answers : List Candidate → Infer (List Bound)) where
-  abbrev pub check_rivals : (declared : List Fact) → Infer Unit
+  -- True means that this choice must wait for more constraints.
+  abbrev pub check_rivals : (declared : List Fact) → Infer Bool
   check_rivals declared = do
     let every = flat_map (λ it. it) (candidates env goal declared)
     -- An assumption could solve the unknowns, unless another goal gets to them first.
@@ -44,10 +45,11 @@ mod _ (env : ParamEnv) (goal : Bound) (answers : List Candidate → Infer (List 
     let headers = map (λ it. header_of it.1) (impls_of env.items (trait_of env.items goal).id)
     let assumed = filter (has_head (head goal)) (map (λ it. it.bound) env.assumptions)
     let has_wide_rival = any (mentions (is_wide env.items)) (headers ++ assumed)
-    when (points_to_unknown env.items goal && has_wide_rival) do
-      found ← answers every
-      when (length found ≤ 1 && not (any (same goal) found))
-          (undecided "an unknown may be a slice or a dyn")
+    let possible = points_to_unknown env.items goal && has_wide_rival
+    found ← if possible then answers every else pure []
+    let waits = possible && length found ≤ 1 && not (any (same goal) found)
+    when (waits && not env.defer_wide) (undecided "an unknown may be a slice or a dyn")
+    pure waits
 
 -- The goal as it could have been tried, before the arguments after `Self` were inferred.
 abbrev pub reopened : Bound → Infer Bound

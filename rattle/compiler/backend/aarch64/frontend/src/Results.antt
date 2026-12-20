@@ -10,7 +10,7 @@ from RattleReference.Checks.Impls use check_item
 from RattleReference.Encoding.BuiltIn use Definition
 from RattleReference.Encoding.Constants use is_constant
 from RattleReference.Names.Queries use has_written_body
-from RattleReference.Program.Definitions use define
+from RattleReference.Program.Definitions use define_with
 from RattleReference.Names.Crates use add_body
 from RattleReference.Names.Dialect use can_drop
 from RattleReference.Names.Headers use type_in, with_header, without_contents
@@ -26,6 +26,9 @@ from RattleReference.Traits use holds, param_env
 from RattleReference.Types use Bound, Ty, fuel, leaf, of_hole, of_parameter
 from RattleReference.Typing.Bodies use type_body
 from RattleReference.Typing.Tree use type_of
+
+abbrev define : Items → Item → Result (List Definition)
+define = define_with true
 
 abbrev returns : Item → Bool
 returns here = elim here.syntax [
@@ -107,9 +110,9 @@ client concrete abstract facts here =
       try_flat_map (here ∷ inner) λ it. if not (needs_body it) then define actual it else do
         let params = it.generics
         env ← param_env api (record params { bounds = params.bounds ++ facts })
-        tree ← type_body (record env { looks_for_rivals = 0 < here.crate }) it.id
+        tree ← type_body (record env { defer_wide = true; looks_for_rivals = 0 < here.crate }) it.id
         target ← param_env actual params
-        emit (record target { looks_for_rivals = 0 < here.crate }) it (reveal actual tree)
+        emit (record target { defer_wide = true; looks_for_rivals = 0 < here.crate }) it (reveal actual tree)
 
 abbrev pub check : Id → Items → Result Items
 check root items = infer items (filter returns (since root items))

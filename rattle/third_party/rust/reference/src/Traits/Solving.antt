@@ -91,12 +91,14 @@ mod _ (env : ParamEnv) (above : List Bound) (recur : (above : List Bound) → In
   abbrev select_anew : Bound → Infer (Option Witness)
   select_anew goal = do
     declared ← declared_for goal
-    when (env.looks_for_rivals && has_unknown goal) (check_rivals env goal (answers goal) declared)
-    chosen ← choose goal (candidates env goal declared)
-    solved ← resolve goal
-    for_each (filter_map (λ it. it) [ chosen ]) λ why.
-        modify λ it. record it { selected = record { bound = solved; witness = why } ∷ it.selected }
-    pure chosen
+    wait ← if env.looks_for_rivals && has_unknown goal
+        then check_rivals env goal (answers goal) declared else pure false
+    if wait then pure none else do
+      chosen ← choose goal (candidates env goal declared)
+      solved ← resolve goal
+      for_each (filter_map (λ it. it) [ chosen ]) λ why.
+          modify λ it. record it { selected = record { bound = solved; witness = why } ∷ it.selected }
+      pure chosen
 
   -- A goal waits while its `Self` may be any type. One that needs itself holds only if the cycle
   -- is all of auto traits.
@@ -215,6 +217,7 @@ assuming items facts = record {
   items = items;
   assumptions = facts;
   looks_for_rivals = false;
+  defer_wide = false;
   is_known_valid = false;
   closures = [];
 }
