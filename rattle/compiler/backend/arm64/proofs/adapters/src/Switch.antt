@@ -1,0 +1,253 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The compiler turned the compatibility switch into a tree of comparisons.
+-- At a shared target, check the last comparison as well as the PC. The
+-- recorded first word belongs to the distinct, unexecuted case body.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌
+from std.Path use refl, ◌≡◌
+from A64.Word use wrap, W
+from A64.Machine use State, Result, Next
+from A64.Flags use cmp
+from A64Adapters.Image use image, target, span
+from A64Adapters.Motion use run, entry, base
+
+abbrev state : State → Result → State
+state s (Next u) = u
+state s _ = s
+
+abbrev pub arrival : State → ℕ → ℕ → ℕ → State
+arrival s model link ticks = state s (run ticks (entry s model link))
+
+abbrev pub Case : ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+Case model ticks off rhs word =
+    (off + 4 ≤ span) × (image (target + off) ≡ word) ×
+    ((s : State) (lr : ℕ) →
+        let t = arrival s model lr ticks in
+        (run ticks (entry s model lr) ≡ Next t) ×
+        (t.pc ≡ base + off) × (t.nzcv ≡ cmp model rhs) ×
+        (t.r 0 ≡ s.r 0) × (t.r 1 ≡ s.r 1) × (t.r 2 ≡ s.r 2) ×
+        (t.r 3 ≡ s.r 3) × (t.r 4 ≡ s.r 4) × (t.r 5 ≡ s.r 5) × (t.r 6 ≡ model) ×
+        (t.r 9 ≡ s.r 1) × (t.r 10 ≡ s.r 0) × (t.r 12 ≡ s.r 2) ×
+        (t.r 13 ≡ s.r 3) × (t.r 14 ≡ s.r 4) × (t.r 18 ≡ s.r 18) × (t.r 30 ≡ lr) ×
+        (t.sp ≡ wrap (s.sp + W - 32)) × (t.mem ≡ s.mem))
+
+-- open
+pub model2 : Case 2 17 0x6ec 2 0xd34efd28
+model2 = (omega, refl, λ s lr.
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl,
+     refl, refl, refl, refl, refl, refl, refl, refl, refl))
+
+-- openat
+pub model257 : Case 257 19 0x80c 257 0xd34efd88
+model257 = (omega, refl, λ s lr.
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl,
+     refl, refl, refl, refl, refl, refl, refl, refl, refl))
+
+-- openat2
+pub model437 : Case 437 20 0x844 437 0xb40017cc
+model437 = (omega, refl, λ s lr.
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl,
+     refl, refl, refl, refl, refl, refl, refl, refl, refl))
+
+-- dup2
+pub model33 : Case 33 21 0x88 33 0x6b09015f
+model33 = (omega, refl, λ s lr.
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl,
+     refl, refl, refl, refl, refl, refl, refl, refl, refl))
+
+-- stat
+pub model4 : Case 4 20 0x410 6 0x92800c60
+model4 = (omega, refl, λ s lr.
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl,
+     refl, refl, refl, refl, refl, refl, refl, refl, refl))
+
+-- lstat
+pub model6 : Case 6 20 0x410 6 0x92800c60
+model6 = (omega, refl, λ s lr.
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl,
+     refl, refl, refl, refl, refl, refl, refl, refl, refl))
+
+-- fstat
+pub model5 : Case 5 17 0x794 5 0xaa0a03e0
+model5 = (omega, refl, λ s lr.
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl,
+     refl, refl, refl, refl, refl, refl, refl, refl, refl))
+
+-- newfstatat
+pub model262 : Case 262 18 0xa40 262 0xaa0a03e0
+model262 = (omega, refl, λ s lr.
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl,
+     refl, refl, refl, refl, refl, refl, refl, refl, refl))
+
+-- access
+pub model21 : Case 21 19 0x5c0 21 0x92800c60
+model21 = (omega, refl, λ s lr.
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl,
+     refl, refl, refl, refl, refl, refl, refl, refl, refl))
+
+-- readlink
+pub model89 : Case 89 21 0x1d4 89 0x92800c60
+model89 = (omega, refl, λ s lr.
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl,
+     refl, refl, refl, refl, refl, refl, refl, refl, refl))
+
+-- getdents
+pub model78 : Case 78 19 0x330 78 0xaa0a03e0
+model78 = (omega, refl, λ s lr.
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl,
+     refl, refl, refl, refl, refl, refl, refl, refl, refl))
+
+-- rename
+pub model82 : Case 82 17 0x7e8 82 0x92800c60
+model82 = (omega, refl, λ s lr.
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl,
+     refl, refl, refl, refl, refl, refl, refl, refl, refl))
+
+-- unlink
+pub model87 : Case 87 18 0x648 84 0x92800c60
+model87 = (omega, refl, λ s lr.
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl,
+     refl, refl, refl, refl, refl, refl, refl, refl, refl))
+
+-- mkdir
+pub model83 : Case 83 19 0x448 83 0x92800c60
+model83 = (omega, refl, λ s lr.
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl,
+     refl, refl, refl, refl, refl, refl, refl, refl, refl))
+
+-- rmdir
+pub model84 : Case 84 18 0x648 84 0x92800c60
+model84 = (omega, refl, λ s lr.
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl,
+     refl, refl, refl, refl, refl, refl, refl, refl, refl))
+
+-- link
+pub model86 : Case 86 19 0x5f4 86 0x92800c60
+model86 = (omega, refl, λ s lr.
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl,
+     refl, refl, refl, refl, refl, refl, refl, refl, refl))
+
+-- symlink
+pub model88 : Case 88 19 0x970 88 0xaa0a03e0
+model88 = (omega, refl, λ s lr.
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl,
+     refl, refl, refl, refl, refl, refl, refl, refl, refl))
+
+-- mknod
+pub model133 : Case 133 19 0x47c 133 0x92800c60
+model133 = (omega, refl, λ s lr.
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl,
+     refl, refl, refl, refl, refl, refl, refl, refl, refl))
+
+-- chmod
+pub model90 : Case 90 17 0x69c 90 0x92800c60
+model90 = (omega, refl, λ s lr.
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl,
+     refl, refl, refl, refl, refl, refl, refl, refl, refl))
+
+-- chown
+pub model92 : Case 92 20 0x61c 94 0x92800c60
+model92 = (omega, refl, λ s lr.
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl,
+     refl, refl, refl, refl, refl, refl, refl, refl, refl))
+
+-- lchown
+pub model94 : Case 94 18 0x61c 94 0x92800c60
+model94 = (omega, refl, λ s lr.
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl,
+     refl, refl, refl, refl, refl, refl, refl, refl, refl))
+
+-- utime
+pub model132 : Case 132 18 0x4b4 261 0x9a890188
+model132 = (omega, refl, λ s lr.
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl,
+     refl, refl, refl, refl, refl, refl, refl, refl, refl))
+
+-- utimes
+pub model235 : Case 235 20 0x4b4 261 0x9a890188
+model235 = (omega, refl, λ s lr.
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl,
+     refl, refl, refl, refl, refl, refl, refl, refl, refl))
+
+-- futimesat
+pub model261 : Case 261 22 0x4b4 261 0x9a890188
+model261 = (omega, refl, λ s lr.
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl,
+     refl, refl, refl, refl, refl, refl, refl, refl, refl))
+
+-- pipe
+pub model22 : Case 22 17 0x9dc 22 0xaa0a03e0
+model22 = (omega, refl, λ s lr.
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl,
+     refl, refl, refl, refl, refl, refl, refl, refl, refl))
+
+-- eventfd
+pub model284 : Case 284 18 0x9b8 284 0xaa0a03e0
+model284 = (omega, refl, λ s lr.
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl,
+     refl, refl, refl, refl, refl, refl, refl, refl, refl))
+
+-- epoll_create
+pub model213 : Case 213 19 0x6c0 213 0x7100055f
+model213 = (omega, refl, λ s lr.
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl,
+     refl, refl, refl, refl, refl, refl, refl, refl, refl))
+
+-- inotify_init
+pub model253 : Case 253 17 0x994 253 0xaa1f03e0
+model253 = (omega, refl, λ s lr.
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl,
+     refl, refl, refl, refl, refl, refl, refl, refl, refl))
+
+-- epoll_wait
+pub model232 : Case 232 21 0xe8 232 0xb26593e8
+model232 = (omega, refl, λ s lr.
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl,
+     refl, refl, refl, refl, refl, refl, refl, refl, refl))
+
+-- 3 variants including epoll_ctl_add
+pub model233 : Case 233 17 0xa00 233 0xf100093f
+model233 = (omega, refl, λ s lr.
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl,
+     refl, refl, refl, refl, refl, refl, refl, refl, refl))
+
+-- time
+pub model201 : Case 201 17 0x8b0 201 0xaa1f03e0
+model201 = (omega, refl, λ s lr.
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl,
+     refl, refl, refl, refl, refl, refl, refl, refl, refl))
+
+-- getpgrp
+pub model111 : Case 111 19 0x3d8 111 0xaa1f03e0
+model111 = (omega, refl, λ s lr.
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl,
+     refl, refl, refl, refl, refl, refl, refl, refl, refl))
+
+-- 15 variants including fcntl_dupfd
+pub model72 : Case 72 17 0x724 72 0xf100113f
+model72 = (omega, refl, λ s lr.
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl,
+     refl, refl, refl, refl, refl, refl, refl, refl, refl))
+
+-- poll
+pub model7 : Case 7 17 0xa94 7 0x5289ba68
+model7 = (omega, refl, λ s lr.
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl,
+     refl, refl, refl, refl, refl, refl, refl, refl, refl))
+
+-- select
+pub model23 : Case 23 19 0x8e4 23 0xb400150e
+model23 = (omega, refl, λ s lr.
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl,
+     refl, refl, refl, refl, refl, refl, refl, refl, refl))
+
+-- epoll_pwait
+pub model281 : Case 281 20 0x4ec 281 0xb26593e8
+model281 = (omega, refl, λ s lr.
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl,
+     refl, refl, refl, refl, refl, refl, refl, refl, refl))
+
+-- epoll_pwait2
+pub model441 : Case 441 22 0x21c 441 0xb26593e8
+model441 = (omega, refl, λ s lr.
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl,
+     refl, refl, refl, refl, refl, refl, refl, refl, refl))

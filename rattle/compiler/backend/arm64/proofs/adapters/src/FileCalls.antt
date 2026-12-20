@@ -1,0 +1,180 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Link the wrapper, the command restriction in Rattle's signatures,
+-- the command-dependent machine path and the actual return sequence.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from std.Bool use true
+from Prim.Native.String use String
+from A64.Word use W, wrap
+from A64.MovePlan use count
+from A64Calls.Arguments use prefix, arg
+from A64Calls.Sites use Site, checked, bind
+from A64Adapters.Link use InText
+from A64Adapters.Bridge use mapped
+from std.Path use refl, subst, ap, ◌≡◌, ◌∙◌
+from A64.Machine use State, Bank, Map, Svc, Next
+from A64.Flags use Flags
+from A64.Script use bias
+from A64Calls.Stack use Room, Intact
+from A64Calls.Frame use open_at, start, finish
+from A64Calls.Slices use Fetched
+from A64Calls.Spill use saved, entered
+from A64Calls.Restore use popped, back
+from A64Calls.Dispatch use Reply, Deliver
+from A64Calls.Compat use jumped, caller
+from A64Adapters.Image use target, image
+from A64Adapters.Motion use base, run, stopped, response, stack
+from A64Adapters.Routes use registers
+
+use A64Adapters.Fcntl as F
+use A64Adapters.Commands as C
+use A64Adapters.Slots as S
+use A64.Machine as M
+
+abbrev pub Resumed : Map → ℕ → State → Bank → State → State → ℕ → Type 0
+Resumed m b z v t k cmd =
+    (raw : ℕ) (mem : Bank) (flags : Flags) (q : Bank) → raw < W →
+    Intact b (saved b z v).cells mem →
+    let u = F.resumed k cmd raw mem flags in
+    let w = back b u q in
+    (run (F.cost cmd raw) (response k raw mem flags) ≡ Next u) × Reply b z v t u ×
+    Fetched m b (open_at b u q) finish × ((popped b u q).ok ≡ true) ×
+    (w.pc ≡ z.r 30) × (w.sp ≡ z.sp) × (w.r 6 ≡ F.output cmd raw) × (w.r 18 ≡ z.r 18) ×
+    (w.mem ≡ mem) × (w.nzcv ≡ u.nzcv) × (w.r 29 ≡ z.r 29) × (w.r 30 ≡ z.r 30) ×
+    (w.r 0 ≡ z.r 0) × (w.r 1 ≡ z.r 1) × (w.r 2 ≡ z.r 2) ×
+    (w.r 4 ≡ z.r 4) × (w.r 5 ≡ z.r 5) ×
+    ((i : ℕ) → i < 16 → (popped b u q).lanes i ≡ v i)
+
+abbrev pub Service : Map → ℕ → State → Bank → State → ℕ → Type 0
+Service m b z v t cmd =
+    let w = entered b z v in
+    let k = stopped t 27 in
+    (run 27 t ≡ Svc 0 k) × (k.pc ≡ base + 0x760) × (k.r 8 ≡ 25) ×
+    (registers k ≡ (w.r 0, cmd, w.r 2, 0, 0, 0)) × (k.sp ≡ b - 32) × (k.mem ≡ t.mem) ×
+    (k.r 18 ≡ t.r 18) × (k.r 30 ≡ t.r 30) × Resumed m b z v t k cmd
+
+pub service : (m : Map) (b : ℕ) (z : State) (v : Bank) (cmd : ℕ) →
+    F.Exact cmd → Room (mapped m) b → 32 ≤ b →
+    let w = entered b z v in
+    let t = jumped (mapped m) w 72 target in
+    w.r 1 ≡ cmd → t.sp ≡ b → Deliver (mapped m) b z v t →
+    Service (mapped m) b z v t cmd
+service m b z v cmd checked_cmd room low same bottom deliver =
+    let w = entered b z v in
+    let t = jumped (mapped m) w 72 target in
+    let k = stopped t 27 in
+    let path = F.apply cmd checked_cmd w (t.r 30) same in
+    let sp : k.sp ≡ b - 32 = path.4 ∙ (omega room.3) in
+    let post : Resumed (mapped m) b z v t k cmd = λ raw mem f q valid live.
+        let u = F.resumed k cmd raw mem f in
+        let ret = path.8 raw mem f valid in
+        let top : u.sp ≡ t.sp = ret.2 ∙ ap (λ n. wrap (n + 32)) path.4 ∙
+            stack w.sp (omega) (omega room.3) in
+        let answer : Reply b z v t u = (ret.1, top, ret.4 ∙ path.6, rw ret.5 live) in
+        let done = deliver u q answer in
+        (ret.0, answer, done.0, done.1, done.2, done.3, done.4 ∙ ret.3, done.5,
+         done.6 ∙ ret.5, done.7, done.8, done.9, done.10, done.11, done.12, done.13,
+         done.14, done.15) in
+    (path.0, path.1, path.2, path.3, sp, path.5, path.6, path.7, post)
+
+-- Command values are preconditions on the argument after the same
+-- narrowing that is proved for the symbol's real machine prefix.
+abbrev pub Linked : Site → String → ℕ → ℕ → Type 0
+Linked q name index cmd =
+    C.Declared name index cmd × InText q × (checked image target q ≡ true) ×
+    (q.number ≡ 65535) × (q.model ≡ 72) ×
+    ((m : Map) (s : State) (v : Bank) (b : ℕ) → s.pc ≡ bias + q.offset →
+    Room (mapped m) b → m.low + 32 ≤ b → s.sp ≡ b + 192 →
+    arg q.mask 6 s.r 1 ≡ cmd →
+    let env = mapped m in
+    (z : State) × (M.run env (count (prefix q.mask 6)) s ≡ Next z) ×
+    (z.sp ≡ s.sp) × (z.mem ≡ s.mem) × (z.nzcv ≡ s.nzcv) ×
+    ((i : ℕ) → z.r i ≡ arg q.mask 6 s.r i) ×
+    Fetched env b (open_at b z v) start × ((saved b z v).ok ≡ true) ×
+    ((saved b z v).lanes ≡ v) ×
+    (let w = entered b z v in
+     let t = jumped env w 72 target in
+     (M.run env 2 w ≡ Next t) × (t.pc ≡ base) × (t.r 6 ≡ 72) ×
+     (t.r 30 ≡ bias + caller q.offset q.mask + 4) × (t.sp ≡ b) ×
+     (t.r 18 ≡ s.r 18) × ((i : ℕ) → i < 6 → t.r i ≡ arg q.mask 6 s.r i) ×
+     Service env b z v t cmd))
+
+pub join : (q : Site) (name : String) (index cmd : ℕ) →
+    C.Declared name index cmd → InText q → checked image target q ≡ true →
+    q.number ≡ 65535 → q.model ≡ 72 → F.Exact cmd → Linked q name index cmd
+join q name index cmd declared text ok special model route =
+    (declared, text, ok, special, model, λ m s v b pc room spare top same.
+        let env = mapped m in
+        let abi = (bind image target q ok).1 env refl text.2 in
+        let dispatch = abi.2 special (omega) s v b pc room top in
+        let call = dispatch.9 in
+        let w = entered b dispatch.0 v in
+        let t = jumped env w 72 target in
+        let at72 : jumped env w q.model target ≡ t =
+            ap (λ i. jumped env w i target) model in
+        let reply = subst (Deliver env b dispatch.0 v) at72 call.11 in
+        let path = service m b dispatch.0 v cmd route room (omega)
+                (call.7 1 (omega) ∙ same) call.5 reply in
+        (dispatch.0, dispatch.1, dispatch.2, dispatch.3, dispatch.4, dispatch.5,
+         dispatch.6, dispatch.7, dispatch.8,
+         (call.0 ∙ ap Next at72, call.1, refl, call.3, call.5, call.6,
+          subst (λ u. (i : ℕ) → i < 6 → u.r i ≡ arg q.mask 6 s.r i) at72 call.7, path)))
+
+pub fcntl_dupfd : Linked S.slot34 "fcntl_dupfd" 21 0
+fcntl_dupfd = join S.slot34 "fcntl_dupfd" 21 0 C.fcntl_dupfd
+    (omega, omega, omega) refl refl refl F.dupfd
+
+pub fcntl_getfd : Linked S.slot35 "fcntl_getfd" 22 1
+fcntl_getfd = join S.slot35 "fcntl_getfd" 22 1 C.fcntl_getfd
+    (omega, omega, omega) refl refl refl F.getfd
+
+pub fcntl_setfd : Linked S.slot36 "fcntl_setfd" 23 2
+fcntl_setfd = join S.slot36 "fcntl_setfd" 23 2 C.fcntl_setfd
+    (omega, omega, omega) refl refl refl F.setfd
+
+pub fcntl_getfl : Linked S.slot37 "fcntl_getfl" 24 3
+fcntl_getfl = join S.slot37 "fcntl_getfl" 24 3 C.fcntl_getfl
+    (omega, omega, omega) refl refl refl F.getfl
+
+pub fcntl_getlk : Linked S.slot38 "fcntl_getlk" 25 5
+fcntl_getlk = join S.slot38 "fcntl_getlk" 25 5 C.fcntl_getlk
+    (omega, omega, omega) refl refl refl F.getlk
+
+pub fcntl_setlk : Linked S.slot39 "fcntl_setlk" 26 6
+fcntl_setlk = join S.slot39 "fcntl_setlk" 26 6 C.fcntl_setlk
+    (omega, omega, omega) refl refl refl F.setlk
+
+pub fcntl_setlkw : Linked S.slot40 "fcntl_setlkw" 27 7
+fcntl_setlkw = join S.slot40 "fcntl_setlkw" 27 7 C.fcntl_setlkw
+    (omega, omega, omega) refl refl refl F.setlkw
+
+pub fcntl_ofd_getlk : Linked S.slot41 "fcntl_ofd_getlk" 28 36
+fcntl_ofd_getlk = join S.slot41 "fcntl_ofd_getlk" 28 36 C.fcntl_ofd_getlk
+    (omega, omega, omega) refl refl refl F.ofd_getlk
+
+pub fcntl_ofd_setlk : Linked S.slot42 "fcntl_ofd_setlk" 29 37
+fcntl_ofd_setlk = join S.slot42 "fcntl_ofd_setlk" 29 37 C.fcntl_ofd_setlk
+    (omega, omega, omega) refl refl refl F.ofd_setlk
+
+pub fcntl_ofd_setlkw : Linked S.slot43 "fcntl_ofd_setlkw" 30 38
+fcntl_ofd_setlkw = join S.slot43 "fcntl_ofd_setlkw" 30 38 C.fcntl_ofd_setlkw
+    (omega, omega, omega) refl refl refl F.ofd_setlkw
+
+pub fcntl_dupfd_cloexec : Linked S.slot44 "fcntl_dupfd_cloexec" 31 1030
+fcntl_dupfd_cloexec = join S.slot44 "fcntl_dupfd_cloexec" 31 1030 C.fcntl_dupfd_cloexec
+    (omega, omega, omega) refl refl refl F.dupfd_cloexec
+
+pub fcntl_setpipe_sz : Linked S.slot45 "fcntl_setpipe_sz" 32 1031
+fcntl_setpipe_sz = join S.slot45 "fcntl_setpipe_sz" 32 1031 C.fcntl_setpipe_sz
+    (omega, omega, omega) refl refl refl F.setpipe_sz
+
+pub fcntl_getpipe_sz : Linked S.slot46 "fcntl_getpipe_sz" 33 1032
+fcntl_getpipe_sz = join S.slot46 "fcntl_getpipe_sz" 33 1032 C.fcntl_getpipe_sz
+    (omega, omega, omega) refl refl refl F.getpipe_sz
+
+pub fcntl_add_seals : Linked S.slot47 "fcntl_add_seals" 34 1033
+fcntl_add_seals = join S.slot47 "fcntl_add_seals" 34 1033 C.fcntl_add_seals
+    (omega, omega, omega) refl refl refl F.add_seals
+
+pub fcntl_get_seals : Linked S.slot48 "fcntl_get_seals" 35 1034
+fcntl_get_seals = join S.slot48 "fcntl_get_seals" 35 1034 C.fcntl_get_seals
+    (omega, omega, omega) refl refl refl F.get_seals

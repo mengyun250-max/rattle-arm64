@@ -5,9 +5,16 @@ pub mod Routes
 pub mod Bridge
 pub mod Link
 pub mod Slots
+pub mod Switch
+pub mod Labels
+pub mod FileBits
+pub mod Commands
+pub mod Fcntl
+pub mod FileCalls
 from std.Path use refl
 from Link use Linked, join
 from Routes use cwd
+from FileBits use compiled
 use A64Adapters.Slots as S
 use A64Adapters.Routes as R
 
@@ -58,3 +65,9 @@ chown = join S.slot14 29 0x63c 54 _ (omega, omega, omega) refl refl R.chown
 
 pub lchown : Linked S.slot15 27 0x63c 54 (λ x. (cwd, x 0, x 1, x 2, 256, 0))
 lchown = join S.slot15 27 0x63c 54 _ (omega, omega, omega) refl refl R.lchown
+
+pub open_call : Linked S.slot16 30 0x71c 56 (λ x. (cwd, x 0, compiled (x 1), x 2, 0, 0))
+open_call = join S.slot16 30 0x71c 56 _ (omega, omega, omega) refl refl R.open_call
+
+pub openat : Linked S.slot17 32 0x83c 56 (λ x. (x 0, x 1, compiled (x 2), x 3, 0, 0))
+openat = join S.slot17 32 0x83c 56 _ (omega, omega, omega) refl refl R.openat

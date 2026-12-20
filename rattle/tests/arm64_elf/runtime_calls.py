@@ -104,10 +104,25 @@ def mutations(sites):
 
 # Fixed order of the reviewed obligations in A64Adapters.Lib. Rattle's
 # runtime emits every one on an incremental link, regardless of its main.
-ADAPTER_NAMES = (
+ROUTE_NAMES = (
     "pipe", "eventfd", "inotify_init", "getpgrp", "access", "mkdir", "rename", "link",
     "symlink", "readlink", "mknod", "chmod", "unlink", "rmdir", "chown", "lchown",
+    "open", "openat",
 )
+DISPATCH_NAMES = ROUTE_NAMES + (
+    "openat2", "dup2",
+    "stat", "lstat", "fstat", "newfstatat",
+    "getdents", "utime", "utimes", "futimesat",
+    "epoll_create", "epoll_wait", "epoll_ctl_add", "epoll_ctl_del",
+    "epoll_ctl_mod", "time", "fcntl_dupfd", "fcntl_getfd",
+    "fcntl_setfd", "fcntl_getfl", "fcntl_getlk", "fcntl_setlk",
+    "fcntl_setlkw", "fcntl_ofd_getlk", "fcntl_ofd_setlk", "fcntl_ofd_setlkw",
+    "fcntl_dupfd_cloexec", "fcntl_setpipe_sz", "fcntl_getpipe_sz", "fcntl_add_seals",
+    "fcntl_get_seals", "poll", "select", "epoll_pwait",
+    "epoll_pwait2",
+)
+
+FCNTL_NAMES = tuple(name for name in DISPATCH_NAMES if name.startswith("fcntl_"))
 
 
 def adapter_slots(sites):

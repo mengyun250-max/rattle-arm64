@@ -6,6 +6,7 @@ from std.Path use refl, ◌≡◌
 from A64.Word use W, wrap
 from A64.Machine use State, Bank, Next, Svc
 from A64.Flags use Flags
+from A64Adapters.FileBits use compiled
 from A64Adapters.Motion use entry, base, run, stopped, response, unwind
 
 abbrev pub Args : Type 0
@@ -76,3 +77,9 @@ chown s lr = (refl, refl, refl, refl, refl, refl, refl, refl, λ raw mem f. refl
 
 pub lchown : Route 94 27 0x63c 54 (λ x. (cwd, x 0, x 1, x 2, 256, 0))
 lchown s lr = (refl, refl, refl, refl, refl, refl, refl, refl, λ raw mem f. refl)
+
+pub open_call : Route 2 30 0x71c 56 (λ x. (cwd, x 0, compiled (x 1), x 2, 0, 0))
+open_call s lr = (refl, refl, refl, refl, refl, refl, refl, refl, λ raw mem f. refl)
+
+pub openat : Route 257 32 0x83c 56 (λ x. (x 0, x 1, compiled (x 2), x 3, 0, 0))
+openat s lr = (refl, refl, refl, refl, refl, refl, refl, refl, λ raw mem f. refl)

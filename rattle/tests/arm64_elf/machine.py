@@ -623,9 +623,9 @@ def adapter_image(code, case, target, span):
 
 
 def adapter_input(elf):
-    from runtime_calls import ADAPTER_NAMES, adapter_slots, resolve
+    from runtime_calls import DISPATCH_NAMES, adapter_slots, resolve
     symbols = list(function_symbols(elf))
-    target, sites = resolve(symbols, ADAPTER_NAMES)
+    target, sites = resolve(symbols, DISPATCH_NAMES)
     span, = (size for name, _, size in symbols if name == "__a64_compat")
     if span != 3192:
         raise ValueError("unexpected __a64_compat layout for this revision")
@@ -637,7 +637,7 @@ def adapter_input(elf):
 
 def verify_adapters(path, work, report, negative):
     """Prove concrete wrapper-to-kernel routes in the full incremental ELF."""
-    from runtime_calls import ADAPTER_NAMES, TABLES
+    from runtime_calls import DISPATCH_NAMES, FCNTL_NAMES, ROUTE_NAMES, TABLES
     if report and report.exists() and path.samefile(report):
         raise ValueError("report must not replace an input")
     elf = path.read_bytes()
@@ -646,38 +646,55 @@ def verify_adapters(path, work, report, negative):
     table = adapter_image(code, case, target, span)
     (src / "Image.antt").write_text(table, encoding="utf-8")
     (src / "Slots.antt").write_text(slots, encoding="utf-8")
+    routes = {"open_call" if name == "open" else name for name in ROUTE_NAMES}
+    models = sorted({site["model"] for site in sites})
     required = {
-        "A64Adapters": set(ADAPTER_NAMES),
+        "A64Adapters": routes,
         "A64Adapters.Image": {"file", "image", "target", "length", "span"},
         "A64Adapters.Slots": {f"slot{k}" for k in range(len(sites))},
         "A64Adapters.Motion": {"layout", "backed", "instr", "response", "unwind", "stack"},
-        "A64Adapters.Routes": set(ADAPTER_NAMES) | {"Route"},
+        "A64Adapters.Routes": routes | {"Route"},
+        "A64Adapters.Switch": {f"model{n}" for n in models},
+        "A64Adapters.Labels": {f"via_{name}" for name in DISPATCH_NAMES},
+        "A64Adapters.Commands": set(FCNTL_NAMES) | {"epoll_ctl_add", "epoll_ctl_del", "epoll_ctl_mod"},
+        "A64Adapters.FileBits": {"fields", "inverse", "agrees", "correct"},
+        "A64Adapters.Fcntl": {n[6:] for n in FCNTL_NAMES} | {"apply", "flags", "output"},
+        "A64Adapters.FileCalls": set(FCNTL_NAMES) | {"service", "Linked", "join"},
         "A64Adapters.Bridge": {"service", "Resumed", "Service"},
         "A64Adapters.Link": {"join", "Linked"},
     }
-    result = check_tree(src, required)
-    print(f"AnTT accepted {len(sites)} compatibility routes through __a64_compat "
-          f"at {target:#x} to SVC and conditional return", flush=True)
+    result = check_tree(src, required, ["nat", "char", "string"])
+    print(f"AnTT accepted {len(sites)} dispatches ({len(models)} models) in __a64_compat "
+          f"at {target:#x}, {len(routes)} routes and {len(FCNTL_NAMES)} fcntl commands "
+          "to SVC and conditional return", flush=True)
     rejected = []
     if negative:
-        # Change #59 in pipe, then change the UBFIZ shift common to rmdir
-        # and unlink. The zero flag in unlink must be unaffected.
-        for rel, xor, name in ((0x9e0, 32, "pipe"), (0x654, 0xf0000, "rmdir")):
+        # Mutate actual bytes independently. The shared UBFIZ change must
+        # spare unlink. The ORR change affects only successful F_GETFL.
+        for rel, xor, module, name in (
+            (0x9e0, 32, "Routes", "pipe"),
+            (0x654, 0xf0000, "Routes", "rmdir"),
+            (0x700, 32, "Routes", "open_call"),
+            (0x78c, 1, "Fcntl", "getfl"),
+            (0x324, 32, "Switch", "model72"),
+        ):
             offset = target + rel
             changed = Image(code.size, dict(code.words))
             word = int.from_bytes(code.words[offset], "little") ^ xor
             changed.words[offset] = word.to_bytes(4, "little")
             (src / "Image.antt").write_text(adapter_image(changed, case, target, span), encoding="utf-8")
-            failures = expect_mismatch(src, "A64Adapters.Routes")
+            failures = expect_mismatch(src, f"A64Adapters.{module}")
             if set(failures) != {name}:
                 raise ValueError(f"expected only the {name} route to fail, got {failures}")
-            rejected.append(dict(offset=offset, xor=xor, failures=failures))
+            rejected.append(dict(offset=offset, xor=xor, module=module, failures=failures))
             print(f"AnTT rejected the change at {offset:#x} specifically in {name}", flush=True)
     if report:
         result["arm64_adapters"] = dict(
             entry=case.entry, sha256=hashlib.sha256(elf).hexdigest(), file_size=len(elf),
             metadata_sha256=TABLES, sites=sites, target=target, span=span, load_bias=0x4000,
-            routes=list(ADAPTER_NAMES), image_sha256=hashlib.sha256(table.encode()).hexdigest(),
+            dispatch_names=list(DISPATCH_NAMES), dispatch_models=models,
+            routes=list(ROUTE_NAMES), fcntl_commands=list(FCNTL_NAMES),
+            image_sha256=hashlib.sha256(table.encode()).hexdigest(),
             slots_sha256=hashlib.sha256(slots.encode()).hexdigest(),
             rejected_mutations=rejected,
         )

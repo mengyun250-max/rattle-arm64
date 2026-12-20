@@ -1,0 +1,221 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Check every named wrapper independently, including shared syscall model
+-- numbers with different width masks. Only the dispatcher runs here. For
+-- proofs that go beyond a label, see the individual linked route theorems.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌
+from std.Bool use true
+from std.Path use refl, ◌≡◌, ◌∙◌
+from A64.Machine use State, Bank, Map, Next, run
+from A64.MovePlan use count
+from A64.Script use bias
+from A64.Flags use cmp
+from A64Calls.Arguments use prefix, arg
+from A64Calls.Sites use Site, checked, bind
+from A64Calls.Stack use Room
+from A64Calls.Frame use start, open_at
+from A64Calls.Slices use Fetched
+from A64Calls.Spill use saved, entered
+from A64Calls.Compat use jumped, caller
+from A64Adapters.Image use image, target
+from A64Adapters.Motion use base
+from A64Adapters.Bridge use mapped
+from A64Adapters.Link use InText
+from A64Adapters.Switch use Case, arrival
+use A64Adapters.Motion as Motion
+use A64Adapters.Switch as Switch
+use A64Adapters.Slots as S
+
+abbrev pub Bound : Site → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+Bound q model mask ticks off rhs word =
+    InText q × (checked image target q ≡ true) × (q.number ≡ 65535) ×
+    (q.model ≡ model) × (q.mask ≡ mask) × Case model ticks off rhs word ×
+    ((m : Map) (s : State) (v : Bank) (b : ℕ) → s.pc ≡ bias + q.offset →
+    Room (mapped m) b → m.low + 32 ≤ b → s.sp ≡ b + 192 →
+    let env = mapped m in
+    (z : State) × (run env (count (prefix mask 6)) s ≡ Next z) ×
+    (z.sp ≡ s.sp) × (z.mem ≡ s.mem) × ((i : ℕ) → z.r i ≡ arg mask 6 s.r i) ×
+    Fetched env b (open_at b z v) start × ((saved b z v).ok ≡ true) ×
+    (let w = entered b z v in
+     let t = jumped env w model target in
+     let u = arrival w model (t.r 30) ticks in
+     (run env 2 w ≡ Next t) × (t.pc ≡ base) × (t.r 6 ≡ model) ×
+     (Motion.run ticks t ≡ Next u) × (u.pc ≡ base + off) × (u.nzcv ≡ cmp model rhs) ×
+     (u.r 30 ≡ bias + caller q.offset mask + 4) × (u.r 18 ≡ s.r 18) ×
+     (u.r 0 ≡ arg mask 6 s.r 0) × (u.r 1 ≡ arg mask 6 s.r 1) ×
+     (u.r 2 ≡ arg mask 6 s.r 2) × (u.r 3 ≡ arg mask 6 s.r 3) ×
+     (u.r 4 ≡ arg mask 6 s.r 4) × (u.r 5 ≡ arg mask 6 s.r 5) × (u.mem ≡ t.mem)))
+
+pub check : (q : Site) (ticks off rhs word : ℕ) →
+    InText q → checked image target q ≡ true → q.number ≡ 65535 →
+    Case q.model ticks off rhs word → Bound q q.model q.mask ticks off rhs word
+check q ticks off rhs word text ok special arm =
+    (text, ok, special, refl, refl, arm, λ m s v b pc room spare top.
+        let abi = (bind image target q ok).1 (mapped m) refl text.2 in
+        let body = abi.2 special (omega) s v b pc room top in
+        let call = body.9 in
+        let w = entered b body.0 v in
+        let t = jumped (mapped m) w q.model target in
+        let r = arm.2 w (t.r 30) in
+        (body.0, body.1, body.2, body.3, body.5, body.6, body.7,
+         (call.0, call.1, call.2, r.0, r.1, r.2, r.16 ∙ call.3, r.15 ∙ call.6,
+          r.3 ∙ call.7 0 (omega), r.4 ∙ call.7 1 (omega), r.5 ∙ call.7 2 (omega),
+          r.6 ∙ call.7 3 (omega), r.7 ∙ call.7 4 (omega), r.8 ∙ call.7 5 (omega), r.18)))
+
+pub via_pipe : Bound S.slot0 22 0 17 0x9dc 22 0xaa0a03e0
+via_pipe = check S.slot0 17 0x9dc 22 0xaa0a03e0 (omega, omega, omega) refl refl Switch.model22
+
+pub via_eventfd : Bound S.slot1 284 1 18 0x9b8 284 0xaa0a03e0
+via_eventfd = check S.slot1 18 0x9b8 284 0xaa0a03e0 (omega, omega, omega) refl refl Switch.model284
+
+pub via_inotify_init : Bound S.slot2 253 0 17 0x994 253 0xaa1f03e0
+via_inotify_init = check S.slot2 17 0x994 253 0xaa1f03e0 (omega, omega, omega) refl refl Switch.model253
+
+pub via_getpgrp : Bound S.slot3 111 0 19 0x3d8 111 0xaa1f03e0
+via_getpgrp = check S.slot3 19 0x3d8 111 0xaa1f03e0 (omega, omega, omega) refl refl Switch.model111
+
+pub via_access : Bound S.slot4 21 2 19 0x5c0 21 0x92800c60
+via_access = check S.slot4 19 0x5c0 21 0x92800c60 (omega, omega, omega) refl refl Switch.model21
+
+pub via_mkdir : Bound S.slot5 83 2 19 0x448 83 0x92800c60
+via_mkdir = check S.slot5 19 0x448 83 0x92800c60 (omega, omega, omega) refl refl Switch.model83
+
+pub via_rename : Bound S.slot6 82 0 17 0x7e8 82 0x92800c60
+via_rename = check S.slot6 17 0x7e8 82 0x92800c60 (omega, omega, omega) refl refl Switch.model82
+
+pub via_link : Bound S.slot7 86 0 19 0x5f4 86 0x92800c60
+via_link = check S.slot7 19 0x5f4 86 0x92800c60 (omega, omega, omega) refl refl Switch.model86
+
+pub via_symlink : Bound S.slot8 88 0 19 0x970 88 0xaa0a03e0
+via_symlink = check S.slot8 19 0x970 88 0xaa0a03e0 (omega, omega, omega) refl refl Switch.model88
+
+pub via_readlink : Bound S.slot9 89 4 21 0x1d4 89 0x92800c60
+via_readlink = check S.slot9 21 0x1d4 89 0x92800c60 (omega, omega, omega) refl refl Switch.model89
+
+pub via_mknod : Bound S.slot10 133 6 19 0x47c 133 0x92800c60
+via_mknod = check S.slot10 19 0x47c 133 0x92800c60 (omega, omega, omega) refl refl Switch.model133
+
+pub via_chmod : Bound S.slot11 90 2 17 0x69c 90 0x92800c60
+via_chmod = check S.slot11 17 0x69c 90 0x92800c60 (omega, omega, omega) refl refl Switch.model90
+
+pub via_unlink : Bound S.slot12 87 0 18 0x648 84 0x92800c60
+via_unlink = check S.slot12 18 0x648 84 0x92800c60 (omega, omega, omega) refl refl Switch.model87
+
+pub via_rmdir : Bound S.slot13 84 0 18 0x648 84 0x92800c60
+via_rmdir = check S.slot13 18 0x648 84 0x92800c60 (omega, omega, omega) refl refl Switch.model84
+
+pub via_chown : Bound S.slot14 92 6 20 0x61c 94 0x92800c60
+via_chown = check S.slot14 20 0x61c 94 0x92800c60 (omega, omega, omega) refl refl Switch.model92
+
+pub via_lchown : Bound S.slot15 94 6 18 0x61c 94 0x92800c60
+via_lchown = check S.slot15 18 0x61c 94 0x92800c60 (omega, omega, omega) refl refl Switch.model94
+
+pub via_open : Bound S.slot16 2 6 17 0x6ec 2 0xd34efd28
+via_open = check S.slot16 17 0x6ec 2 0xd34efd28 (omega, omega, omega) refl refl Switch.model2
+
+pub via_openat : Bound S.slot17 257 13 19 0x80c 257 0xd34efd88
+via_openat = check S.slot17 19 0x80c 257 0xd34efd88 (omega, omega, omega) refl refl Switch.model257
+
+pub via_openat2 : Bound S.slot18 437 1 20 0x844 437 0xb40017cc
+via_openat2 = check S.slot18 20 0x844 437 0xb40017cc (omega, omega, omega) refl refl Switch.model437
+
+pub via_dup2 : Bound S.slot19 33 3 21 0x88 33 0x6b09015f
+via_dup2 = check S.slot19 21 0x88 33 0x6b09015f (omega, omega, omega) refl refl Switch.model33
+
+pub via_stat : Bound S.slot20 4 0 20 0x410 6 0x92800c60
+via_stat = check S.slot20 20 0x410 6 0x92800c60 (omega, omega, omega) refl refl Switch.model4
+
+pub via_lstat : Bound S.slot21 6 0 20 0x410 6 0x92800c60
+via_lstat = check S.slot21 20 0x410 6 0x92800c60 (omega, omega, omega) refl refl Switch.model6
+
+pub via_fstat : Bound S.slot22 5 1 17 0x794 5 0xaa0a03e0
+via_fstat = check S.slot22 17 0x794 5 0xaa0a03e0 (omega, omega, omega) refl refl Switch.model5
+
+pub via_newfstatat : Bound S.slot23 262 9 18 0xa40 262 0xaa0a03e0
+via_newfstatat = check S.slot23 18 0xa40 262 0xaa0a03e0 (omega, omega, omega) refl refl Switch.model262
+
+pub via_getdents : Bound S.slot24 78 5 19 0x330 78 0xaa0a03e0
+via_getdents = check S.slot24 19 0x330 78 0xaa0a03e0 (omega, omega, omega) refl refl Switch.model78
+
+pub via_utime : Bound S.slot25 132 0 18 0x4b4 261 0x9a890188
+via_utime = check S.slot25 18 0x4b4 261 0x9a890188 (omega, omega, omega) refl refl Switch.model132
+
+pub via_utimes : Bound S.slot26 235 0 20 0x4b4 261 0x9a890188
+via_utimes = check S.slot26 20 0x4b4 261 0x9a890188 (omega, omega, omega) refl refl Switch.model235
+
+pub via_futimesat : Bound S.slot27 261 1 22 0x4b4 261 0x9a890188
+via_futimesat = check S.slot27 22 0x4b4 261 0x9a890188 (omega, omega, omega) refl refl Switch.model261
+
+pub via_epoll_create : Bound S.slot28 213 1 19 0x6c0 213 0x7100055f
+via_epoll_create = check S.slot28 19 0x6c0 213 0x7100055f (omega, omega, omega) refl refl Switch.model213
+
+pub via_epoll_wait : Bound S.slot29 232 13 21 0xe8 232 0xb26593e8
+via_epoll_wait = check S.slot29 21 0xe8 232 0xb26593e8 (omega, omega, omega) refl refl Switch.model232
+
+pub via_epoll_ctl_add : Bound S.slot30 233 7 17 0xa00 233 0xf100093f
+via_epoll_ctl_add = check S.slot30 17 0xa00 233 0xf100093f (omega, omega, omega) refl refl Switch.model233
+
+pub via_epoll_ctl_del : Bound S.slot31 233 7 17 0xa00 233 0xf100093f
+via_epoll_ctl_del = check S.slot31 17 0xa00 233 0xf100093f (omega, omega, omega) refl refl Switch.model233
+
+pub via_epoll_ctl_mod : Bound S.slot32 233 7 17 0xa00 233 0xf100093f
+via_epoll_ctl_mod = check S.slot32 17 0xa00 233 0xf100093f (omega, omega, omega) refl refl Switch.model233
+
+pub via_time : Bound S.slot33 201 0 17 0x8b0 201 0xaa1f03e0
+via_time = check S.slot33 17 0x8b0 201 0xaa1f03e0 (omega, omega, omega) refl refl Switch.model201
+
+pub via_fcntl_dupfd : Bound S.slot34 72 7 17 0x724 72 0xf100113f
+via_fcntl_dupfd = check S.slot34 17 0x724 72 0xf100113f (omega, omega, omega) refl refl Switch.model72
+
+pub via_fcntl_getfd : Bound S.slot35 72 3 17 0x724 72 0xf100113f
+via_fcntl_getfd = check S.slot35 17 0x724 72 0xf100113f (omega, omega, omega) refl refl Switch.model72
+
+pub via_fcntl_setfd : Bound S.slot36 72 7 17 0x724 72 0xf100113f
+via_fcntl_setfd = check S.slot36 17 0x724 72 0xf100113f (omega, omega, omega) refl refl Switch.model72
+
+pub via_fcntl_getfl : Bound S.slot37 72 3 17 0x724 72 0xf100113f
+via_fcntl_getfl = check S.slot37 17 0x724 72 0xf100113f (omega, omega, omega) refl refl Switch.model72
+
+pub via_fcntl_getlk : Bound S.slot38 72 3 17 0x724 72 0xf100113f
+via_fcntl_getlk = check S.slot38 17 0x724 72 0xf100113f (omega, omega, omega) refl refl Switch.model72
+
+pub via_fcntl_setlk : Bound S.slot39 72 3 17 0x724 72 0xf100113f
+via_fcntl_setlk = check S.slot39 17 0x724 72 0xf100113f (omega, omega, omega) refl refl Switch.model72
+
+pub via_fcntl_setlkw : Bound S.slot40 72 3 17 0x724 72 0xf100113f
+via_fcntl_setlkw = check S.slot40 17 0x724 72 0xf100113f (omega, omega, omega) refl refl Switch.model72
+
+pub via_fcntl_ofd_getlk : Bound S.slot41 72 3 17 0x724 72 0xf100113f
+via_fcntl_ofd_getlk = check S.slot41 17 0x724 72 0xf100113f (omega, omega, omega) refl refl Switch.model72
+
+pub via_fcntl_ofd_setlk : Bound S.slot42 72 3 17 0x724 72 0xf100113f
+via_fcntl_ofd_setlk = check S.slot42 17 0x724 72 0xf100113f (omega, omega, omega) refl refl Switch.model72
+
+pub via_fcntl_ofd_setlkw : Bound S.slot43 72 3 17 0x724 72 0xf100113f
+via_fcntl_ofd_setlkw = check S.slot43 17 0x724 72 0xf100113f (omega, omega, omega) refl refl Switch.model72
+
+pub via_fcntl_dupfd_cloexec : Bound S.slot44 72 7 17 0x724 72 0xf100113f
+via_fcntl_dupfd_cloexec = check S.slot44 17 0x724 72 0xf100113f (omega, omega, omega) refl refl Switch.model72
+
+pub via_fcntl_setpipe_sz : Bound S.slot45 72 7 17 0x724 72 0xf100113f
+via_fcntl_setpipe_sz = check S.slot45 17 0x724 72 0xf100113f (omega, omega, omega) refl refl Switch.model72
+
+pub via_fcntl_getpipe_sz : Bound S.slot46 72 3 17 0x724 72 0xf100113f
+via_fcntl_getpipe_sz = check S.slot46 17 0x724 72 0xf100113f (omega, omega, omega) refl refl Switch.model72
+
+pub via_fcntl_add_seals : Bound S.slot47 72 7 17 0x724 72 0xf100113f
+via_fcntl_add_seals = check S.slot47 17 0x724 72 0xf100113f (omega, omega, omega) refl refl Switch.model72
+
+pub via_fcntl_get_seals : Bound S.slot48 72 3 17 0x724 72 0xf100113f
+via_fcntl_get_seals = check S.slot48 17 0x724 72 0xf100113f (omega, omega, omega) refl refl Switch.model72
+
+pub via_poll : Bound S.slot49 7 6 17 0xa94 7 0x5289ba68
+via_poll = check S.slot49 17 0xa94 7 0x5289ba68 (omega, omega, omega) refl refl Switch.model7
+
+pub via_select : Bound S.slot50 23 1 19 0x8e4 23 0xb400150e
+via_select = check S.slot50 19 0x8e4 23 0xb400150e (omega, omega, omega) refl refl Switch.model23
+
+pub via_epoll_pwait : Bound S.slot51 281 13 20 0x4ec 281 0xb26593e8
+via_epoll_pwait = check S.slot51 20 0x4ec 281 0xb26593e8 (omega, omega, omega) refl refl Switch.model281
+
+pub via_epoll_pwait2 : Bound S.slot52 441 5 22 0x21c 441 0xb26593e8
+via_epoll_pwait2 = check S.slot52 22 0x21c 441 0xb26593e8 (omega, omega, omega) refl refl Switch.model441

@@ -1,0 +1,147 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- For the commands admitted by Rattle, argument 1 is never F_SETFL.
+-- F_GETFL changes the returned flags only for a nonnegative result.
+from Prim.Native.Nat use ℕ, bit_and, bit_or, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌<◌
+from native.Bool use eqb, ltb
+from native.Bits use bit_laws
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.Path use refl, ap, sym, fun_ext, subst, ◌≡◌, ◌∙◌
+from A64.Word use W, H, wrap
+from A64.Flags use Flags
+from A64.Decode use set
+from A64.Machine use State, Result, Bank, put, Next, Svc
+from A64Adapters.Motion use entry, run, base, stopped, response
+from A64Adapters.Routes use registers
+from A64Adapters.FileBits use swap, compiled, correct, insert
+
+abbrev pub before : State → ℕ → State
+before s cmd = record s { r = put s.r 1 cmd }
+
+pub unchanged : (s : State) (cmd : ℕ) → s.r 1 ≡ cmd → before s cmd ≡ s
+unchanged s cmd equal =
+    let bank : put s.r 1 cmd ≡ s.r = fun_ext (λ i. grind_qf) in
+    ap (λ r. record s { r = r }) bank
+
+abbrev pub success : ℕ → ℕ → Bool
+success cmd raw = eqb cmd 3 && ltb raw H
+
+abbrev pub output : ℕ → ℕ → ℕ
+output cmd raw = cond (success cmd raw) (swap raw) raw
+
+abbrev pub cost : ℕ → ℕ → ℕ
+cost cmd raw = cond (eqb cmd 3) (cond (ltb raw H) 15 7) 6
+
+abbrev state : State → Result → State
+state s (Next t) = t
+state s _ = s
+
+abbrev pub resumed : State → ℕ → ℕ → Bank → Flags → State
+resumed t cmd raw mem f =
+    let u = response t raw mem f in
+    state u (run (cost cmd raw) u)
+
+abbrev pub Outcome : State → ℕ → ℕ → ℕ → Bank → Flags → Type 0
+Outcome t cmd lr raw mem f =
+    let u = resumed t cmd raw mem f in
+    (run (cost cmd raw) (response t raw mem f) ≡ Next u) × (u.pc ≡ lr) ×
+    (u.sp ≡ wrap (t.sp + 32)) × (u.r 0 ≡ output cmd raw) ×
+    (u.r 18 ≡ t.r 18) × (u.mem ≡ mem)
+
+abbrev pub Service : State → ℕ → ℕ → Type 0
+Service s cmd lr =
+    let init = entry s 72 lr in
+    let t = stopped init 27 in
+    (run 27 init ≡ Svc 0 t) × (t.pc ≡ base + 0x760) × (t.r 8 ≡ 25) ×
+    (registers t ≡ (s.r 0, cmd, s.r 2, 0, 0, 0)) ×
+    (t.sp ≡ wrap (s.sp + W - 32)) × (t.mem ≡ s.mem) ×
+    (t.r 18 ≡ s.r 18) × (t.r 30 ≡ lr) ×
+    ((raw : ℕ) (mem : Bank) (f : Flags) → raw < W → Outcome t cmd lr raw mem f)
+
+abbrev pub Exact : ℕ → Type 0
+Exact cmd = (s : State) (lr : ℕ) → Service (before s cmd) cmd lr
+
+pub apply : (cmd : ℕ) → Exact cmd → (s : State) (lr : ℕ) → s.r 1 ≡ cmd → Service s cmd lr
+apply cmd checked s lr same = subst (λ u. Service u cmd lr) (unchanged s cmd same) (checked s lr)
+
+pub dupfd : Exact 0
+dupfd s lr = (refl, refl, refl, refl, refl, refl, refl, refl,
+    λ raw mem f fits. (refl, refl, refl, refl, refl, refl))
+
+-- For F_GETFL the sign test uses bit 63 of the raw kernel result.
+-- The data dependencies in BFI use the original raw result twice.
+pub flags : (raw : ℕ) → raw < H →
+    bit_or
+        (insert (bit_and (bit_and raw 0x7fffffffffffffff) 0xfffffffffffc3fff) (raw / 16384))
+        (bit_and (raw / 4) 0xc000) ≡ swap raw
+flags raw ok =
+    let clear : bit_and raw 0x7fffffffffffffff ≡ raw = grind bit_laws in
+    rw clear (correct raw)
+
+pub getfl : Exact 3
+getfl s lr = (refl, refl, refl, refl, refl, refl, refl, refl, after)
+  where
+    t : State
+    t = stopped (entry (before s 3) 72 lr) 27
+
+    after : (raw : ℕ) (mem : Bank) (f : Flags) → raw < W → Outcome t 3 lr raw mem f
+    after raw mem f valid = split (ltb raw H) refl
+      where
+        split : (b : Bool) → ltb raw H ≡ b → Outcome t 3 lr raw mem f
+        split true ok =
+            let sign : set raw 63 ≡ false = grind_qf in
+            rw (ok, sign) (refl, refl, refl, flags raw (grind_qf), refl, refl)
+        split false err =
+            let sign : set raw 63 ≡ true = grind_qf in
+            rw (err, sign) (refl, refl, refl, refl, refl, refl)
+
+pub getfd : Exact 1
+getfd s lr = (refl, refl, refl, refl, refl, refl, refl, refl,
+    λ raw mem f fits. (refl, refl, refl, refl, refl, refl))
+
+pub setfd : Exact 2
+setfd s lr = (refl, refl, refl, refl, refl, refl, refl, refl,
+    λ raw mem f fits. (refl, refl, refl, refl, refl, refl))
+
+pub getlk : Exact 5
+getlk s lr = (refl, refl, refl, refl, refl, refl, refl, refl,
+    λ raw mem f fits. (refl, refl, refl, refl, refl, refl))
+
+pub setlk : Exact 6
+setlk s lr = (refl, refl, refl, refl, refl, refl, refl, refl,
+    λ raw mem f fits. (refl, refl, refl, refl, refl, refl))
+
+pub setlkw : Exact 7
+setlkw s lr = (refl, refl, refl, refl, refl, refl, refl, refl,
+    λ raw mem f fits. (refl, refl, refl, refl, refl, refl))
+
+pub ofd_getlk : Exact 36
+ofd_getlk s lr = (refl, refl, refl, refl, refl, refl, refl, refl,
+    λ raw mem f fits. (refl, refl, refl, refl, refl, refl))
+
+pub ofd_setlk : Exact 37
+ofd_setlk s lr = (refl, refl, refl, refl, refl, refl, refl, refl,
+    λ raw mem f fits. (refl, refl, refl, refl, refl, refl))
+
+pub ofd_setlkw : Exact 38
+ofd_setlkw s lr = (refl, refl, refl, refl, refl, refl, refl, refl,
+    λ raw mem f fits. (refl, refl, refl, refl, refl, refl))
+
+pub dupfd_cloexec : Exact 1030
+dupfd_cloexec s lr = (refl, refl, refl, refl, refl, refl, refl, refl,
+    λ raw mem f fits. (refl, refl, refl, refl, refl, refl))
+
+pub setpipe_sz : Exact 1031
+setpipe_sz s lr = (refl, refl, refl, refl, refl, refl, refl, refl,
+    λ raw mem f fits. (refl, refl, refl, refl, refl, refl))
+
+pub getpipe_sz : Exact 1032
+getpipe_sz s lr = (refl, refl, refl, refl, refl, refl, refl, refl,
+    λ raw mem f fits. (refl, refl, refl, refl, refl, refl))
+
+pub add_seals : Exact 1033
+add_seals s lr = (refl, refl, refl, refl, refl, refl, refl, refl,
+    λ raw mem f fits. (refl, refl, refl, refl, refl, refl))
+
+pub get_seals : Exact 1034
+get_seals s lr = (refl, refl, refl, refl, refl, refl, refl, refl,
+    λ raw mem f fits. (refl, refl, refl, refl, refl, refl))

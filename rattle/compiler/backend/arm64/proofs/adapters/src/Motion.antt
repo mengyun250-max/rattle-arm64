@@ -1,19 +1,21 @@
 -- SPDX-License-Identifier: Apache-2.0
--- The scalar machine plus the two 32-bit field insertions used to
+-- The scalar machine plus the file flag conversion and halfword shifts used to
 -- construct flags in the unlinkat and fchownat paths. There are no user
 -- data accesses in this subset of the adapter. Bound every step by the
 -- __a64_compat symbol and do not grant any data-page permissions.
-from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌%◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use ℕ, bit_and, bit_or, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
 from native.Bool use leb, eqb
-from std.Bool use true, false, cond, ◌&&◌
+from std.Bool use true, false, cond, not, ◌&&◌
 from std.Path use refl, ◌≡◌
 from A64Adapters.Image use target, span, file, image, length
 from A64.Elf use layout_at, read64, va, filesz, memsz, address, readable
 from A64.Word use W, wrap
-from A64.Decode use matches, rd, rn
+from A64.Decode use matches, rd, rn, rm
 from A64.Machine use State, Map, Bank, Result, Next, Svc, Fault, assign, read, step, put
 from A64.Script use bias
 from A64.Flags use Flags
+from A64Adapters.FileBits use insert
+from A64.LogicalMask use valid, value
 
 pub layout : (layout_at file length (read64 file 24) (va file 2) (va file 3)
     (filesz file 3) (memsz file 3) ≡ true) ×
@@ -34,6 +36,27 @@ map = record { image = image; base = bias; low = 0; high = 0; extra = λ _ _. fa
 abbrev pub base : ℕ
 base = bias + target
 
+-- The exact 64-bit shift and BFI forms used by the C flag adapter.
+-- AND with SP as destination is intentionally outside this fragment.
+abbrev pub flags_word : State → ℕ → Result
+flags_word s w =
+    let d = rd w in
+    let x = read s.r (rn w) in
+    let y = read s.r (rm w) in
+    let f = w / 1024 % 8192 in
+    cond (matches w 0xfffffc00 0xd34efc00) (Next (assign s d (x / 16384))) (
+    cond (matches w 0xfffffc00 0xd342fc00) (Next (assign s d (x / 4))) (
+    cond (matches w 0xfffffc00 0xb3700400) (Next (assign s d (insert (read s.r d) x))) (
+    cond (matches w 0xff800000 0x92000000 && valid f && not (eqb d 31))
+        (Next (assign s d (bit_and x (value f)))) (
+    cond (matches w 0xffe0fc00 0xaa000000 && not (eqb (rn w) 31))
+        (Next (assign s d (bit_or x y))) (step map s)))))
+
+pub masks : (value (0x926eec00 / 1024 % 8192) ≡ 0xfffffffffffc3fff) ×
+    (value (0x92720400 / 1024 % 8192) ≡ 0xc000) ×
+    (value (0x9240f800 / 1024 % 8192) ≡ 0x7fffffffffffffff)
+masks = (refl, refl, refl)
+
 abbrev pub instr : State → Result
 instr s =
     let w = image (s.pc - bias) in
@@ -41,7 +64,7 @@ instr s =
     cond (leb base s.pc && leb (s.pc + 4) (base + span) && eqb (s.pc % 4) 0)
         (cond (matches w 0xfffffc00 0xd3777c00) (Next (assign s (rd w) (512 * u32)))
         (cond (matches w 0xfffffc00 0xd3787c00) (Next (assign s (rd w) (256 * u32)))
-        (step map s))) Fault
+        (flags_word s w))) Fault
 
 abbrev iterate : ℕ → Result → Result
 iterate zero r = r

@@ -1,0 +1,73 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Use the original Rattle linux/signatures command restrictions, not
+-- kernel command IDs recovered from the instructions being checked.
+from Prim.Native.Nat use ℕ, zero, suc
+from Prim.Native.String use String
+from std.List use List, [], ◌∷◌
+from std.Path use refl, ◌≡◌
+from RattleLinuxSignatures.Commands use commands
+
+abbrev Row : Type 0
+Row = String × (ℕ × List ℕ)
+
+abbrev get : ℕ → List Row → Row
+get _ [] = ("", (0, []))
+get zero (x ∷ xs) = x
+get (suc n) (x ∷ xs) = get n xs
+
+abbrev pub Declared : String → ℕ → ℕ → Type 0
+Declared name index number = get index commands ≡ (name, (1, [ number ]))
+
+pub epoll_ctl_add : Declared "epoll_ctl_add" 1 1
+epoll_ctl_add = refl
+
+pub epoll_ctl_del : Declared "epoll_ctl_del" 2 2
+epoll_ctl_del = refl
+
+pub epoll_ctl_mod : Declared "epoll_ctl_mod" 3 3
+epoll_ctl_mod = refl
+
+pub fcntl_dupfd : Declared "fcntl_dupfd" 21 0
+fcntl_dupfd = refl
+
+pub fcntl_getfd : Declared "fcntl_getfd" 22 1
+fcntl_getfd = refl
+
+pub fcntl_setfd : Declared "fcntl_setfd" 23 2
+fcntl_setfd = refl
+
+pub fcntl_getfl : Declared "fcntl_getfl" 24 3
+fcntl_getfl = refl
+
+pub fcntl_getlk : Declared "fcntl_getlk" 25 5
+fcntl_getlk = refl
+
+pub fcntl_setlk : Declared "fcntl_setlk" 26 6
+fcntl_setlk = refl
+
+pub fcntl_setlkw : Declared "fcntl_setlkw" 27 7
+fcntl_setlkw = refl
+
+pub fcntl_ofd_getlk : Declared "fcntl_ofd_getlk" 28 36
+fcntl_ofd_getlk = refl
+
+pub fcntl_ofd_setlk : Declared "fcntl_ofd_setlk" 29 37
+fcntl_ofd_setlk = refl
+
+pub fcntl_ofd_setlkw : Declared "fcntl_ofd_setlkw" 30 38
+fcntl_ofd_setlkw = refl
+
+pub fcntl_dupfd_cloexec : Declared "fcntl_dupfd_cloexec" 31 1030
+fcntl_dupfd_cloexec = refl
+
+pub fcntl_setpipe_sz : Declared "fcntl_setpipe_sz" 32 1031
+fcntl_setpipe_sz = refl
+
+pub fcntl_getpipe_sz : Declared "fcntl_getpipe_sz" 33 1032
+fcntl_getpipe_sz = refl
+
+pub fcntl_add_seals : Declared "fcntl_add_seals" 34 1033
+fcntl_add_seals = refl
+
+pub fcntl_get_seals : Declared "fcntl_get_seals" 35 1034
+fcntl_get_seals = refl

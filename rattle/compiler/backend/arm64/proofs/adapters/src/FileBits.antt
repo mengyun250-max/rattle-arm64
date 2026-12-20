@@ -1,0 +1,58 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- An independent arithmetic specification of arm64_linux/compat.c::flags.
+-- Swap bits [15:14] with [17:16]. Nothing else in the word changes.
+from Prim.Native.Nat use ℕ, bit_and, bit_or, ◌+◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌
+from native.Bits use bit_laws
+from std.Path use refl, ap, sym, ◌≡◌, ◌∙◌
+from A64.Word use W
+from A64.Patch use disjoint
+
+abbrev pub swap : ℕ → ℕ
+swap x = (x % W / 262144) * 262144 + (x / 16384 % 4) * 65536 +
+    (x / 65536 % 4) * 16384 + x % 16384
+
+pub fields : (x : ℕ) → x < W →
+    (swap x < W) × (swap x % 16384 ≡ x % 16384) ×
+    (swap x / 16384 % 4 ≡ x / 65536 % 4) × (swap x / 65536 % 4 ≡ x / 16384 % 4) ×
+    (swap x / 262144 ≡ x / 262144)
+fields x ok = (omega, omega, omega, omega, omega)
+
+pub inverse : (x : ℕ) → x < W → swap (swap x) ≡ x
+inverse x ok = omega
+
+abbrev pub source : ℕ → ℕ
+source x =
+    bit_or (bit_or (bit_and x 0xfffffffffffc3fff) (bit_and x 0xc000 * 4)) (bit_and x 0x30000 / 4)
+
+-- BFI Xd,Xn,#16,#2 clears the previous two bits in Rd before insertion.
+abbrev pub insert : ℕ → ℕ → ℕ
+insert d n = d % 65536 + n % 4 * 65536 + d / 262144 * 262144
+
+abbrev pub compiled : ℕ → ℕ
+compiled x = bit_or (insert (bit_and x 0xfffffffffffc3fff) (x / 16384)) (bit_and (x / 4) 0xc000)
+
+pub clear : (x : ℕ) →
+    bit_and x 0xfffffffffffc3fff ≡ (x % W / 262144) * 262144 + x % 16384
+clear x = grind bit_laws
+
+pub upper : (x : ℕ) →
+    bit_or (bit_and x 0xfffffffffffc3fff) (bit_and x 0xc000 * 4) ≡
+    insert (bit_and x 0xfffffffffffc3fff) (x / 16384)
+upper x =
+    let mask : bit_and x 0xc000 * 4 ≡ bit_and (x * 4) 0x30000 = grind bit_laws in
+    rw (mask, disjoint x 0xfffffffffffc3fff (x * 4) 0x30000 refl, clear x) (grind bit_laws)
+
+pub agrees : (x : ℕ) → source x ≡ compiled x
+agrees x =
+    let low : bit_and x 0x30000 / 4 ≡ bit_and (x / 4) 0xc000 = grind bit_laws in
+    rw (upper x, low) refl
+
+pub correct : (x : ℕ) → compiled x ≡ swap x
+correct x =
+    let a = insert (bit_and x 0xfffffffffffc3fff) (x / 16384) in
+    let keep : bit_and a 0xffffffffffff3fff ≡ a = rw (clear x) (grind bit_laws) in
+    let add : bit_or a (bit_and (x / 4) 0xc000) ≡ a + bit_and (x / 4) 0xc000 =
+            ap (λ z. bit_or z (bit_and (x / 4) 0xc000)) (sym keep) ∙
+            disjoint a 0xffffffffffff3fff (x / 4) 0xc000 refl ∙
+            ap (λ z. z + bit_and (x / 4) 0xc000) keep in
+    rw (add, clear x) (grind bit_laws)
