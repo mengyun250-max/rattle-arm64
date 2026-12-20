@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Modified for the ARMv8-A Android/Linux port.
 
 //! The command line.
 
@@ -52,7 +53,8 @@ options:
   --edition CRATE/YEAR      the edition of that crate's `.rs` files; before 2024, some temporaries
                             end later, and nothing else changes
   --env CRATE/NAME=VALUE    what `env!(\"NAME\")` gives in that crate
-  --target NAME             x86_64-linux or aarch64-macos (default: the host). Each crate has to
+  --target NAME             x86_64-linux, aarch64-linux, aarch64-android or aarch64-macos.
+                            Defaults to the host. Each crate has to
                             support it, and `cfg(target_arch)`, `cfg(target_os)` and
                             `cfg(target_vendor)` follow it. A step that writes code also needs
                             this compiler's assembler to encode it
@@ -523,6 +525,9 @@ impl<'a> Arguments<'a> {
     }
 
     fn check_image(&self) -> Result<(), String> {
+        if self.target.is_arm64_elf() && self.image.is_some() {
+            return Err(String::from("error: ARM64 ELF cannot join an x86-64 hosted image"));
+        }
         if self.image.is_some() && !matches!(self.step, Step::Link | Step::Verdict) {
             return Err(String::from("error: only `link` and `verdict` take an `--image`"));
         }

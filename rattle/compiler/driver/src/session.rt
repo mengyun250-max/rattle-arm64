@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Modified for the ARMv8-A Android/Linux port.
 
 //! A crate's inputs, and every result computed from them.
 
@@ -38,12 +39,6 @@ use pool::Pool;
 use resolve::{BuildTarget, Interface};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-
-/// The target that the `assembler` crate linked into this compiler encodes: the A64 one, which
-/// bootstrap/steps.sh puts in the x86 one's place for `RATTLE_TARGET=aarch64-macos`, says so.
-fn encoded_target() -> BuildTarget {
-    if Instruction::WRITES_A64 { BuildTarget::Arm64Macos } else { BuildTarget::X64Linux }
-}
 
 #[derive(Drop)]
 pub struct Session {
@@ -198,7 +193,11 @@ impl Session {
 
     /// Whether this compiler can write code for the target. It checks crates for any.
     pub fn can_encode(target: BuildTarget) -> bool {
-        target == encoded_target()
+        if Instruction::WRITES_A64 {
+            target.is_arm64_elf() || target == BuildTarget::Arm64Macos
+        } else {
+            target == BuildTarget::X64Linux
+        }
     }
 
     /// The buffers that another crate's passes have grown serve this one too.

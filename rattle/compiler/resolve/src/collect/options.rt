@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Modified for the ARMv8-A Android/Linux port.
 
 //! What a crate or a module says of itself, and the settings that follow from that.
 //!
@@ -47,10 +48,13 @@ impl Edition {
     }
 
     /// The edition fixes these, so a new compiler never makes an old crate claim another target.
-    /// A crate that names none is built for either, so its dependencies have to support both.
+    /// Unannotated crates are portable. Explicit target lists are still enforced.
     fn default_targets(self) -> Vec<BuildTarget> {
         match self {
-            Edition::Year2026 => vec![BuildTarget::X64Linux, BuildTarget::Arm64Macos],
+            Edition::Year2026 => vec![
+                BuildTarget::X64Linux, BuildTarget::Arm64Macos,
+                BuildTarget::Arm64Linux, BuildTarget::Arm64Android,
+            ],
         }
     }
 }
@@ -169,6 +173,10 @@ pub enum BuildTarget {
     X64Linux,
     /// Apple silicon, with macOS.
     Arm64Macos,
+    /// A freestanding Linux AArch64 ELF executable.
+    Arm64Linux,
+    /// Android's ARM64 ABI, also using the Linux kernel interface.
+    Arm64Android,
 }
 
 impl BuildTarget {
@@ -176,6 +184,8 @@ impl BuildTarget {
         match name {
             "x86_64-linux" => Some(BuildTarget::X64Linux),
             "aarch64-macos" => Some(BuildTarget::Arm64Macos),
+            "aarch64-linux" => Some(BuildTarget::Arm64Linux),
+            "aarch64-android" | "aarch64-linux-android" => Some(BuildTarget::Arm64Android),
             _ => None,
         }
     }
@@ -184,7 +194,13 @@ impl BuildTarget {
         match self {
             BuildTarget::X64Linux => "x86_64-linux",
             BuildTarget::Arm64Macos => "aarch64-macos",
+            BuildTarget::Arm64Linux => "aarch64-linux",
+            BuildTarget::Arm64Android => "aarch64-android",
         }
+    }
+
+    pub fn is_arm64_elf(self) -> bool {
+        matches!(self, BuildTarget::Arm64Linux | BuildTarget::Arm64Android)
     }
 
     /// What `cfg(target_arch = "..")` holds for.
@@ -192,6 +208,7 @@ impl BuildTarget {
         match self {
             BuildTarget::X64Linux => "x86_64",
             BuildTarget::Arm64Macos => "aarch64",
+            BuildTarget::Arm64Linux | BuildTarget::Arm64Android => "aarch64",
         }
     }
 
@@ -200,6 +217,8 @@ impl BuildTarget {
         match self {
             BuildTarget::X64Linux => "linux",
             BuildTarget::Arm64Macos => "macos",
+            BuildTarget::Arm64Linux => "linux",
+            BuildTarget::Arm64Android => "android",
         }
     }
 
@@ -208,6 +227,7 @@ impl BuildTarget {
         match self {
             BuildTarget::X64Linux => "unknown",
             BuildTarget::Arm64Macos => "apple",
+            BuildTarget::Arm64Linux | BuildTarget::Arm64Android => "unknown",
         }
     }
 }
@@ -450,6 +470,8 @@ impl Encode for BuildTarget {
         match self {
             BuildTarget::X64Linux => 0u8.encode(out),
             BuildTarget::Arm64Macos => 1u8.encode(out),
+            BuildTarget::Arm64Linux => 2u8.encode(out),
+            BuildTarget::Arm64Android => 3u8.encode(out),
         }
     }
 
@@ -458,6 +480,8 @@ impl Encode for BuildTarget {
         match u8::decode(input)? {
             0 => Ok(BuildTarget::X64Linux),
             1 => Ok(BuildTarget::Arm64Macos),
+            2 => Ok(BuildTarget::Arm64Linux),
+            3 => Ok(BuildTarget::Arm64Android),
             _ => Err(input.error(DecodeErrorKind::InvalidValue)),
         }
     }

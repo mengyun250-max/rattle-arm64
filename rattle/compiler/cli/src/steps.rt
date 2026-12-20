@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Modified for the ARMv8-A Android/Linux port.
 
 //! What each step reads and writes.
 
@@ -185,6 +186,9 @@ pub fn shims(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String> {
 /// links its object itself, whose foreign functions are undefined `_name` symbols.
 #[unconfined]
 pub fn imports(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String> {
+    if arguments.target.is_arm64_elf() {
+        return Err(String::from("error: imports generates an x86-64 image, incompatible with ARM64 ELF"));
+    }
     if arguments.target == BuildTarget::Arm64Macos {
         return Err(format!(
             "error: `imports` makes an ELF image's table, and {} has no image: `ld` links the \

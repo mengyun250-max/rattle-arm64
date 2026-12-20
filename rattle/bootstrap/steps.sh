@@ -34,8 +34,8 @@ root() {
 assembler() {
   case ${RATTLE_TARGET:-x86_64-linux} in
     x86_64-linux) echo compiler/backend/x86/assembler ;;
-    aarch64-macos) echo compiler/backend/arm64/assembler ;;
-    *) echo "error: RATTLE_TARGET is x86_64-linux or aarch64-macos, not $RATTLE_TARGET" >&2; exit 2 ;;
+    aarch64-macos|aarch64-android|aarch64-linux) echo compiler/backend/arm64/assembler ;;
+    *) echo "error: RATTLE_TARGET must be x86_64-linux, aarch64-android, aarch64-linux or aarch64-macos, got $RATTLE_TARGET" >&2; exit 2 ;;
   esac
 }
 
