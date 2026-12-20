@@ -2,6 +2,7 @@
 //! Baseline AArch64 lowering. Locals have stack homes and remain live across
 //! calls. X9-X16 and V16-V18 are scratch. Never use the platform register X18.
 use crate::a64::{Assembler, Label};
+use crate::bulk::{self, Op};
 use crate::fp;
 use crate::frame::{self, Frame};
 use crate::mir::{Arg, Body, Expr, Function, Place, Program, Res, Stmt, Ty};
@@ -557,6 +558,21 @@ impl Lower<'_> {
                     self.frame.next = end;
                     self.statements(b)?;
                     self.frame.next = before;
+                }
+                Stmt::Bulk(i, op, left, right, count) => {
+                    self.pointer(*left, 9)?;
+                    if *op == Op::Fill {
+                        Self::require(self.arg(*right, 10)?, Ty(8))?;
+                    } else {
+                        self.pointer(*right, 10)?;
+                    }
+                    Self::require(self.arg(*count, 11)?, Ty(64))?;
+                    Self::require(
+                        self.local(*i)?,
+                        if *op == Op::Compare { Ty(108) } else { Ty(0) },
+                    )?;
+                    bulk::emit(self.a, *op);
+                    self.store(*i, 14)?;
                 }
                 Stmt::Store(p, v) => {
                     let t = self.place(p)?;

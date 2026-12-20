@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The numeric wire format originates in frontend/src/Wire.antt. Only the
 //! Rattle reference compiler can produce it. Unknown tags are hard errors.
+use crate::bulk::Op;
 use crate::data::{Initial, Static};
 use crate::layout::{Kind, Layouts, Shape};
 use std::collections::BTreeMap;
@@ -81,6 +82,7 @@ pub enum Stmt {
     Call(usize, u64, Vec<Arg>),
     Storage(usize, Ty, Body),
     Store(Place, Arg),
+    Bulk(usize, Op, Arg, Arg, Arg),
     Trap,
     Switch(Arg, Vec<(Vec<u64>, Body)>, Body),
 }
@@ -264,6 +266,17 @@ impl Reader<'_> {
                 }
                 11 => Stmt::Storage(self.idx()?, self.ty()?, self.body(depth + 1)?),
                 12 => Stmt::Store(self.place(0)?, self.arg()?),
+                13 => {
+                    let i = self.idx()?;
+                    let op = match self.n()? {
+                        1 => Op::Move,
+                        2 => Op::Copy,
+                        3 => Op::Fill,
+                        4 => Op::Compare,
+                        _ => return Err("unsupported bulk operation".into()),
+                    };
+                    Stmt::Bulk(i, op, self.arg()?, self.arg()?, self.arg()?)
+                }
                 t => return Err(format!("unsupported MIR statement {t}")),
             };
             body.push(stmt);

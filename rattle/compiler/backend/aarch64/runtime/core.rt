@@ -26,3 +26,18 @@ pub mod process {
 }
 #[lang = "clone"]
 pub trait Clone { fn clone(&self) -> Self; }
+// Signatures adapted from library/core/src/intrinsics.rt (Anthropic PBC).
+pub mod intrinsics {
+    #[intrinsic = "copy_bytes"]
+    pub unsafe fn copy_bytes<T>(target: *mut T, source: *const T, bytes: usize);
+    #[intrinsic = "copy_nonoverlapping"]
+    pub unsafe fn copy_nonoverlapping<T>(target: *mut T, source: *const T, bytes: usize);
+    #[intrinsic = "fill_bytes"]
+    pub unsafe fn fill_bytes(target: *mut u8, value: u8, bytes: usize);
+    #[intrinsic = "compare_bytes"]
+    pub unsafe fn compare_bytes(left: *const u8, right: *const u8, bytes: usize) -> i8;
+    #[intrinsic = "size_of"]
+    pub fn size_of<T>() -> usize;
+    #[intrinsic = "align_of"]
+    pub fn align_of<T>() -> usize;
+}

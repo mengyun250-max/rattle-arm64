@@ -50,6 +50,8 @@ If you move the binary, set `RATTLE_A64_ROOT` to this directory.
 - Scalar f32 and f64 arithmetic, comparisons, exact numeric conversions and
   mixed integer/floating-point function calls. See [geometry.rt](examples/geometry.rt).
   Unsupported operators such as floating remainder are rejected.
+- Dynamic byte copies with overlap, nonoverlapping copies, fills and comparisons.
+  See [bulk.rt](examples/bulk.rt) for the freestanding runtime intrinsics.
 - The minimal core declares Linux read and write intrinsics. See
   [echo.rt](examples/echo.rt) for an example using both and early return.
 - `--emit-wire` prints the versioned MIR word stream instead of generating

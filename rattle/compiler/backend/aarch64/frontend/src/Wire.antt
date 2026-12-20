@@ -102,6 +102,12 @@ mod _ (ty : M.Ty → Words) (env : Environment) (callee : M.FunctionRef → Opti
     | _ ↦ elim (compare "read" name) [ Ordering.eq ↦ 2 | _ ↦ 999 ]
   ]
 
+  abbrev bulk_op : M.BulkOp → ℕ
+  bulk_op M.copy_bytes = 1
+  bulk_op M.copy_nonoverlapping = 2
+  bulk_op M.fill_bytes = 3
+  bulk_op M.compare_bytes = 4
+
   abbrev place : M.Place → Words
   place (M.deref p t) = 0 ∷ (ty t ++ arg p)
   place (M.field_of parent zero i) = 1 ∷ i ∷ place parent
@@ -167,6 +173,8 @@ mod _ (ty : M.Ty → Words) (env : Environment) (callee : M.FunctionRef → Opti
     statement (M.switch a cases) = 10 ∷ (arg a ++ arms cases)
     statement (M.with_storage i t b) = 11 ∷ i ∷ (ty t ++ body b)
     statement (M.store p a) = 12 ∷ (place p ++ arg a)
+    statement (M.bulk i op [ left, right, n ]) =
+        13 ∷ i ∷ bulk_op op ∷ (arg left ++ arg right ++ arg n)
     statement _ = [ 999 ]
 
     arms : M.Arms → Words

@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: Apache-2.0
+use core::intrinsics::{align_of, compare_bytes, copy_bytes, copy_nonoverlapping, fill_bytes, size_of};
+
+fn main() -> u8 {
+    let mut buf = [0u8; 7];
+    unsafe {
+        let p = &mut buf as *mut [u8; 7] as *mut u8;
+        let next = core::process::with_addr(p, core::process::addr(p) + 1);
+        let source = b"abcdefg" as *const [u8; 7] as *const u8;
+        copy_nonoverlapping(p, source, 7);
+        copy_bytes(next, p, 6);
+        if compare_bytes(p, b"aabcdef" as *const [u8; 7] as *const u8, 7) != 0 { return 1; }
+        copy_bytes(p, next, 6);
+        if compare_bytes(p, source, 7) != -1 { return 2; }
+        fill_bytes(next, 255, 2);
+        if compare_bytes(p, source, 7) != 1 { return 3; }
+        fill_bytes(p, 0, 0);
+        copy_bytes(next, p, 0);
+        if compare_bytes(p, next, 0) != 0 { return 4; }
+    }
+    if buf[0] != 97 || buf[1] != 255 || buf[2] != 255 || buf[3] != 100 { return 5; }
+    (size_of::<[u16; 7]>() + align_of::<u64>()) as u8
+}
