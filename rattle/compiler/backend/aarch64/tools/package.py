@@ -27,10 +27,13 @@ parser.add_argument("--elf-writer", type=Path, help="compiled bootstrap/elf.rt")
 parser.add_argument("--query-worker", type=Path, help="rattle-antt-query from tools/queries")
 parser.add_argument("--seed", type=Path, help="second generation of bootstrap/seed.rt")
 parser.add_argument("--native-driver", type=Path, help="compiled bootstrap/driver.rt")
+parser.add_argument("--native-std", type=Path, help="compiled bootstrap/std/main.rt (with --modules)")
 parser.add_argument("--library-cache", type=Path, help="private trusted --staged directory for matching indexed library terms")
 args = parser.parse_args()
 if args.library_cache and not (args.core_index and args.query_worker):
     parser.error("--library-cache needs both --core-index and --query-worker")
+if args.native_std and not (args.native_driver and args.core_index and args.query_worker):
+    parser.error("--native-std needs --native-driver, --core-index and --query-worker")
 if args.native_driver and not args.seed:
     parser.error("--native-driver needs --seed")
 
@@ -58,7 +61,7 @@ def include_tree(path, prefix, predicate):
             if predicate(file):
                 add(Path(prefix)/file.relative_to(path), file, file.suffix in (".sh", ".py"))
 
-for exe in filter(None, (args.driver, args.antt, args.elf_writer, args.query_worker, args.seed, args.native_driver)):
+for exe in filter(None, (args.driver, args.antt, args.elf_writer, args.query_worker, args.seed, args.native_driver, args.native_std)):
     head = exe.read_bytes()[:20]
     if head[:6] != b"\x7fELF\x02\x01" or head[18:20] != b"\xb7\0":
         raise SystemExit(f"expected AArch64 Linux binaries: {exe}")
@@ -66,15 +69,16 @@ if not output(str(args.driver.absolute()), "--version").startswith("rattle-aarch
     raise SystemExit("driver version differs from Cargo.toml")
 
 optional = []
+pieces = {}
+if args.library_cache or args.native_std:
+    import staged
+    count, key = staged.signature(args.core_index, args.query_worker)
 if args.library_cache:
     # Only pure library normal forms are distributable here. Never package a
     # user program, MIR file, path, diagnostic, or another cache namespace.
-    import staged
-    count, key = staged.signature(args.core_index, args.query_worker)
     cache = args.library_cache / key / "library"
     if not cache.is_dir():
         raise SystemExit("no library cache for this exact front end, worker and index")
-    pieces = {}
     for entry in sorted(cache.iterdir()):
         if entry.name.isascii() and entry.name.isdigit() and not entry.is_symlink() and entry.is_file():
             value = entry.read_text(encoding="utf-8")
@@ -93,6 +97,23 @@ if args.core_index:
     crates = manifest.read_text().splitlines() if manifest.exists() else ["core"]
     if not crates or crates[0] != "core" or any(not name.isidentifier() for name in crates):
         raise SystemExit("invalid indexed crate manifest")
+    if args.native_std:
+        if "std" not in crates or not 1 < count <= 131072:
+            raise SystemExit("--native-std needs a supported std index")
+        # Length-prefixed trusted normal forms, with numeric IDs only.
+        # An empty table activates on-demand translation for every item.
+        table = bytearray(f"RASTD1\n{count}\n{len(pieces)}\n", "ascii")
+        for item in sorted(pieces, key=int):
+            term = pieces[item].encode("utf-8")
+            table.extend(f"{item} {len(term)}\n".encode("ascii"))
+            table.extend(term)
+        if len(table) >= 64 << 20:
+            raise SystemExit("native library table exceeds 64 MiB")
+        add("core-index/stage0.native", bytes(table))
+        add("bin/rattle-a64-std", args.native_std, True)
+        optional.append("  ./bin/rattle-native --unproved --std examples/indexed/stdout.rt -o ./native-stdout")
+        optional.append('  ./native-stdout; echo "$?"  # Rattle std on ARM64 and 20')
+        optional.append("  # --std uses the bundled AnTT worker and needs no Python or writable cache.")
     add("core-index/crates.txt", ("\n".join(crates) + "\n").encode())
     sources = list(crates)
     examples = ["layout.rt", "options.rt"]
@@ -184,7 +205,7 @@ Extract to an executable Linux filesystem. From this folder run
 {extra_examples}
 
 仅适用于 Linux ARM64 glibc 环境。请解压到可执行的 Linux 目录。
-使用 --unproved 编译可信源码。--staged 模式还需要 Python 3.11 以上版本及私有缓存。
+使用 --unproved 编译可信源码。--staged 和 --stage0-std 需要 Python 3.11 以上版本及私有缓存。
 已运行 Sculta-Rattle 0.1.0。完整标准库、独立于 AnTT 的编译器自举与 ARM 指令证明仍待完成。
 详见 PORT.md 和 rattle/compiler/backend/aarch64/。
 """.encode())

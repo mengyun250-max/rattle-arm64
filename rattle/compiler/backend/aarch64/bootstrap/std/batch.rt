@@ -1,0 +1,146 @@
+// SPDX-License-Identifier: Apache-2.0
+// The checker returns a permutation. All pages use the *same* order,
+// including retries after an individual normalization hit its work limit.
+use crate::{Buffer, CAP, NAME, ORDER, OUTPUT, REPLY, TOTAL, add, append, buffer,
+    byte, decimal, digits, error, evidence, find, literal, load, matches, number,
+    ptr, report, send, set, text, value};
+use crate::channel::{Worker, idle, start, get, finish};
+use crate::pipeline::install;
+
+pub fn order(p: *mut u8, n: usize) -> usize {
+    let s = ptr(p, REPLY);
+    if !matches(s, 0, n, b"L.visits (") { return 0; }
+    let mut count = 0usize;
+    let mut i = 10usize;
+    while !matches(s, i, n, b"[])") {
+        if count >= 2048 || !matches(s, i, n, b"(record {id = ") { return 0; }
+        let from = i + 1;
+        i += 14;
+        let id = digits(s, i, n);
+        if id <= i || !matches(s, id, n, b"; generic_args = ") { return 0; }
+        i = id + 17;
+        let mut depth = 1usize;
+        while i < n && depth != 0 {
+            let c = byte(s, i);
+            if c == 123 { depth += 1; }
+            if c == 125 { depth -= 1; }
+            i += 1;
+        }
+        if depth != 0 || !matches(s, i, n, b", ") { return 0; }
+        let j = digits(s, i + 2, n);
+        let index = value(s, i + 2, j);
+        if index >= 2048 || !matches(s, j, n, b") \xe2\x88\xb7 ") { return 0; }
+        let key = ORDER + 2 * index;
+        if load(p, key) != 0 { return 0; }
+        set(p, key, REPLY + from);
+        set(p, key + 1, i - from);
+        count += 1;
+        i = j + 6;
+    }
+    if i + 3 != n { return 0; }
+    i = 0;
+    while i < count {
+        if load(p, ORDER + 2 * i) == 0 { return 0; }
+        i += 1;
+    }
+    count
+}
+
+fn name(b: &mut Buffer, i: usize, k: usize) {
+    add(b, 112);
+    decimal(b, i);
+    add(b, 110);
+    decimal(b, k);
+}
+
+fn declare(b: &mut Buffer, i: usize, k: usize) {
+    text(b, b"pub ");
+    name(b, i, k);
+    text(b, b" : List \xe2\x84\x95\n");
+    name(b, i, k);
+    text(b, b" = L.page traits defs order ");
+    decimal(b, i);
+    add(b, 32);
+    decimal(b, k);
+    add(b, 10);
+    if k > 1 {
+        declare(b, i, k / 2);
+        declare(b, i + k / 2, k - k / 2);
+    }
+}
+
+fn portion(n: usize) -> usize {
+    if n > 64 { 64 } else { n }
+}
+
+fn pages(p: *mut u8, b: &mut Buffer, count: usize) -> bool {
+    text(b, b"\nabbrev order : List Callee\norder = ");
+    let mut i = 0usize;
+    while i < count {
+        let key = ORDER + i * 2;
+        append(b, ptr(p, load(p, key)), load(p, key + 1));
+        text(b, b" \xe2\x88\xb7 ");
+        i += 1;
+    }
+    text(b, b"[]\npub metadata : List \xe2\x84\x95\nmetadata = L.header traits defs ");
+    decimal(b, count);
+    add(b, 10);
+    i = 0;
+    while i < count {
+        declare(b, i, portion(count - i));
+        i += 64;
+    }
+    install(b, false)
+}
+
+fn words(b: &mut Buffer, s: *const u8, n: usize) -> bool {
+    let mut i = 0usize;
+    while !matches(s, i, n, b"[]") {
+        let j = digits(s, i, n);
+        if j <= i || !matches(s, j, n, b" \xe2\x88\xb7 ") {
+            report(b"rattle-std: unexpected AnTT word list\n");
+            return evidence(s, n);
+        }
+        if b.used > 0 { add(b, 32); }
+        append(b, ptr(s, i), j - i);
+        if b.used >= b.limit { return error(b"rattle-std: MIR capacity exceeded\n"); }
+        i = j + 5;
+    }
+    i != 0 && i + 2 == n
+}
+
+fn part(p: *mut u8, w: &Worker, b: &mut Buffer, i: usize, k: usize) -> bool {
+    let mut query = buffer(p, NAME, 64);
+    name(&mut query, i, k);
+    add(&mut query, 0);
+    let s = ptr(p, REPLY);
+    let n = get(w, query.start, s, CAP);
+    if k > 1 && find(s, 0, n, b"ResourceLimit") != n {
+        return part(p, w, b, i, k / 2) && part(p, w, b, i + k / 2, k - k / 2);
+    }
+    words(b, s, n)
+}
+
+fn collect(p: *mut u8, w: &Worker, b: &mut Buffer, count: usize) -> bool {
+    let s = ptr(p, REPLY);
+    let n = get(w, literal(b"metadata\0"), s, CAP);
+    if !words(b, s, n) { return false; }
+    let mut i = 0usize;
+    while i < count {
+        if !part(p, w, b, i, portion(count - i)) { return false; }
+        i += 64;
+    }
+    add(b, 10);
+    b.used <= b.limit
+}
+
+pub fn encode(p: *mut u8, exe: *const u8, b: &mut Buffer, count: usize) -> bool {
+    report(b"rattle-std: emitting ");
+    number(p, count);
+    report(b" function instances\n");
+    let mut w = idle();
+    if !pages(p, b, count) || !start(&mut w, exe) { return false; }
+    let mut out = buffer(p, OUTPUT, TOTAL - OUTPUT);
+    let ok = collect(p, &w, &mut out, count);
+    finish(&mut w) && ok && send(1, out.start, out.used)
+}

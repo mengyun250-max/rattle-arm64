@@ -495,6 +495,7 @@ impl Lower<'_> {
                     17 => (260, &[32, 364, 32, 364]),        // wait4
                     18 => (79, &[32, 364, 364, 32, 64]),     // newfstatat
                     19 => (61, &[32, 364, 32]),              // getdents64
+                    20 => (59, &[364, 32]),                  // pipe2
                     _ => return Err(format!("unavailable Linux operation {call}")),
                 };
                 if params.len() != args.len() {

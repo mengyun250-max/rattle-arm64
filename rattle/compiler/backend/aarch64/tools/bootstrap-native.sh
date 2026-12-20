@@ -37,6 +37,7 @@ cmp "$out/second" "$out/third"
 echo '2/3 Compile the source driver and standalone linker with the Rattle generator'
 "$driver" --unproved --codegen "$out/second" bootstrap/driver.rt -o "$out/driver"
 "$driver" --unproved --codegen "$out/second" bootstrap/elf.rt -o "$out/elf"
+"$driver" --unproved --modules --codegen "$out/second" bootstrap/std/main.rt -o "$out/stage"
 mkdir -p "$out/local/bin" "$out/local/libexec"
 # AnTT reads the reference sources through this link. Do not put the
 # bootstrap Rust driver in the new compiler's directory.
@@ -46,16 +47,18 @@ ln -s "$out/second" "$out/local/bin/rattle-a64-seed"
 ln -s "$out/driver" "$out/local/libexec/rattle-native"
 install -m 700 tools/rattle-native.sh "$out/local/bin/rattle-native"
 
-echo '3/3 Regenerate both from source, compare and execute a multi-crate build'
+echo '3/3 Regenerate the driver, generator and library tool, then run a multi-crate build'
 native="$out/local/bin/rattle-native"
 "$native" --unproved bootstrap/driver.rt -o "$out/regenerated-driver"
 cmp "$out/driver" "$out/regenerated-driver"
 "$out/regenerated-driver" "$out/local" --unproved bootstrap/seed.rt -o "$out/regenerated-seed"
 cmp "$out/second" "$out/regenerated-seed"
+"$native" --unproved --modules bootstrap/std/main.rt -o "$out/regenerated-stage"
+cmp "$out/stage" "$out/regenerated-stage"
 "$native" --unproved --modules --crate scale=examples/multi/scale/lib.rt \
     examples/multi/app/main.rt -o "$out/perimeter"
 status=0
 "$out/perimeter" || status=$?
 test "$status" = 28
-sha256sum "$out/driver" "$out/second" "$out/elf"
+sha256sum "$out/driver" "$out/second" "$out/elf" "$out/stage"
 echo "Bootstrapped trusted-source compiler at $native"

@@ -88,7 +88,8 @@ If you move the binary, set `RATTLE_A64_ROOT` to this directory.
   [iov.rt](examples/iov.rt) uses readv, writev, close, getpid and exit_group.
   [process.rt](examples/process.rt) uses openat, fork and wait4. File and
   process calls used by bootstrap/driver.rt include mkdirat, unlinkat,
-  renameat, fchmod, dup3, chdir, newfstatat, getdents64 and execve. The AArch64 fork
+  renameat, fchmod, dup3, chdir, newfstatat, getdents64 and execve.
+  The standard-library tool uses pipe2 with close-on-exec. The AArch64 fork
   wrapper uses clone with SIGCHLD and a private address space.
   For calls outside Encoding.Lang, Linux.antt supplies typed MIR
   bodies for the exact external system call names. No general syscall
@@ -131,7 +132,9 @@ ELF 程序。请只编译可信源码，并显式传入 `--unproved`。目前可
 `src/main.rt`。Rattle 编写的代码生成器已能从自身的 MIR 重建自己，并能编译上述完整应用。
 发行包的 `bin/rattle-native` 能从 `.rt` 源码重建驱动和代码生成器。
 从 0.10.0 起，可以用 `--modules` 扫描应用模块，用 `--crate` 指定依赖库。
-`--stage0-std` 可复用发行包内已计算的标准库条目，首次使用仍需要私有缓存目录。
+0.11.0 新增 `--std`，由 Rattle 程序直接与 AnTT 通信，编译时无需 Python 和缓存目录。
+可选的 `--stage0-std 缓存目录` 保留断点续编能力，使用 Python 3.11 或更高版本。
+两条路径都可以复用发行包内已计算的标准库条目。请将整个发行包视作可信输入。
 该入口仍使用上游 AnTT 前端。`bin/rattle-aarch64` 保留 Rust 后端和更多选项。
 完整标准库、完整编译器自举和 ARM 机器码证明仍待完成。
 
@@ -146,8 +149,8 @@ Choose a fresh location with execute permissions.
     "$work/compiler/local/bin/rattle-native" --help
 
 The local development install uses the checkout and AnTT by symlink.
-Its driver, second and elf files are ready for use as --native-driver,
---seed and --elf-writer respectively. Keep this directory until packaging
+The files driver, second, elf and stage correspond to --native-driver,
+--seed, --elf-writer and --native-std respectively. Keep this directory until packaging
 is complete. The installed local launcher can compile freestanding files
 and multi-crate projects. Staged std builds use the distribution below.
 
@@ -160,7 +163,8 @@ To include a trusted, precomputed library index and the matching Rattle
 ELF writer in the distribution, append these arguments to that command.
 
     --core-index /tmp/arm-std --elf-writer /tmp/rattle-elf --seed /tmp/seed-compiler \
-        --native-driver /tmp/native-driver --query-worker tools/queries/target/release/rattle-antt-query
+        --native-driver /tmp/native-driver --native-std /tmp/stage \
+        --query-worker tools/queries/target/release/rattle-antt-query
 
 To include reusable, evaluated standard-library items, add
 --library-cache /path/to/private-cache after a successful staged
@@ -172,7 +176,10 @@ index and item ID alone. A clean build can reuse them without writing into
 the installation. A changed worker, index, staged script or AnTT source
 will select a different namespace. New library items still go through
 AnTT, as do the application, reachability and final MIR serialization.
-The --stage0-std and --stage0-libs trust assumptions still apply.
+The Python staging tool checks the namespace at runtime. The native
+--std mode relies on a trusted, unmodified bundle. Verify SHA256SUMS
+before use and repackage after changes. All stage0 trust assumptions
+still apply.
 
 This collects the native executables, source mounts, port code, examples and
 third-party notices. The tarball includes SHA256SUMS. Extract it on a Linux
@@ -492,14 +499,53 @@ tools/package.py.
     chmod 700 "$work/seed"
     "$cc" --unproved --codegen "$work/seed" bootstrap/driver.rt -o "$work/driver"
 
-The native driver accepts freestanding sources or an application against
-the bundled trusted std index. For the latter, pass a private cache directory. The same stage0 trust and memory
-requirements as the staged front end above apply. This path additionally
-requires /usr/bin/python3 (3.11 or newer) and bin/rattle-antt-query.
+## Native standard-library compilation
+
+Starting with 0.11.0 the native driver supports --std. This path needs
+the matching trusted std index, bin/rattle-a64-std and bin/rattle-antt-query.
+From a complete extracted distribution, run
+
+    sha256sum --check --quiet SHA256SUMS
+    work=$(mktemp -d)
+    ./bin/rattle-native --unproved --std /path/to/sculta-rattle/src/main.rt -o "$work/sculta"
+    "$work/sculta" box 2 3 4 > "$work/box.obj"
+    bash rattle/compiler/backend/aarch64/tests/native-std.sh . --cold
+
+The last test uses a small std application with all precomputed entries
+removed. It runs the compiler with an empty search path and no Python
+driver. It also tests rejection of a malformed table without overwriting
+a previous output. Use --bundled to exercise the normal packaged table.
+
+The [staging tool](bootstrap/std/main.rt) is itself a freestanding
+multi-module Rattle program. The [channel](bootstrap/std/channel.rt)
+sends query names and reads length-framed replies from a Rust worker built
+with upstream AnTT.
+The [collector](bootstrap/std/collect.rt) suggests candidate definitions
+and follows aliases. The [pipeline](bootstrap/std/pipeline.rt) lets the
+reference survey request additional items and decide all function
+indices. The [batch encoder](bootstrap/std/batch.rt) checks the index
+permutation, then requests pages of at most 64 functions, halving the
+page on a resource limit. No application code or application MIR is
+stored in the toolchain.
+
+Allow several GiB for the checker. In addition to the main driver,
+the staging tool reserves 304 MiB of virtual address space. The index
+is limited to 131072 items. Library terms together, application IR,
+each query and each answer must each fit in 64 MiB. The final MIR
+must fit in 32 MiB. The reference survey limit is 2048 function instances.
+The native mode does not persist intermediate results.
+Sculta-Rattle e6a02c60fc92 produced 1,416 function instances using 1,363
+precomputed library items. On the Linux AArch64 development host both
+paths emitted byte-identical MIR (3,323,862 bytes) and ELF (1,497,960 bytes).
+This result applies to that application and revision only. To resume interrupted
+builds or reuse private application results, use a private cache directory
+and the optional Python 3.11+ driver at /usr/bin/python3.
 
     ./bin/rattle-native --unproved --stage0-std "$work/cache" \
         /path/to/sculta-rattle/src/main.rt -o "$work/sculta"
     "$work/sculta" box 2 3 4 > "$work/box.obj"
+
+## Multiple crates and modules
 
 For a multi-file program, list each crate in dependency order as
 --crate NAME=ROOT.rt[,DEP...]. Crates always include their modules. The

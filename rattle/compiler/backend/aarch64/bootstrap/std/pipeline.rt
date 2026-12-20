@@ -1,0 +1,175 @@
+// SPDX-License-Identifier: Apache-2.0
+// Discard only the typed driver prefix. Source bytes stay quoted exactly as
+// they were by the CLI, including module names and the extern crate list.
+use core::linux::{openat, close};
+use crate::{Buffer, APP, CAP, COUNT, CWD, END, LENGTH, LIBRARY, MAIN, OFFSET,
+    PRESENT, REPLY, SOURCE, START, add, append, buffer, decimal, digits, error,
+    evidence, find, literal, load, matches, number, ptr, read_all, read_app,
+    read_profile, report, send, size, text};
+use crate::channel::{Worker, idle, start, get, finish};
+use crate::collect::{queue, needed, owner};
+use crate::batch::{order, encode};
+
+fn header(b: &mut Buffer) {
+    text(b, b"from RattleReference.Prelude use List, [], none, some, false, true, \xe2\x84\x95, \xe2\x97\x8c\xe2\x88\xb7\xe2\x97\x8c, \xe2\x97\x8c++\xe2\x97\x8c\n");
+    text(b, b"from RattleIeee.Float use binary32, binary64\n");
+    text(b, b"use RattleIeee.Arithmetic as A\n");
+    text(b, b"use RattleIeee.Float as F\n");
+    text(b, b"use RattleLanguage.Syntax as M\n");
+    text(b, b"use RattleLanguage.Types as C\n");
+    text(b, b"use RattleReference.Encoding.BuiltIn as B\n");
+    text(b, b"use RattleReference.Prelude.Failures as E\n");
+}
+
+// The driver owns a per-invocation 0700 directory. Create the module
+// exclusively on first use, even when invoked outside the driver.
+pub fn install(b: &Buffer, first: bool) -> bool {
+    if b.used > b.limit { return error(b"rattle-std: module capacity exceeded\n"); }
+    let path = literal(b"src/Lib.antt\0");
+    let flags = if first { 193u32 } else { 33281u32 };
+    let fd = unsafe { openat(CWD, path, flags, 384, size(path) + 1) };
+    if fd < 0 { return error(b"rattle-std: cannot write private module\n"); }
+    let ok = send(fd as u32, b.start, b.used);
+    unsafe { close(fd as u32) == 0 && ok }
+}
+
+fn translation(p: *mut u8) -> bool {
+    let s = ptr(p, APP);
+    let n = read_all(0, s, CAP);
+    let i = find(s, 0, n, b"pub run : Output\nrun = emit_stage0 resolved ");
+    let data = i + 44;
+    if n >= CAP || data >= n || !matches(s, data, n, b"[ ") {
+        return error(b"rattle-std: expected an indexed standard-library query\n");
+    }
+    let mut b = buffer(p, SOURCE, CAP);
+    header(&mut b);
+    text(&mut b, b"from Build.Every use value as resolved\n");
+    text(&mut b, b"from RattleA64 use Translation, program, error, prepare, source_crate, joined, ascii\n");
+    text(&mut b, b"from RattleA64.Batch use Piece, loaded, omitted, profile, piece\n");
+    text(&mut b, b"pub info : List \xe2\x84\x95\ninfo = profile resolved\n");
+    text(&mut b, b"pub app : Translation\napp = prepare resolved ");
+    append(&mut b, ptr(s, data), n - data);
+    add(&mut b, 10);
+    let mut id = 1usize;
+    while id < load(p, COUNT) {
+        if load(p, LENGTH + id) == 0 {
+            text(&mut b, b"pub d");
+            decimal(&mut b, id);
+            text(&mut b, b" : Piece\nd");
+            decimal(&mut b, id);
+            text(&mut b, b" = piece resolved ");
+            decimal(&mut b, id);
+            add(&mut b, 10);
+        }
+        id += 1;
+    }
+    install(&b, true)
+}
+
+fn application(p: *mut u8, w: &Worker) -> bool {
+    let reply = ptr(p, REPLY);
+    let k = get(w, literal(b"info\0"), reply, CAP);
+    if !read_profile(p, reply, k) {
+        report(b"rattle-std: incompatible library profile\n");
+        return evidence(reply, k);
+    }
+    let n = get(w, literal(b"app\0"), ptr(p, APP), CAP);
+    if !read_app(p, n) {
+        report(b"rattle-std: application rejected by the reference front end\n");
+        return evidence(ptr(p, APP), n);
+    }
+    report(b"rattle-std: checked application, entry ");
+    number(p, load(p, MAIN));
+    report(b"\n");
+    true
+}
+
+fn group(b: &mut Buffer, index: usize) {
+    text(b, b"\nabbrev g");
+    decimal(b, index);
+    text(b, b" : List B.Definition\ng");
+    decimal(b, index);
+    text(b, b" = ");
+}
+
+// Limit the depth of each AnTT concatenation. The app is group 0's first
+// term. Sorting by library ID makes the link independent of discovery order.
+fn link(p: *mut u8, b: &mut Buffer) {
+    header(b);
+    text(b, b"\nfrom RattleLanguage.Value use Callee\nuse RattleA64.Batch as L");
+    group(b, 0);
+    let app = load(p, START);
+    append(b, ptr(p, app), load(p, END) - app);
+    let mut id = 1usize;
+    let mut terms = 1usize;
+    while id < load(p, COUNT) {
+        if load(p, PRESENT + id) == 1 {
+            if terms % 80 == 0 { group(b, terms); } else { text(b, b" ++ "); }
+            append(b, ptr(p, load(p, OFFSET + id)), load(p, LENGTH + id));
+            terms += 1;
+        }
+        id += 1;
+    }
+    text(b, b"\nabbrev defs : List B.Definition\ndefs = g0");
+    let mut j = 80usize;
+    while j < terms {
+        text(b, b" ++ g");
+        decimal(b, j);
+        j += 80;
+    }
+    text(b, b"\nabbrev traits : L.Traits\ntraits = record { drop_id = ");
+    decimal(b, load(p, 32));
+    text(b, b"; fn_id = ");
+    decimal(b, load(p, 33));
+    text(b, b"; mut_id = ");
+    decimal(b, load(p, 34));
+    text(b, b"; once_id = ");
+    decimal(b, load(p, 35));
+    text(b, b" }\n");
+}
+
+// Ask the reference survey for missing specializations. Never invent an
+// index for a callee that the survey did not select.
+fn survey(p: *mut u8, exe: *const u8, b: &mut Buffer, w: &Worker) -> usize {
+    loop {
+        if !needed(p, w) { return 0; }
+        b.used = 0;
+        link(p, b);
+        let base = b.used;
+        text(b, b"pub visit : L.Survey\nvisit = L.survey traits ");
+        decimal(b, load(p, MAIN));
+        text(b, b" defs\n");
+        let mut plan = idle();
+        if !install(b, false) || !start(&mut plan, exe) { return 0; }
+        let s = ptr(p, REPLY);
+        let n = get(&plan, literal(b"visit\0"), s, CAP);
+        if !finish(&mut plan) { return 0; }
+        b.used = base;
+        if !matches(s, 0, n, b"L.missing ") {
+            let count = order(p, n);
+            if count == 0 {
+                report(b"rattle-std: bad or exhausted survey (limit 2048)\n");
+                evidence(s, n);
+            }
+            return count;
+        }
+        let before = load(p, LIBRARY);
+        if digits(s, 10, n) != n || !queue(p, owner(s, 10, n)) || load(p, LIBRARY) == before {
+            report(b"rattle-std: unresolved library item\n");
+            evidence(s, n);
+            return 0;
+        }
+    }
+}
+
+pub fn build(p: *mut u8, exe: *const u8) -> bool {
+    report(b"rattle-std: opening ");
+    number(p, load(p, COUNT));
+    report(b" library entries\n");
+    let mut w = idle();
+    if !translation(p) || !start(&mut w, exe) { return false; }
+    let mut b = buffer(p, SOURCE, CAP);
+    let count = if application(p, &w) { survey(p, exe, &mut b, &w) } else { 0 };
+    if !finish(&mut w) || count == 0 { return false; }
+    encode(p, exe, &mut b, count)
+}

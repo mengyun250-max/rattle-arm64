@@ -1,0 +1,231 @@
+// SPDX-License-Identifier: Apache-2.0
+// Hints for RattleA64.Batch.survey. The reference implementation still
+// chooses each specialization and verifies the final set of call targets.
+use crate::{ALIAS, CAP, COUNT, END, INVALID, LENGTH, LIBRARY, NAME, OFFSET, PRESENT,
+    START, TABLE, USED, add, buffer, byte, decimal, digits, error, evidence,
+    find, load, matches, number, ptr, report, set, value};
+use crate::channel::{Worker, get};
+
+const HEAD: usize = 6;
+const METHODS: usize = 7;
+const IMPLS: usize = 8;
+const FETCHED: usize = 9;
+const OMITTED: usize = 10;
+const QUEUE: usize = 525312;
+const METHOD: usize = 657000;
+const IMPL: usize = 789000;
+const PAIR_LIMIT: usize = 65536;
+
+// A nested definition has a synthetic ID ((owner + 1) << 32) + suffix.
+// Parse up to eight base-2^32 limbs. Even ordinary closures can have
+// identifiers too wide for the machine's native unsigned integer.
+pub fn owner(s: *const u8, begin: usize, end: usize) -> usize {
+    if end <= begin { return INVALID; }
+    if end - begin < 10 { return value(s, begin, end); }
+    let mut a = [0usize; 8];
+    let mut count = 1usize;
+    let mut i = begin;
+    while i < end {
+        let c = byte(s, i);
+        if c < 48 || c > 57 { return INVALID; }
+        let mut carry = (c - 48) as usize;
+        let mut j = 0usize;
+        while j < count {
+            let v = a[j] * 10 + carry;
+            a[j] = v & 4294967295;
+            carry = v >> 32;
+            j += 1;
+        }
+        if carry != 0 {
+            if count == 8 { return INVALID; }
+            a[count] = carry;
+            count += 1;
+        }
+        i += 1;
+    }
+    let mut low = 0usize;
+    while count > low + 1 {
+        low += 1;
+        let mut j = low;
+        while j < count && a[j] == 0 { a[j] = 4294967295; j += 1; }
+        if j == count { return INVALID; }
+        a[j] -= 1;
+        while count > low + 1 && a[count - 1] == 0 { count -= 1; }
+    }
+    a[low]
+}
+
+pub fn queue(p: *mut u8, id: usize) -> bool {
+    let count = load(p, COUNT);
+    if id == INVALID { return error(b"rattle-std: invalid or oversized item identifier\n"); }
+    if id == 0 || id >= count { return true; }
+    let alias = load(p, ALIAS + id);
+    let item = if alias == 0 { id } else { alias };
+    if load(p, PRESENT + item) == 0 {
+        let n = load(p, LIBRARY);
+        if n >= count { return false; }
+        set(p, PRESENT + item, 1);
+        set(p, QUEUE + n, item);
+        set(p, LIBRARY, n + 1);
+    }
+    true
+}
+
+fn method(p: *mut u8, id: usize, index: usize) -> bool {
+    let n = load(p, METHODS);
+    let mut i = 0usize;
+    while i < n {
+        let k = METHOD + i * 2;
+        if load(p, k) == id && load(p, k + 1) == index { return true; }
+        i += 1;
+    }
+    if n >= PAIR_LIMIT { return false; }
+    set(p, METHOD + 2 * n, id);
+    set(p, METHOD + 2 * n + 1, index);
+    set(p, METHODS, n + 1);
+    i = 0;
+    while i < load(p, IMPLS) {
+        let k = IMPL + i * 3;
+        if load(p, k) == id && load(p, k + 1) == index && !queue(p, load(p, k + 2)) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn implementation(p: *mut u8, id: usize, index: usize, target: usize) -> bool {
+    let n = load(p, IMPLS);
+    if n >= PAIR_LIMIT { return false; }
+    set(p, IMPL + n * 3, id);
+    set(p, IMPL + n * 3 + 1, index);
+    set(p, IMPL + n * 3 + 2, target);
+    set(p, IMPLS, n + 1);
+    let mut i = 0usize;
+    while i < load(p, METHODS) {
+        let k = METHOD + i * 2;
+        if load(p, k) == id && load(p, k + 1) == index { return queue(p, target); }
+        i += 1;
+    }
+    true
+}
+
+fn inspect_impl(p: *mut u8, s: *const u8, begin: usize, n: usize) -> bool {
+    let end = digits(s, begin, n);
+    if !matches(s, end, n, b"; generics = ") { return true; }
+    let id = value(s, begin, end);
+    let methods = find(s, end + 13, n, b"; methods = ");
+    if methods == n { return true; }
+    let mut i = methods + 12;
+    let mut index = 0usize;
+    while i < n && byte(s, i) != 125 {
+        if byte(s, i) == 40 {
+            let stop = digits(s, i + 1, n);
+            if stop > i + 1 && matches(s, stop, n, b", ") {
+                if !implementation(p, id, index, owner(s, i + 1, stop)) { return false; }
+                index += 1;
+                i = stop;
+            }
+        }
+        i += 1;
+    }
+    true
+}
+
+fn known(p: *mut u8, s: *const u8, begin: usize, n: usize) -> bool {
+    let end = digits(s, begin, n);
+    if end == begin || !matches(s, end, n, b") ") { return true; }
+    let stop = digits(s, end + 2, n);
+    if stop == end + 2 || stop >= n || byte(s, stop) != 32 { return true; }
+    let last = digits(s, stop + 1, n);
+    if last == stop + 1 { return true; }
+    method(p, value(s, end + 2, stop), value(s, stop + 1, last))
+}
+
+fn reference(s: *const u8, i: usize, n: usize) -> usize {
+    if matches(s, i, n, b"M.function ") { return i + 11; }
+    if matches(s, i, n, b"M.static_pointer ") { return i + 17; }
+    if matches(s, i, n, b"M.named ") { return i + 8; }
+    if matches(s, i, n, b"M.impl_term ") { return i + 12; }
+    if matches(s, i, n, b"M.named_term ") { return i + 13; }
+    if matches(s, i, n, b"M.static_constant ") { return i + 18; }
+    if matches(s, i, n, b"M.thread_local_pointer ") { return i + 23; }
+    if matches(s, i, n, b"M.in_static ") { return i + 12; }
+    if matches(s, i, n, b"M.function_constant ") { return i + 20; }
+    if matches(s, i, n, b"M.c_function_pointer ") { return i + 21; }
+    i
+}
+
+fn inspect(p: *mut u8, s: *const u8, n: usize) -> bool {
+    let mut i = 0usize;
+    while i < n {
+        let c = byte(s, i);
+        if c == 77 && i + 1 < n && byte(s, i + 1) == 46 {
+            let start = reference(s, i, n);
+            if start != i {
+                let end = digits(s, start, n);
+                if end > start && !queue(p, owner(s, start, end)) { return false; }
+                i = end;
+                continue;
+            }
+            if matches(s, i, n, b"M.method (M.known ") && !known(p, s, i + 18, n) {
+                return false;
+            }
+        } else if c == 114 && matches(s, i, n, b"record {trait = ") {
+            if !inspect_impl(p, s, i + 16, n) { return false; }
+        }
+        i += 1;
+    }
+    true
+}
+
+fn request(p: *mut u8, w: &Worker, id: usize) -> bool {
+    let mut name = buffer(p, NAME, 64);
+    add(&mut name, 100);
+    decimal(&mut name, id);
+    add(&mut name, 0);
+    let at = load(p, USED);
+    if at >= CAP { return error(b"rattle-std: library storage exhausted\n"); }
+    let dest = ptr(p, TABLE + at);
+    let n = get(w, name.start, dest, CAP - at);
+    if n <= 7 || !matches(dest, 0, n, b"loaded ") {
+        if matches(dest, 0, n, b"omitted ") {
+            set(p, OMITTED, load(p, OMITTED) + 1);
+            set(p, PRESENT + id, 2);
+            return true;
+        }
+        report(b"rattle-std: unavailable library item ");
+        number(p, id);
+        report(b"\n");
+        return evidence(dest, n);
+    }
+    set(p, OFFSET + id, TABLE + at + 7);
+    set(p, LENGTH + id, n - 7);
+    set(p, USED, at + n);
+    set(p, FETCHED, load(p, FETCHED) + 1);
+    true
+}
+
+pub fn needed(p: *mut u8, w: &Worker) -> bool {
+    if load(p, HEAD) == 0 {
+        let start = load(p, START);
+        if !inspect(p, ptr(p, start), load(p, END) - start) { return false; }
+    }
+    let mut index = load(p, HEAD);
+    while index < load(p, LIBRARY) {
+        let id = load(p, QUEUE + index);
+        if load(p, LENGTH + id) == 0 && !request(p, w, id) { return false; }
+        if load(p, PRESENT + id) == 1 &&
+                !inspect(p, ptr(p, load(p, OFFSET + id)), load(p, LENGTH + id)) { return false; }
+        index += 1;
+    }
+    set(p, HEAD, index);
+    report(b"rattle-std: library candidates ");
+    number(p, index);
+    report(b", requested ");
+    number(p, load(p, FETCHED));
+    report(b", omitted ");
+    number(p, load(p, OMITTED));
+    report(b"\n");
+    true
+}

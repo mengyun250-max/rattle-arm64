@@ -34,6 +34,8 @@ const FILE1: usize = 14;
 const FILE2: usize = 15;
 const WORKER: usize = 16;
 const LAUNCHER: usize = 17;
+const STD_BUILD: usize = 18;
+const STD_TABLE: usize = 19;
 
 fn ptr(p: *const u8, k: usize) -> *mut u8 {
     with_addr(p, addr(p) + k)
@@ -156,6 +158,8 @@ fn paths(p: *mut u8, root: *const u8, dest: *const u8) -> bool {
         && path(p, INDEX, root, b"/core-index")
         && path(p, WORKER, root, b"/bin/rattle-antt-query")
         && path(p, LAUNCHER, root, b"/bin/rattle-native")
+        && path(p, STD_BUILD, root, b"/bin/rattle-a64-std")
+        && path(p, STD_TABLE, root, b"/core-index/stage0.native")
 }
 
 // Linux AArch64 struct stat begins with dev, ino, mode. Use the kernel's
@@ -280,13 +284,43 @@ fn json_root(b: &mut Buffer, root: *const u8) -> bool {
     true
 }
 
-fn project(p: *mut u8, root: *const u8) -> bool {
+fn project(p: *mut u8, root: *const u8, native_std: bool) -> bool {
     let mut b = buffer(p);
     text(&mut b, b"{\"name\":\"Entry\",\"mounts\":{\"RattleA64\":\"");
     if !json_root(&mut b, root) { return false; }
     text(&mut b, b"/rattle/compiler/backend/aarch64/frontend\",\"std\":\"");
     if !json_root(&mut b, root) { return false; }
-    text(&mut b, b"/rattle/antt/lib\"},\"native-extensions\":[\"nat\",\"char\",\"string\"]}");
+    text(&mut b, b"/rattle/antt/lib\"");
+    if native_std {
+        text(&mut b, b",\"RattleReference\":\"");
+        if !json_root(&mut b, root) { return false; }
+        text(&mut b, b"/rattle/reference\"");
+        text(&mut b, b",\"RattleDenotation\":\"");
+        if !json_root(&mut b, root) { return false; }
+        text(&mut b, b"/rattle/logic/semantics/denotation\"");
+        text(&mut b, b",\"RattleLanguage\":\"");
+        if !json_root(&mut b, root) { return false; }
+        text(&mut b, b"/rattle/logic/semantics/language\"");
+        text(&mut b, b",\"RattleIeee\":\"");
+        if !json_root(&mut b, root) { return false; }
+        text(&mut b, b"/rattle/logic/semantics/ieee\"");
+        text(&mut b, b",\"Rattle.base.specs\":\"");
+        if !json_root(&mut b, root) { return false; }
+        text(&mut b, b"/rattle/reference/mounts/base\"");
+        text(&mut b, b",\"Rattle.limits.specs\":\"");
+        if !json_root(&mut b, root) { return false; }
+        text(&mut b, b"/rattle/reference/mounts/limits\"");
+        text(&mut b, b",\"Rattle.syntax.specs\":\"");
+        if !json_root(&mut b, root) { return false; }
+        text(&mut b, b"/rattle/reference/mounts/syntax\"");
+        text(&mut b, b",\"native\":\"");
+        if !json_root(&mut b, root) { return false; }
+        text(&mut b, b"/rattle/antt/lib/native\"");
+        text(&mut b, b",\"Build\":\"");
+        if !json_root(&mut b, root) { return false; }
+        text(&mut b, b"/core-index\"");
+    }
+    text(&mut b, b"},\"native-extensions\":[\"nat\",\"char\",\"string\"]}");
     store(slot(p, PROJECT), &b)
 }
 
@@ -485,6 +519,7 @@ fn unit_files(b: &mut Buffer, p: *mut u8, input: *const u8, output: *const u8, m
 
 struct Project {
     staged: bool,
+    native_std: bool,
     wire: bool,
     modules: bool,
     first: usize,
@@ -595,7 +630,7 @@ fn query(p: *mut u8, input: *const u8, output: *const u8, plan: &Project) -> boo
     }
     if !unit_files(&mut b, p, input, output, plan.modules) { return false; }
     text(&mut b, b" ]\n");
-    store(slot(p, LIB), &b)
+    store(slot(p, if plan.native_std { NORMAL } else { LIB }), &b)
 }
 
 fn match_bytes<const N: usize>(s: *const u8, i: usize, end: usize, pat: &[u8; N]) -> bool {
@@ -679,7 +714,7 @@ fn execute(p: *mut u8, input: isize, output: isize, local: bool) {
     }
 }
 
-// Child descriptors are private. Only the child calling AnTT changes cwd.
+// Only the selected child enters the private working directory.
 fn run(p: *mut u8, stdin_file: usize, stdout_file: usize, local: bool) -> bool {
     let mut input = -1isize;
     if stdin_file != 0 {
@@ -731,6 +766,14 @@ fn frontend(p: *mut u8) -> bool {
     run(p, 0, NORMAL, true) && decode(p)
 }
 
+fn native_libraries(p: *mut u8) -> bool {
+    argument(p, 0, slot(p, STD_BUILD));
+    argument(p, 1, slot(p, WORKER));
+    argument(p, 2, slot(p, STD_TABLE));
+    end_args(p, 3);
+    run(p, NORMAL, WORDS, true)
+}
+
 fn libraries(p: *mut u8, cache: *const u8) -> bool {
     argument(p, 0, literal(b"/usr/bin/python3\0"));
     argument(p, 1, literal(b"-I\0"));
@@ -755,10 +798,13 @@ fn build(p: *mut u8, root: *const u8, input: *const u8, output: *const u8,
          plan: &Project) -> bool {
     let staged = plan.staged;
     let wire = plan.wire;
-    if !mkdir(slot(p, SRC)) || (!staged && !project(p, root)) || !query(p, input, output, plan) {
+    if !mkdir(slot(p, SRC)) || ((!staged || plan.native_std) && !project(p, root, plan.native_std))
+            || !query(p, input, output, plan) {
         return error(b"rattle-native: could not prepare reference query\n");
     }
-    if staged {
+    if plan.native_std {
+        if !native_libraries(p) { return error(b"rattle-native: native library compilation failed\n"); }
+    } else if staged {
         if !libraries(p, argv(4)) { return error(b"rattle-native: staged library compilation failed\n"); }
     } else if !frontend(p) {
         return error(b"rattle-native: AnTT or MIR decoding failed\n");
@@ -775,15 +821,16 @@ fn build(p: *mut u8, root: *const u8, input: *const u8, output: *const u8,
 }
 
 fn usage() -> u8 {
-    error(b"usage: rattle-native --unproved [--stage0-std CACHE] [--emit-wire] [--modules] [--crate NAME=ROOT.rt[,DEPS] ...] INPUT.rt -o OUTPUT\nTrusted sources only. The experimental ARM64 compiler has no machine-code proof.\n");
+    error(b"usage: rattle-native --unproved [--std | --stage0-std CACHE] [--emit-wire] [--modules] [--crate NAME=ROOT.rt[,DEPS] ...] INPUT.rt -o OUTPUT\nTrusted sources only. The experimental ARM64 compiler has no machine-code proof.\n");
     2
 }
 
 fn main() -> u8 {
     let n = argc();
     if n == 3 && same(argv(2), b"--help") {
-        print(b"rattle-native --unproved [--stage0-std CACHE] [--emit-wire] [--modules] [--crate NAME=ROOT.rt[,DEPS] ...] INPUT.rt -o OUTPUT\n");
+        print(b"rattle-native --unproved [--std | --stage0-std CACHE] [--emit-wire] [--modules] [--crate NAME=ROOT.rt[,DEPS] ...] INPUT.rt -o OUTPUT\n");
         print(b"Compile trusted Rattle sources to a static Linux ARM64 executable.\n");
+        print(b"  --std                trusted indexed std with the native Rattle staging tool\n");
         print(b"  --stage0-std CACHE   trusted indexed std and a private cache (Python 3.11+)\n");
         print(b"  --emit-wire          write trusted decimal MIR instead of an ELF file\n");
         print(b"  --modules            collect .rt files under the application directory\n");
@@ -792,15 +839,19 @@ fn main() -> u8 {
         return 0;
     }
     if n == 3 && same(argv(2), b"--version") {
-        print(b"rattle-native 0.10.0 (Linux AArch64, experimental unproved target)\n");
+        print(b"rattle-native 0.11.0 (Linux AArch64, experimental unproved target)\n");
         return 0;
     }
     if n < 6 || !same(argv(2), b"--unproved") { return usage(); }
     let root = argv(1);
     if byte(root, 0) != 47 { return usage(); }
-    let staged = same(argv(3), b"--stage0-std");
+    let native_std = same(argv(3), b"--std");
+    let staged = native_std || same(argv(3), b"--stage0-std");
     let mut i = 3usize;
-    if staged {
+    if native_std {
+        if n < 7 { return usage(); }
+        i += 1;
+    } else if staged {
         if n < 8 || size(argv(4)) == 0 { return usage(); }
         i += 2;
     }
@@ -812,7 +863,7 @@ fn main() -> u8 {
     while i + 2 < n && same(argv(i), b"--crate") {
         i += 2;
     }
-    let plan = Project { staged: staged, wire: wire, modules: modules, first: first, end: i };
+    let plan = Project { staged: staged, native_std: native_std, wire: wire, modules: modules, first: first, end: i };
     if n != i + 3 || !same(argv(i + 1), b"-o") { return usage(); }
     let input = argv(i);
     let output = argv(i + 2);
@@ -825,7 +876,10 @@ fn main() -> u8 {
     if !separate(p, input, output) || !separate(p, argv(0), output)
         || !separate(p, slot(p, LAUNCHER), output)
         || !separate(p, slot(p, SEED), output) { return 1; }
-    if staged {
+    if native_std {
+        if !separate(p, slot(p, STD_BUILD), output) || !separate(p, slot(p, STD_TABLE), output)
+                || !separate(p, slot(p, WORKER), output) { return 1; }
+    } else if staged {
         if !separate(p, slot(p, SCRIPT), output) || !separate(p, slot(p, WORKER), output) {
             return 1;
         }

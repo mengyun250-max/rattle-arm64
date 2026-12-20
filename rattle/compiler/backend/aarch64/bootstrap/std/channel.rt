@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: Apache-2.0
+// One checked AnTT module per worker. Pipe descriptors are close-on-exec
+// so later survey sessions cannot hold an earlier session open.
+use core::linux::{close, dup3, execve, exit_group, fork, pipe2, read, wait4};
+use core::process::{inputs, with_addr};
+use crate::{byte, error, literal, matches, ptr, send, size};
+
+pub struct Worker {
+    pub child: u32,
+    pub input: u32,
+    pub output: u32,
+}
+
+pub fn idle() -> Worker {
+    Worker { child: 0, input: 0, output: 0 }
+}
+
+fn receive(fd: u32, s: *mut u8, bytes: usize) -> bool {
+    let mut at = 0usize;
+    while at < bytes {
+        let n = unsafe { read(fd, ptr(s, at), bytes - at) };
+        if n != -4 {
+            if n <= 0 { return false; }
+            at += n as usize;
+        }
+    }
+    true
+}
+
+pub fn finish(w: &mut Worker) -> bool {
+    if w.child == 0 { return true; }
+    unsafe {
+        close(w.input);
+        close(w.output);
+        let mut status = 0u32;
+        let null = with_addr(literal(b""), 0);
+        loop {
+            let n = wait4(w.child, &mut status, 0, null);
+            if n != -4 {
+                let ok = n == w.child as isize && status == 0;
+                w.child = 0;
+                return ok;
+            }
+        }
+    }
+}
+
+fn launch(exe: *const u8, input: u32, output: u32) {
+    unsafe {
+        if dup3(input, 0, 0) < 0 || dup3(output, 1, 0) < 0 { return; }
+        let null = with_addr(exe, 0) as *const u8;
+        let args = [exe, literal(b"src/Lib.antt\0"), null];
+        let env = (*inputs())[4] as *const *const u8;
+        execve(exe, &args as *const [*const u8; 3] as *const *const u8, env);
+    }
+}
+
+pub fn start(w: &mut Worker, exe: *const u8) -> bool {
+    if w.child != 0 { return false; }
+    let mut request = [0u32; 2];
+    let mut reply = [0u32; 2];
+    unsafe {
+        if pipe2(&mut request as *mut [u32; 2] as *mut u8, 524288) != 0 {
+            return error(b"rattle-std: cannot create worker request pipe\n");
+        }
+        if pipe2(&mut reply as *mut [u32; 2] as *mut u8, 524288) != 0 {
+            close(request[0]);
+            close(request[1]);
+            return error(b"rattle-std: cannot create worker reply pipe\n");
+        }
+        let pid = fork();
+        if pid == 0 {
+            launch(exe, request[0], reply[1]);
+            error(b"rattle-std: cannot execute AnTT query worker\n");
+            exit_group(127);
+            loop {}
+        }
+        close(request[0]);
+        close(reply[1]);
+        if pid < 0 {
+            close(request[1]);
+            close(reply[0]);
+            return error(b"rattle-std: cannot start AnTT\n");
+        }
+        w.child = pid as u32;
+        w.input = request[1];
+        w.output = reply[0];
+    }
+    let mut banner = [0u8; 6];
+    let p = &mut banner as *mut [u8; 6] as *mut u8;
+    if !receive(w.output, p, 6) || !matches(p, 0, 6, b"READY\n") {
+        finish(w);
+        return error(b"rattle-std: query module rejected by AnTT\n");
+    }
+    true
+}
+
+// Positive byte count or zero on transport failure. Semantic errors from
+// AnTT are returned intact so a caller can subdivide a resource-limited page.
+pub fn get(w: &Worker, name: *const u8, out: *mut u8, capacity: usize) -> usize {
+    if w.child == 0 || !send(w.input, name, size(name)) ||
+            !send(w.input, literal(b"\n"), 1) { return 0; }
+    let mut bytes = 0usize;
+    let mut digit = 0u8;
+    loop {
+        if !receive(w.output, &mut digit, 1) { return 0; }
+        if digit == 10 { break; }
+        if digit < 48 || digit > 57 || bytes > capacity / 10 { return 0; }
+        bytes = bytes * 10 + (digit - 48) as usize;
+        if bytes >= capacity { return 0; }
+    }
+    if !receive(w.output, out, bytes) { return 0; }
+    unsafe { *ptr(out, bytes) = 0; }
+    bytes
+}

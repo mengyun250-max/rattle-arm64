@@ -44,7 +44,8 @@ native it = if is_some (attribute it "refused") then none else
             if spells "execve" name then some (system "execve" [ M.raw_pointer, M.raw_pointer, M.raw_pointer ] [ M.copy 0, M.copy 1, M.copy 2 ]) else
             if spells "wait4" name then some (system "wait4" [ M.int M.u32, M.raw_pointer, M.int M.u32, M.raw_pointer ] [ M.copy 0, M.copy 1, M.copy 2, M.copy 3 ]) else
             if spells "newfstatat" name then some (system "newfstatat" [ M.int M.u32, M.raw_pointer, M.raw_pointer, M.int M.u32, M.usize ] [ M.copy 0, M.copy 1, M.copy 2, M.copy 3, M.copy 4 ]) else
-            if spells "getdents64" name then some (system "getdents64" [ M.int M.u32, M.raw_pointer, M.int M.u32 ] [ M.copy 0, M.copy 1, M.copy 2 ]) else none
+            if spells "getdents64" name then some (system "getdents64" [ M.int M.u32, M.raw_pointer, M.int M.u32 ] [ M.copy 0, M.copy 1, M.copy 2 ]) else
+            if spells "pipe2" name then some (system "pipe2" [ M.raw_pointer, M.int M.u32 ] [ M.copy 0, M.copy 1 ]) else none
           | _ ↦ none
         ]
         | _ ↦ none

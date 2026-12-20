@@ -1,0 +1,280 @@
+// SPDX-License-Identifier: Apache-2.0
+// Stage a standard-library application with a bounded sequence of
+// queries to the upstream AnTT checker. Trusted sources and bundles only.
+mod channel;
+mod collect;
+mod pipeline;
+mod batch;
+use core::linux::{openat, close, read, write};
+use core::process::{inputs, addr, with_addr};
+use core::operations::map_pages;
+use core::intrinsics::{copy_nonoverlapping, compare_bytes};
+const CWD: u32 = 4294967196;
+
+fn ptr(p: *const u8, k: usize) -> *mut u8 {
+    with_addr(p, addr(p) + k)
+}
+
+fn byte(p: *const u8, k: usize) -> u8 {
+    unsafe { *ptr(p, k) }
+}
+
+fn literal<const N: usize>(s: &[u8; N]) -> *const u8 {
+    s as *const [u8; N] as *const u8
+}
+
+fn size(s: *const u8) -> usize {
+    let mut n = 0usize;
+    while byte(s, n) != 0 { n += 1; }
+    n
+}
+
+fn argc() -> usize {
+    unsafe {
+        let table = inputs();
+        (addr((*table)[4]) - addr((*table)[3])) / 8 - 1
+    }
+}
+
+fn argv(i: usize) -> *const u8 {
+    unsafe { *(ptr((*inputs())[3], i * 8) as *const *const u8) }
+}
+
+fn send(fd: u32, s: *const u8, n: usize) -> bool {
+    let mut i = 0usize;
+    while i < n {
+        let r = unsafe { write(fd, ptr(s, i), n - i) };
+        if r != -4 {
+            if r <= 0 { return false; }
+            i += r as usize;
+        }
+    }
+    true
+}
+
+fn error<const N: usize>(msg: &[u8; N]) -> bool {
+    send(2, literal(msg), N);
+    false
+}
+
+// Overflow poisons the builder. No writes or file publication after that.
+struct Buffer {
+    start: *mut u8,
+    used: usize,
+    limit: usize,
+}
+
+fn add(b: &mut Buffer, c: u8) {
+    if b.used < b.limit { unsafe { *ptr(b.start, b.used) = c; } }
+    if b.used <= b.limit { b.used += 1; }
+}
+
+fn append(b: &mut Buffer, s: *const u8, n: usize) {
+    if b.used > b.limit || n > b.limit - b.used {
+        b.used = b.limit + 1;
+        return;
+    }
+    unsafe { copy_nonoverlapping(ptr(b.start, b.used), s, n); }
+    b.used += n;
+}
+
+fn text<const N: usize>(b: &mut Buffer, t: &[u8; N]) {
+    append(b, literal(t), N);
+}
+
+fn decimal(b: &mut Buffer, v: usize) {
+    if v >= 10 { decimal(b, v / 10); }
+    add(b, 48 + (v % 10) as u8);
+}
+
+fn matches<const N: usize>(s: *const u8, i: usize, end: usize, pat: &[u8; N]) -> bool {
+    unsafe { i <= end && N <= end - i && compare_bytes(ptr(s, i), literal(pat), N) == 0 }
+}
+
+
+// The virtual address range is reserved once per build. Anonymous pages
+// are committed only as needed. All table offsets below count usize slots.
+const TOTAL: usize = 318767104;
+const CAP: usize = 67108864;
+const TABLE: usize = 16777216;
+const APP: usize = 83886080;
+const SOURCE: usize = 150994944;
+const REPLY: usize = 218103808;
+const OUTPUT: usize = 285212672;
+const NAME: usize = 4096;
+const COUNT: usize = 0;
+const USED: usize = 1;
+const LIBRARY: usize = 2;
+const START: usize = 3;
+const END: usize = 4;
+const MAIN: usize = 5;
+const ALIAS: usize = 1024;
+const OFFSET: usize = 132096;
+const LENGTH: usize = 263168;
+const PRESENT: usize = 394240;
+const ORDER: usize = 1400000;
+const LIMIT: usize = 131072;
+const INVALID: usize = 18446744073709551615;
+
+fn load(p: *mut u8, key: usize) -> usize {
+    unsafe { *(ptr(p, key * 8) as *const usize) }
+}
+
+fn set(p: *mut u8, key: usize, v: usize) {
+    unsafe { *(ptr(p, key * 8) as *mut usize) = v; }
+}
+
+fn buffer(p: *mut u8, offset: usize, limit: usize) -> Buffer {
+    Buffer { start: ptr(p, offset), used: 0, limit: limit }
+}
+
+fn report<const N: usize>(s: &[u8; N]) {
+    send(2, literal(s), N);
+}
+
+fn number(p: *mut u8, n: usize) {
+    let mut b = buffer(p, NAME + 512, 32);
+    decimal(&mut b, n);
+    send(2, b.start, b.used);
+}
+
+fn evidence(s: *const u8, n: usize) -> bool {
+    send(2, s, if n < 480 { n } else { 480 });
+    error(b"\n")
+}
+
+fn read_all(fd: u32, dest: *mut u8, limit: usize) -> usize {
+    let mut n = 0usize;
+    while n < limit {
+        let got = unsafe { read(fd, ptr(dest, n), limit - n) };
+        if got == 0 { return n; }
+        if got != -4 {
+            if got < 0 { return limit; }
+            n += got as usize;
+        }
+    }
+    limit
+}
+
+fn file(s: *const u8, dest: *mut u8, limit: usize) -> usize {
+    let fd = unsafe { openat(CWD, s, 0, 0, size(s) + 1) };
+    if fd < 0 { return limit; }
+    let n = read_all(fd as u32, dest, limit);
+    unsafe { close(fd as u32); }
+    n
+}
+
+fn digits(s: *const u8, start: usize, end: usize) -> usize {
+    let mut i = start;
+    while i < end && byte(s, i) >= 48 && byte(s, i) <= 57 { i += 1; }
+    i
+}
+
+fn value(s: *const u8, start: usize, end: usize) -> usize {
+    if end <= start || end - start > 18 { return INVALID; }
+    let mut v = 0usize;
+    let mut i = start;
+    while i < end {
+        let c = byte(s, i);
+        if c < 48 || c > 57 { return INVALID; }
+        v = v * 10 + (c - 48) as usize;
+        i += 1;
+    }
+    v
+}
+
+fn find<const N: usize>(s: *const u8, start: usize, n: usize, pat: &[u8; N]) -> usize {
+    let mut k = start;
+    let c = byte(literal(pat), 0);
+    while k < n {
+        if byte(s, k) == c && matches(s, k, n, pat) { return k; }
+        k += 1;
+    }
+    n
+}
+
+// RASTD1, count, number of records, then "id bytes\n" + normal form.
+// Only trusted terms for the bundled index may be installed in this file.
+fn table(p: *mut u8, path: *const u8) -> bool {
+    let s = ptr(p, TABLE);
+    let n = file(path, s, CAP);
+    if n >= CAP || !matches(s, 0, n, b"RASTD1\n") { return false; }
+    let end = digits(s, 7, n);
+    let count = value(s, 7, end);
+    if count < 1 || count > LIMIT || end >= n || byte(s, end) != 10 { return false; }
+    let stop = digits(s, end + 1, n);
+    let records = value(s, end + 1, stop);
+    if records >= count || stop >= n || byte(s, stop) != 10 { return false; }
+    set(p, COUNT, count);
+    let mut i = stop + 1;
+    let mut entry = 0usize;
+    while entry < records {
+        let j = digits(s, i, n);
+        let id = value(s, i, j);
+        if id == 0 || id >= count || j >= n || byte(s, j) != 32 { return false; }
+        let k = digits(s, j + 1, n);
+        let len = value(s, j + 1, k);
+        if len <= 7 || k >= n || byte(s, k) != 10 || len > n - k - 1 { return false; }
+        if load(p, LENGTH + id) != 0 || !matches(s, k + 1, n, b"loaded ") { return false; }
+        set(p, OFFSET + id, TABLE + k + 8);
+        set(p, LENGTH + id, len - 7);
+        i = k + 1 + len;
+        entry += 1;
+    }
+    set(p, USED, n);
+    return i == n;
+}
+
+fn read_profile(p: *mut u8, s: *const u8, n: usize) -> bool {
+    let mut index = 0usize;
+    let mut previous = 0usize;
+    let mut k = 0usize;
+    while k < n {
+        if matches(s, k, n, b"[]") {
+            return k + 2 == n && index >= 5 && index % 2 == 1;
+        }
+        let end = digits(s, k, n);
+        let v = value(s, k, end);
+        if v >= LIMIT || !matches(s, end, n, b" \xe2\x88\xb7 ") { return false; }
+        if index == 0 {
+            if v != load(p, COUNT) { return false; }
+        } else if index < 5 {
+            set(p, 32 + index - 1, v);
+        } else if index % 2 == 1 {
+            previous = v;
+        } else {
+            if v >= load(p, COUNT) { return false; }
+            set(p, ALIAS + previous, v);
+        }
+        index += 1;
+        k = end + 5;
+    }
+    false
+}
+
+fn read_app(p: *mut u8, n: usize) -> bool {
+    let s = ptr(p, APP);
+    if n >= CAP || !matches(s, 0, n, b"program ") { return false; }
+    let end = digits(s, 8, n);
+    let main = value(s, 8, end);
+    if main == INVALID || end + 1 >= n || byte(s, end) != 32 { return false; }
+    set(p, START, APP + end + 1);
+    set(p, END, APP + n);
+    set(p, MAIN, main);
+    true
+}
+
+fn main() -> u8 {
+    if argc() != 3 {
+        report(b"rattle-std: internal tool, use rattle-native --unproved --std\n");
+        return 1;
+    }
+    let p = unsafe { map_pages(TOTAL) };
+    if addr(p) == 0 { return 2; }
+    if !table(p, argv(2)) {
+        report(b"rattle-std: missing or invalid library table\n");
+        return 3;
+    }
+    if !pipeline::build(p, argv(1)) { return 4; }
+    0
+}
