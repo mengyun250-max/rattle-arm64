@@ -42,6 +42,10 @@ pub fn spawn_with(reserve: u64, helper: Target) -> Words {
     w.put(encode::sub_reg(5, 9, 10));
     w.address(9, Target::Settings);
     w.put(encode::ldr_x(6, 9, STACK_SIZE));
+    if matches!(helper, Target::Adapter(_)) {
+        // Linux needs a mapped stack across the child’s final munmap and exit.
+        w.put(encode::ldr_x(7, 9, 24));
+    }
     w.call(helper);
     routines::close_frame(&mut w);
 

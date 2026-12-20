@@ -47,6 +47,10 @@ struct Stack linux_start(U argc, Byte **argv, Byte **envp, U *bounds, U *setting
     U limits[2];
     if (SC4(261,0,3,0,limits)==0 && limits[0] && limits[0]<=MAX_STACK) stack=limits[0];
     settings[2]=stack;
+    // One shared exit stack. A child holds the first word from its last
+    // private stack access until the kernel clears child_tid at exit.
+    settings[3]=map(GUARD);
+    if (!settings[3]) return bad;
     for (U i=0; i<argc; i++) {
         const Byte *s=argv[i];
         do { bytes++; } while (*s++);
@@ -89,7 +93,8 @@ struct Stack linux_start(U argc, Byte **argv, Byte **envp, U *bounds, U *setting
 // clone starts directly at the next instruction. The child's short-lived
 // call frame is above the Rattle TLS range. After enter returns it unmaps
 // the entire allocation and calls SYS_exit without another stack access.
-U linux_spawn(U entry, U argument, U size, U enter, U reserve, U locals, U def) {
+U linux_spawn(U entry, U argument, U size, U enter, U reserve, U locals, U def, U exit_stack) {
+    if (!exit_stack) return 0;
     if (!size) size=def;
     if (!size || size>MAX_STACK || reserve>MAX_STACK || locals>(1UL<<46)) return 0;
     U stack=(size+reserve+15)&~15UL;
@@ -104,15 +109,24 @@ U linux_spawn(U entry, U argument, U size, U enter, U reserve, U locals, U def) 
     frame[4]=addr;
     frame[5]=GUARD+region;
     frame[6]=enter;
-    register S result __asm__("x0")=0x50f00; // VM, FS, FILES, SIGHAND, THREAD, SYSVSEM
+    frame[7]=exit_stack;
+    register S result __asm__("x0")=0x250f00; // VM, FS, FILES, SIGHAND, THREAD, SYSVSEM, CHILD_CLEARTID
     register U child_sp __asm__("x1")=(U)frame;
+    register U child_tid __asm__("x4")=exit_stack;
     __asm__ volatile(
-        "mov x2,xzr\nmov x3,xzr\nmov x4,xzr\nmov x8,#220\nsvc #0\n"
+        "mov x2,xzr\nmov x3,xzr\nmov x8,#220\nsvc #0\n"
         "cbnz x0,1f\n"
         "ldp x0,x1,[sp]\nldp x2,x3,[sp,#16]\nldr x16,[sp,#48]\nblr x16\n"
-        "ldp x0,x1,[sp,#32]\nmov x8,#215\nsvc #0\n"
-        "mov x0,xzr\nmov x8,#93\nsvc #0\nbrk #0\n1:"
-        : "+r"(result), "+r"(child_sp) : : "x2","x3","x4","x8","memory","cc");
+        // An Android syscall boundary may need to access the current SP.
+        // Transfer to a valid stack *before* dropping the old mapping.
+        "ldr x9,[sp,#56]\n"
+        "2: ldaxr w10,[x9]\ncbnz w10,3f\nmov w10,#1\n"
+        "stxr w11,w10,[x9]\ncbnz w11,2b\n"
+        "ldp x0,x1,[sp,#32]\nadd sp,x9,#4,lsl #12\n"
+        "mov x8,#215\nsvc #0\n"
+        "mov x0,xzr\nmov x8,#93\nsvc #0\nbrk #0\n"
+        "3: clrex\nmov x8,#124\nsvc #0\nb 2b\n1:"
+        : "+r"(result), "+r"(child_sp) : "r"(child_tid) : "x2","x3","x8","memory","cc");
     if (result>0) return 1;
     SC2(215,addr,region+GUARD);
     return 0;
