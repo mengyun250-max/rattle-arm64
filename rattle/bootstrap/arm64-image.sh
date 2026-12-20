@@ -15,7 +15,7 @@ test -s "$work/rattle.o" && test -s "$work/antt.shims" || {
     echo "Run bootstrap/arm64-elf.sh compiler first" >&2
     exit 1
 }
-image="$work/image"
+image=${RATTLE_IMAGE_DIR:-"$work/image"}
 mkdir -p "$image/staticlib"
 ln -snf "$(realpath ../antt)" "$image/antt"
 ln -snf "$PWD/compiler/antt-facade" "$image/facade"
@@ -42,31 +42,49 @@ TOML
 sed -n '/^\[dependencies\]/,/^\[/{/^antt-/p;}' bootstrap/image/Cargo.toml |
     sed 's|path = "antt/|path = "../antt/|' >> "$image/staticlib/Cargo.toml"
 
-export CARGO_TARGET_DIR="$work/rust-target"
+export CARGO_TARGET_DIR=${RATTLE_CARGO_TARGET_DIR:-"$work/rust-target"}
 export CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=${JOBS:-2}
 export CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
 export CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_OPT_LEVEL=2
 export RUSTFLAGS="-C force-frame-pointers=yes -C panic=unwind -C relocation-model=pic"
 (
     cd "$image"
-    cargo build --lib --release --target "$triple" -p rattle-image
+    # Update the local package graph before checking it against the lock.
+    cargo metadata --format-version 1 --filter-platform "$triple" >/dev/null
 )
 # The facade may use only the crates pinned by AnTT.
 awk 'NR == FNR { known[$0]; next } /^(source|checksum) / && !($0 in known) { print; bad=1 }
     END { exit bad }' ../antt/Cargo.lock "$image/Cargo.lock"
+(
+    cd "$image"
+    cargo build --locked --lib --release --target "$triple" -p rattle-image
+)
 archive="$CARGO_TARGET_DIR/$triple/release/librattle_image.a"
 output="$work/rattle-$host"
-if [[ $host == android ]]; then
+# Rust ships a native LLD even on hosts for which the NDK has no clang
+# executable. Its sysroot and target runtime archives are host-independent.
+sysroot=$(rustc --print sysroot)
+build=$(rustc -vV | sed -n 's/^host: //p')
+lld="$sysroot/lib/rustlib/$build/bin/rust-lld"
+if [[ $host == android && -n ${ANDROID_LIBDIR:-} ]]; then
+    api=$ANDROID_LIBDIR
+    rt=${ANDROID_RUNTIME:?set ANDROID_RUNTIME to NDK lib/clang/21/lib/linux}
+    unwind="$rt/aarch64/libunwind.a"
+    [[ -f $unwind ]] || unwind="$rt/libunwind.a"
+    "$lld" -flavor gnu -m aarch64linux -z max-page-size=16384 -z noexecstack \
+        --build-id=sha1 --gc-sections --eh-frame-hdr --hash-style=both -z relro -z now \
+        -pie --dynamic-linker /system/bin/linker64 -o "$output" "$api/crtbegin_dynamic.o" \
+        --strip-all "$work/rattle.o" "$archive" -L"$api" --as-needed -ldl -llog -lm -lc \
+        "$unwind" "$rt/libclang_rt.builtins-aarch64-android.a" "$api/crtend_android.o"
+elif [[ $host == android ]]; then
     # An Android NDK compiler driver, e.g. aarch64-linux-android28-clang.
     "${ANDROID_CC:?set ANDROID_CC to the NDK AArch64 clang driver}" -pie -s \
         -Wl,-z,max-page-size=16384,-z,now,-z,relro,-z,noexecstack,--build-id=sha1,--gc-sections,--eh-frame-hdr \
         -o "$output" "$work/rattle.o" "$archive" -Wl,--as-needed -ldl -llog -lm
 else
     # rust-std for the musl target contains its C startup, libc and unwinder.
-    sysroot=$(rustc --print sysroot)
-    build=$(rustc -vV | sed -n 's/^host: //p')
     musl="$sysroot/lib/rustlib/$triple/lib/self-contained"
-    "$sysroot/lib/rustlib/$build/bin/rust-lld" -flavor gnu -m aarch64elf \
+    "$lld" -flavor gnu -m aarch64elf \
         -z max-page-size=16384 -z noexecstack --strip-all --build-id=sha1 --gc-sections --eh-frame-hdr \
         -pie --no-dynamic-linker -static -Bsymbolic -o "$output" \
         "$musl"/{rcrt1.o,crti.o,crtbeginS.o} "$work/rattle.o" \
