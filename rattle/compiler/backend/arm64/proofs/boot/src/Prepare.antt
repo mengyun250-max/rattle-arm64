@@ -1,0 +1,77 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The six concrete kernel exchanges and all instructions preceding the
+-- first loop comparison. Program and RAM use exactly the supplied image.
+from A64Boot.Image use file, length, image, target
+from Prim.Native.Nat use ℕ, ◌%◌, ◌/◌, ◌+◌, ◌*◌, ◌<◌, ◌≤◌
+from std.Bool use true, false
+from std.Path use refl, ◌≡◌
+from A64.Machine use State, Result, Next, Map, step, run, fetch
+from A64.Elf use layout_at, va, filesz, memsz, read64, relative_table, dynamic, address, readable
+from A64.RelaLoop use Block
+from A64.Script use Program, bias, Started, after_guard, begin, memory
+from A64.Decode use PairSP
+from A64.Word use H
+
+abbrev pub entry : ℕ
+entry = read64 file 24
+
+abbrev pub first : ℕ
+first = bias + dynamic file 3
+
+abbrev pub count : ℕ
+count = dynamic file 5 / 24
+
+abbrev pub code : ℕ
+code = bias + entry + 0xb4
+
+abbrev pub program : Program
+program = record { file = file; length = length; rw_bytes = filesz file 3; embedded = λ _. false }
+
+abbrev pub map : Map
+map = memory program 6
+
+pub layout : (layout_at file length entry (va file 2) (va file 3) (filesz file 3) (memsz file 3) ≡ true) ×
+    (relative_table file count ≡ true) ×
+    (entry + 0x4f4 ≤ va file 3) × (va file 2 ≤ target) × (target + 4 ≤ va file 3) ×
+    (bias + va file 3 + memsz file 3 ≤ 0x20000000) × (first + 24 * count < H) ×
+    (fetch map (bias + target) ≡ PairSP false 29 30 126)
+layout = (refl, refl, omega, omega, omega, omega, omega, refl)
+
+pub backed : (a : ℕ) → va file 2 ≤ a → a + 4 ≤ va file 3 →
+    (address file a ≡ a) × (readable file length a ≡ true) × (image a ≡ file a)
+backed a lo hi =
+    let offset : address file a ≡ a = omega in
+    let read : readable file length a ≡ true = grind_qf in
+    (offset, read, rw (read, offset) refl)
+
+pub start : Started program
+start = (
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl),
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl),
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl),
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl,
+     refl, refl, refl, refl, refl, refl, refl, refl),
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl),
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl))
+
+abbrev state : Result → State
+state (Next s) = s
+state _ = begin program
+
+abbrev pub before : State
+before = after_guard program
+
+abbrev pub ready : State
+ready = state (run map 30 before)
+
+pub reached : (run map 30 before ≡ Next ready) × (ready.pc ≡ code) ×
+    (ready.r 9 ≡ bias) × (ready.r 10 ≡ first) × (ready.r 11 ≡ first + 24 * count) ×
+    (ready.r 18 ≡ 0x12345678) × (ready.r 27 ≡ 0x3001d000) × (ready.sp ≡ 0x3081d000)
+reached = (refl, refl, refl, refl, refl, refl, refl, refl)
+
+pub block : Block map code
+block = record {
+    room = omega;
+    i0 = refl; i1 = refl; i2 = refl; i3 = refl; i4 = refl;
+    i5 = refl; i6 = refl; i7 = refl; i8 = refl;
+}

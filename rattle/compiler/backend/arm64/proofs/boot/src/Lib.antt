@@ -1,0 +1,60 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Apply the quantified relocation theorem to a loaded file. Keep the
+-- resulting state abstract; never replay the entire quadratic memory
+-- history just to check the final BL or an individual patched slot.
+pub mod Image
+pub mod Prepare
+pub mod Entries
+from Image use file, image, target
+from Prepare use entry, program, start, code, block, count, ready, map, reached, before
+from Entries use initial, table, dest, addend
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌*◌, ◌<◌, ◌≤◌
+from std.Bool use true
+from std.Path use refl, ap, ◌≡◌, ◌∙◌
+from std.Logic use ◌≢◌
+from A64.Word use wrap
+from A64.Machine use State, Next, step, execute, run, put, fetch, chain
+from A64.Script use Started, bias
+from A64.Decode use Direct
+from A64.RelaLoop use Applied, apply_all
+
+pub relocated : (u : State) × Applied map code table ready 0 count u
+relocated = apply_all map code block table ready initial
+
+abbrev pub called : State → State
+called s = record s { pc = bias + target; r = put s.r 30 (bias + entry + 0xdc) }
+
+pub main_call : (s : State) → s.pc ≡ code + 36 → step map s ≡ Next (called s)
+main_call s pos =
+    let disp = image (entry + 0xd8) % 67108864 in
+    let branch : fetch map s.pc ≡ Direct true disp = rw pos refl in
+    ap (execute map s) branch ∙ (rw pos refl)
+
+abbrev pub after : State
+after = called relocated.0
+
+abbrev pub ticks : ℕ
+ticks = 30 + (9 * count + 2 + 1)
+
+pub entered : run map ticks before ≡ Next after
+entered = chain map 30 (9 * count + 2 + 1) before ready _ reached.0
+    (chain map (9 * count + 2) 1 ready relocated.0 _ relocated.1.path
+        (main_call relocated.0 relocated.1.position))
+
+pub patched : (i : ℕ) → i < count → after.mem (bias + dest i) ≡ wrap (bias + addend i)
+patched i ok = relocated.1.patched i (omega) ok
+
+pub untouched : (a : ℕ) → ((i : ℕ) → i < count → a ≢ bias + dest i) →
+    after.mem a ≡ ready.mem a
+untouched a disjoint = relocated.1.untouched a (λ i _ hi. disjoint i hi)
+
+pub from_entry : Started program ×
+    (run map ticks before ≡ Next after) × (after.pc ≡ bias + target) ×
+    (after.r 30 ≡ bias + entry + 0xdc) × (after.r 18 ≡ 0x12345678) ×
+    (after.r 27 ≡ 0x3001d000) × (after.sp ≡ 0x3081d000) ×
+    ((i : ℕ) → i < count → after.mem (bias + dest i) ≡ wrap (bias + addend i)) ×
+    (50 + 14 + 52 + 67 + 13 + 11 + ticks ≡ 240 + 9 * count)
+from_entry = (start, entered, refl, refl,
+    relocated.1.registers 18 (λ h. omega) (λ h. omega) (λ h. omega) ∙ reached.5,
+    relocated.1.registers 27 (λ h. omega) (λ h. omega) (λ h. omega) ∙ reached.6,
+    relocated.1.sp ∙ reached.7, patched, omega)

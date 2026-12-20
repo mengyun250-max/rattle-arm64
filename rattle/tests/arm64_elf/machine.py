@@ -208,6 +208,21 @@ def words(elf, case):
     va, off, size = dynamic[0]
     if not 0 < size <= 4096 or size % 16 or mapped(va, size, 4) != off:
         raise ValueError("invalid PT_DYNAMIC mapping")
+    if case.name == "boot":
+        size, = struct.unpack_from("<Q", elf, 0x208 + 5 * 8)
+        if size % 24 or 0x4000 + size > len(elf):
+            raise ValueError("invalid RELA table size")
+        # The AnTT layout proof checks these program header indices,
+        # the dynamic pointer and every descriptor used by the loop.
+        data, = struct.unpack_from("<Q", elf, 64 + 3 * 56 + 16)
+        initialized, = struct.unpack_from("<Q", elf, 64 + 3 * 56 + 32)
+        for a, n, flags in ((0x4000, size, 4), (data, initialized, 6)):
+            if n % 4 or n > len(elf):
+                raise ValueError("invalid data range in boot proof")
+            region = block(a, n, flags)
+            for i in range(0, n, 4):
+                result[a + i] = region[i:i + 4]
+        return Image(len(elf), result)
     if case.name in ("startup", "constants"):
         return Image(len(elf), result)
     # Extract every Elf64_Rela consumed by _start, including its type.
@@ -474,6 +489,118 @@ def verify_constants(path, sites, work, report, negative):
             requested=[dict(offset=a, register=d, value=hex(x)) for a, d, x in sites],
             read_windows=case.ranges, image_sha256=hashlib.sha256(table.encode()).hexdigest(),
             requests_sha256=hashlib.sha256(requests.encode()).hexdigest(), rejected_mutations=rejected,
+        )
+        publish(report, result)
+
+
+def boot_input(elf, main):
+    if len(elf) < 0x2a8 or main % 4 or not 0 <= main < len(elf) - 3:
+        raise ValueError("invalid main offset or short header")
+    start, = struct.unpack_from("<Q", elf, 24)
+    if start % 4 or start + 0x4f4 > len(elf):
+        raise ValueError("invalid startup location")
+    ranges = ((start, start + 0xec), (start + 0xf0, start + 0x4f4), (main, main + 4))
+    case = Case("boot", "", start, ranges, (), "")
+    code = words(elf, case)
+    size, = struct.unpack_from("<Q", elf, 0x208 + 5 * 8)
+    return case, code, size // 24
+
+
+def boot_image(case, code, main):
+    # The generated file bank defaults to zero. Omit known zeros only
+    # after reading all mapped input cells, including writable data.
+    sparse = Image(code.size, {a: w for a, w in code.words.items() if w != bytes(4)})
+    body = render(sparse, case)
+    return body + f"\nabbrev pub target : ℕ\ntarget = {main:#x}\n"
+
+
+BOOT_REQUIRED = {
+    "A64Boot": {"relocated", "main_call", "entered", "patched", "untouched", "from_entry"},
+    "A64Boot.Prepare": {"layout", "backed", "start", "reached", "block"},
+    "A64Boot.Entries": {"records", "ascending", "checked", "apart", "table", "initial"},
+    "A64Boot.Image": {"file", "length", "image", "target"},
+}
+
+
+def main_symbol(elf):
+    """Read a main expectation independently of the instruction at the call."""
+    if len(elf) < 64 or elf[:7] != b"\x7fELF\x02\x01\x01":
+        raise ValueError("invalid ELF64 header")
+    offset, = struct.unpack_from("<Q", elf, 40)
+    stride, count = struct.unpack_from("<HH", elf, 58)
+    if not count or stride != 64 or offset + stride * count > len(elf):
+        raise ValueError("no ordinary ELF section table, provide --main-offset")
+
+    def section(index):
+        if index >= count:
+            raise ValueError("invalid ELF section link")
+        fields = struct.unpack_from("<IIQQQQIIQQ", elf, offset + stride * index)
+        if fields[1] != 8 and fields[4] + fields[5] > len(elf):
+            raise ValueError("ELF section extends past end of file")
+        return fields
+
+    entries = set()
+    for index in range(count):
+        sym = section(index)
+        if sym[1] != 2:  # SHT_SYMTAB
+            continue
+        names = section(sym[6])
+        if names[1] != 3 or sym[9] != 24 or sym[5] % 24:
+            raise ValueError("invalid ELF symbol or string table")
+        for pos in range(sym[4], sym[4] + sym[5], 24):
+            name, info, _, shndx, address, _ = struct.unpack_from("<IBBHQQ", elf, pos)
+            if not shndx or info & 15 != 2:  # defined STT_FUNC
+                continue
+            if name >= names[5]:
+                raise ValueError("symbol name outside string table")
+            begin = names[4] + name
+            end = elf.find(b"\0", begin, names[4] + names[5])
+            if end < 0:
+                raise ValueError("unterminated symbol name")
+            label = elf[begin:end]
+            if label == b"main" or label.endswith(b"::main"):
+                entries.add((address, label.decode("utf-8", "replace")))
+    if len(entries) != 1:
+        raise ValueError("expected one defined main symbol, provide --main-offset")
+    return entries.pop()
+
+
+def verify_boot(path, main, work, report, negative):
+    """Verify the exact entry-to-main path. Does not execute the ELF."""
+    if report and report.exists() and path.samefile(report):
+        raise ValueError("report must not replace an input")
+    elf = path.read_bytes()
+    main, symbol = main_symbol(elf) if main is None else (main, None)
+    case, code, n = boot_input(elf, main)
+    src = project_files(PROJECT / "boot", work / "boot")
+    table = boot_image(case, code, main)
+    (src / "Image.antt").write_text(table, encoding="utf-8")
+    result = check_tree(src, BOOT_REQUIRED)
+    print(f"AnTT accepted entry {case.entry:#x} to main {main:#x}, {n} RELATIVE writes, "
+          f"{240 + 9 * n} steps under the A64.Script responses", flush=True)
+    rejected = []
+    if negative:
+        changes = [(case.entry + 0xd8, 1, "A64Boot", "main_call")]
+        if n:
+            changes.append((0x4000 + 24 * (n - 1) + 8, 1, "A64Boot.Entries", "records"))
+        for offset, xor, module, theorem in changes:
+            changed = Image(code.size, dict(code.words))
+            changed.words[offset] = (int.from_bytes(code.words[offset], "little") ^ xor).to_bytes(4, "little")
+            (src / "Image.antt").write_text(boot_image(case, changed, main), encoding="utf-8")
+            failures = expect_mismatch(src, module)
+            if theorem not in failures:
+                raise ValueError(f"expected {module}.{theorem} to fail")
+            rejected.append(dict(offset=offset, xor=xor, module=module, failures=failures))
+            print(f"AnTT rejected byte change at {offset:#x} in {module}.{theorem}", flush=True)
+    if report:
+        data, size = struct.unpack_from("<Q8xQ", elf, 64 + 3 * 56 + 16)
+        result["arm64_boot"] = dict(
+            entry=case.entry, sha256=hashlib.sha256(elf).hexdigest(), file_size=len(elf),
+            target=main, target_source="symtab" if symbol else "explicit", symbol=symbol,
+            rela_count=n, rela_range=[0x4000, 0x4000 + 24 * n], data_range=[data, data + size],
+            text_ranges=case.ranges, image_sha256=hashlib.sha256(table.encode()).hexdigest(),
+            assumptions="A64.Script", steps_to_main=240 + 9 * n, theorem="A64Boot.from_entry",
+            rejected_mutations=rejected,
         )
         publish(report, result)
 
@@ -814,14 +941,16 @@ def verify(inputs, work, report=None, negative=False, mir_dir=None, crate_dir=No
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--case", choices=[*CASES, "startup", "literal", "selection", "constants", "contracts", "all"], default="contract",
-                        help="check an ELF, startup, literal, selection, constant loads, both contracts, or all three main examples")
+    parser.add_argument("--case", choices=[*CASES, "startup", "boot", "literal", "selection", "constants", "contracts", "all"], default="contract",
+                        help="check an ELF, startup, entry to main, literal, selection, constant loads, both contracts, or all three main examples")
     inputs_group = parser.add_mutually_exclusive_group()
     inputs_group.add_argument("--elf", type=Path, help="read this already built PIE, never execute it")
     inputs_group.add_argument("--elf-dir", type=Path, help="read PIEs named contract, minimum, wide")
     inputs_group.add_argument("--sdk", type=Path, help="build from the ARM64 SDK (bin/rattle and lib/)")
     parser.add_argument("--literal-mir", type=Path, help="verdict --mir file for --case literal --elf PIE")
     parser.add_argument("--selection-mir", type=Path, help="verdict --mir file for --case selection --elf PIE")
+    parser.add_argument("--main-offset", type=lambda n: int(n, 0),
+                        help="pin --case boot to this virtual offset instead of reading the main symbol")
     parser.add_argument("--load", type=constant_site, action="append", metavar="OFFSET,REG,VALUE",
                         help="verify this X-register materialization with --case constants --elf (repeatable)")
     parser.add_argument("--mir-dir", type=Path,
@@ -833,6 +962,8 @@ def main():
     parser.add_argument("--negative", action="store_true", help="also check deliberate byte changes")
     args = parser.parse_args()
     refinement = args.case in ("contracts", "all")
+    if args.main_offset is not None and args.case != "boot":
+        parser.error("--main-offset requires --case boot")
     if args.load and (args.case != "constants" or not args.elf):
         parser.error("--load requires --case constants --elf")
     if args.mir_dir and not refinement:
@@ -858,6 +989,12 @@ def main():
             parser.error("--case selection requires --elf and --selection-mir")
         with tempfile.TemporaryDirectory() as tmp:
             verify_selection(args.elf, args.selection_mir, Path(tmp), args.report, args.negative)
+        return
+    if args.case == "boot":
+        if not args.elf:
+            parser.error("--case boot requires --elf")
+        with tempfile.TemporaryDirectory() as tmp:
+            verify_boot(args.elf, args.main_offset, Path(tmp), args.report, args.negative)
         return
     if args.case == "startup":
         if not args.elf:

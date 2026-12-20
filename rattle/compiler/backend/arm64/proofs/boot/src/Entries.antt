@@ -1,0 +1,93 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- A single forward scan proves all preconditions of RelaLoop.apply_all.
+-- Increasing offsets also exclude partial overlap and duplicate stores.
+from A64Boot.Image use file
+from A64Boot.Prepare use first, count, map, ready, reached, code
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌%◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, true, false, ◌&&◌
+from std.Path use refl, ◌≡◌
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from A64.Machine use Bank, allowed
+from A64.Word use W
+from A64.Script use bias
+from A64.Elf use va, filesz, memsz, read64, rela
+from A64.RelaLoop use Table, At
+
+abbrev pub dest : ℕ → ℕ
+dest i = rela file (3 * i)
+
+abbrev pub addend : ℕ → ℕ
+addend i = rela file (3 * i + 2)
+
+-- Keep the three real cells, including r_info which the machine does
+-- not itself load. Require R_AARCH64_RELATIVE with symbol index zero.
+abbrev pub slot : ℕ → Bool
+slot i =
+    let a = first + 24 * i in
+    let d = dest i in
+    let v = addend i in
+    eqb (rela file (3 * i + 1)) 1027 &&
+    leb (va file 3) d && leb (d + 8) (va file 3 + filesz file 3) &&
+    eqb (d % 8) 0 && eqb (read64 file d) 0 &&
+    ltb v (va file 3 + memsz file 3) &&
+    allowed map true a && allowed map true (a + 16) && allowed map false (bias + d) &&
+    leb (first + 24 * count) (bias + d) && ltb (bias + d) W && ltb v W &&
+    eqb (ready.mem a) d && eqb (ready.mem (a + 8)) 1027 && eqb (ready.mem (a + 16)) v
+
+abbrev checks : (ℕ → Bool) → ℕ → Bool
+checks p zero = true
+checks p (suc n) = p n && checks p n
+
+abbrev next : ℕ → Bool
+next i = leb (dest i + 8) (dest (i + 1))
+
+pub records : checks slot count ≡ true
+records = refl
+
+pub ascending : checks next (count - 1) ≡ true
+ascending = refl
+
+select : (p : ℕ → Bool) (n i : ℕ) → checks p n ≡ true → i < n → p i ≡ true
+select p zero i all ok = grind_qf
+select p (suc n) i all ok =
+    let cases : (i ≡ n) ⊎ (i < n) = omega in
+    elim cases [ inl same ↦ rw same (grind_qf)
+               | inr earlier ↦ select p n i (grind_qf) earlier ]
+
+pub checked : (i : ℕ) → i < count → slot i ≡ true
+checked i ok = select slot count i records ok
+
+increasing : (f : Bank) (n : ℕ) → ((k : ℕ) → k < n - 1 → f k + 8 ≤ f (k + 1)) →
+    (j i : ℕ) → i < j → j < n → f i + 8 ≤ f j
+increasing f n adj zero i lo hi = omega
+increasing f n adj (suc j) i lo hi =
+    let cases : (i ≡ j) ⊎ (i < j) = omega in
+    let plus : suc j ≡ j + 1 = omega in
+    let step : f j + 8 ≤ f (suc j) = rw plus (adj j (omega)) in
+    elim cases [ inl same ↦ rw same step
+               | inr earlier ↦ omega (increasing f n adj j i earlier (omega)) ]
+
+pub apart : (i j : ℕ) → i < j → j < count → dest i + 8 ≤ dest j
+apart i j lo hi = increasing dest count
+    (λ k ok. grind_qf only (select next (count - 1) k ascending ok)) j i lo hi
+
+abbrev pub table : Table map
+table = record {
+    start = first; count = count; offsets = dest; addends = addend; limit = omega;
+    read0 = λ k ok. grind_qf only (checked k ok);
+    read16 = λ k ok. grind_qf only (checked k ok);
+    writable = λ k ok. grind_qf only (checked k ok);
+    separate = λ k ok. grind_qf only (checked k ok);
+    distinct = λ i j lo hi same. omega (apart i j lo hi);
+    fits = λ k ok. grind_qf only (checked k ok);
+    word = λ k ok. grind_qf only (checked k ok);
+}
+
+pub initial : At map code table ready 0
+initial = record {
+    position = reached.1; bias = reached.2; cursor = reached.3; end = reached.4;
+    offset = λ k ok. grind_qf only (checked k ok);
+    kind = λ k ok. grind_qf only (checked k ok);
+    addend = λ k ok. grind_qf only (checked k ok);
+}
