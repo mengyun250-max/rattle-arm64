@@ -29,7 +29,7 @@ If you move the binary, set `RATTLE_A64_ROOT` to this directory.
 
 ## Scope
 
-- Single-file programs with `fn main() -> u8`. Exit status is the returned byte.
+- Programs with `fn main() -> u8`. Exit status is the returned byte.
 - Integer scalars through 64 bits, bool, control flow, direct calls, simple
   scoped storage and scalar loads and stores. Eight parameters and a 32 KiB
   frame are the current limits.
@@ -92,3 +92,19 @@ filesystem and run bin/rattle-aarch64. No host Rust installation is needed
 to use the bundled compiler. The host binaries use glibc. This is a CLI
 distribution for Linux, including a Linux environment on an Android device.
 It contains no Android app or system-wide changes.
+
+## Source modules and dependencies
+
+The default invocation reads one source file. Add --modules to supply all
+.rt files under the main file's directory, following the paths used by the
+reference bootstrap. Keep each crate in its own directory. For example
+
+    target/release/rattle-aarch64 --unproved --modules \
+        --crate scale=examples/multi/scale/lib.rt \
+        examples/multi/app/main.rt -o /tmp/perimeter
+
+This example exits with 28. Each --crate NAME=ROOT.rt[,DEP...] loads the
+root and its module tree. List dependencies first. All listed libraries
+are visible in the app. Providing core as the first library replaces the
+minimal runtime declarations. Processing the full upstream standard library
+as one normal form is currently too expensive. Use small trusted libraries.

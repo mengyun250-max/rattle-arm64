@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Freestanding driver. AnTT executes the Rattle reference front end. The host
 //! neither parses Rattle nor runs a C compiler, an assembler or a linker.
+mod source;
 use std::{
     env, fs,
     io::{self, Write},
@@ -9,7 +10,8 @@ use std::{
     process::{Command, ExitCode},
 };
 
-const USAGE: &str = "rattle-aarch64 --unproved INPUT.rt -o OUTPUT
+const USAGE: &str =
+    "rattle-aarch64 --unproved [--modules] [--crate NAME=ROOT.rt[,DEP...]] INPUT.rt -o OUTPUT
 rattle-aarch64 --unproved --emit-wire INPUT.rt
 
 Experimental Linux AArch64 target for trusted programs. No ARM proof.
@@ -79,7 +81,7 @@ fn parse_wire(s: &str) -> Res<Vec<u64>> {
         .collect()
 }
 
-fn frontend(source: &[u8]) -> Res<Vec<u64>> {
+fn frontend(query: String) -> Res<Vec<u64>> {
     let root = env::var_os("RATTLE_A64_ROOT")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")));
@@ -91,21 +93,6 @@ fn frontend(source: &[u8]) -> Res<Vec<u64>> {
     );
     fs::write(work.0.join("antt-project.json"), project).map_err(|e| e.to_string())?;
     fs::create_dir(work.0.join("src")).map_err(|e| e.to_string())?;
-    // Encoding the actual bytes keeps the source inert in AnTT, including
-    // comments, strings, Unicode and malformed input.
-    let mut query = b"from RattleA64 use Output, emit\nfrom std.List use [], ".to_vec();
-    query.extend_from_slice("◌∷◌\npub run : Output\nrun = emit ".as_bytes());
-    for bytes in [include_bytes!("../runtime/core.rt").as_slice(), source] {
-        query.extend_from_slice(b"[ ");
-        for (index, byte) in bytes.iter().enumerate() {
-            if index != 0 {
-                query.extend_from_slice(b", ");
-            }
-            write!(query, "{byte}").unwrap();
-        }
-        query.extend_from_slice(b" ] ");
-    }
-    query.push(b'\n');
     fs::write(work.0.join("src/Lib.antt"), query).map_err(|e| e.to_string())?;
     let antt = env::var_os("ANTT").unwrap_or_else(|| "antt".into());
     let antt_path = Path::new(&antt);
@@ -161,6 +148,8 @@ fn install(output: &Path, image: &[u8]) -> Res<()> {
 fn run() -> Res<()> {
     let (mut unproved, mut dump) = (false, false);
     let (mut input, mut output) = (None, None);
+    let mut modules = false;
+    let mut crates = Vec::new();
     let mut args = env::args_os().skip(1);
     while let Some(a) = args.next() {
         match a.to_str() {
@@ -175,6 +164,13 @@ fn run() -> Res<()> {
                 );
                 return Ok(());
             }
+            Some("--modules") => modules = true,
+            Some("--crate") => crates.push(
+                args.next()
+                    .ok_or("missing crate specification")?
+                    .into_string()
+                    .map_err(|_| "crate specification must be UTF-8")?,
+            ),
             Some("--unproved") => unproved = true,
             Some("--emit-wire") => dump = true,
             Some("-o") if output.is_none() => {
@@ -192,14 +188,8 @@ fn run() -> Res<()> {
     if dump == output.is_some() {
         return Err(USAGE.into());
     }
-    let input = input
-        .canonicalize()
-        .map_err(|e| format!("{}: {e}", input.display()))?;
-    if output.as_ref().and_then(|p| p.canonicalize().ok()).as_ref() == Some(&input) {
-        return Err("input and output must be different files".into());
-    }
-    let source = fs::read(&input).map_err(|e| format!("{}: {e}", input.display()))?;
-    let words = frontend(&source)?;
+    let query = source::query(&input, modules, &crates, output.as_deref())?;
+    let words = frontend(query)?;
     if let Some(path) = output {
         let image = rattle_aarch64::compile_words(&words)?;
         install(&path, &image)?;

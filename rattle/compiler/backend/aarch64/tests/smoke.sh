@@ -45,3 +45,10 @@ fi
 grep -q 'Rattle reference front end' "$work/error"
 cmp "$work/good" "$work/exit"
 echo 'invalid input rejected, previous image preserved'
+
+"$compiler" --unproved --modules --crate scale=examples/multi/scale/lib.rt \
+    examples/multi/app/main.rt -o "$work/multi"
+status=0
+timeout 5 "${runner[@]}" "$work/multi" || status=$?
+[[ $status == 28 ]]
+echo 'crate and module linking: exit 28'

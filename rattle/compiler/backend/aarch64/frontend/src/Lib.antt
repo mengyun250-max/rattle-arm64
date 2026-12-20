@@ -1,54 +1,80 @@
 -- SPDX-License-Identifier: Apache-2.0
--- A freestanding translation unit. Keep the upstream parser, name resolver,
--- elaborator and MIR lowering as the only path from source bytes to code.
+-- The upstream parser, name resolver, elaborator and MIR lowering remain
+-- the only path from source bytes to code.
 from Rattle.limits.specs.TheConstants use DEFAULT_MACRO_DEPTH, DEFAULT_SEARCH_DEPTH, DEFAULT_TYPE_DEPTH
+from RattleLanguage.Types use Declarations
+from RattleReference.Checks.Layouts use check_layouts
 from RattleReference.Encoding.BuiltIn use Definition
+from RattleReference.Names.Crates use Crate
 from RattleReference.Prelude use
-    List, Result, Text, [], accepted, pure, refused, none, text, ℕ, ◌>>=◌, ◌>>◌, ◌∷◌
+    List, Result, String, Text, [], accepted, flat_map, none, pure, refused, text, ℕ, ◌>>=◌, ◌>>◌, ◌∷◌
 from RattleReference.Prelude.Failures use Failure
 from RattleReference.Program.Crates use compile_crate, main_id
 from RattleReference.Program.Linking use Compiled, link, no_crates
-from RattleReference.Checks.Layouts use check_layouts
-from RattleLanguage.Types use Declarations
 
 pub mod Layout
-
 pub mod Specialize
 pub mod Wire
+
+-- The driver may encode runs of ASCII as text, with exact bytes elsewhere.
+abbrev pub ascii : String → Text
+ascii = text
+
+abbrev pub joined : List Text → Text
+joined chunks = flat_map (λ chunk. chunk) chunks
+
+abbrev pub source_crate : Text → List Text → List (List Text × Text) → Crate
+source_crate name deps files = record { name = name; dependencies = deps; files = files }
+
+abbrev build : Compiled → List Crate → Result Compiled
+build earlier [] = pure earlier
+build earlier (first ∷ rest) = do build (← compile_crate earlier first) rest
+
+abbrev lower : List Crate → Result (ℕ × Compiled)
+lower crates = do
+  let empty = no_crates (record { max_type_depth = DEFAULT_TYPE_DEPTH })
+          (record { search_depth = DEFAULT_SEARCH_DEPTH; max_macro_depth = DEFAULT_MACRO_DEPTH })
+  app ← build empty crates
+  pure ((← main_id app), app)
 
 pub data Translation : Type 0 where
   error : Failure → Translation
   program : ℕ → List Definition → Translation
 
-abbrev lower : Text → Text → Result (ℕ × Compiled)
-lower prelude source = do
-  let empty = no_crates (record { max_type_depth = DEFAULT_TYPE_DEPTH })
-          (record { search_depth = DEFAULT_SEARCH_DEPTH; max_macro_depth = DEFAULT_MACRO_DEPTH })
-  core ← compile_crate empty (record { name = text "core"; dependencies = []; files = [ ([], prelude) ] })
-  app ← compile_crate core (record { name = text "app"; dependencies = []; files = [ ([], source) ] })
-  pure ((← main_id app), app)
-
+-- A raw reference MIR query for inspecting new constructors.
 abbrev pub translate : Text → Text → Translation
-translate prelude source = elim (lower prelude source tt) [
+translate prelude source = elim (lower [
+    source_crate (text "core") [] [ ([], prelude) ],
+    source_crate (text "app") [] [ ([], source) ]
+  ] tt) [
   | accepted ((main, app), _) ↦ program main app.definitions
   | refused why ↦ error why
 ]
 
 pub data Output : Type 0 where
-  failed : Failure → Output
+  failed : String → String → Output
   encoded : List ℕ → Output
 
-abbrev words : Text → Text → Result (List ℕ)
-words prelude source = do
-  (main, app) ← lower prelude source
+abbrev words : List Crate → Result (List ℕ)
+words crates = do
+  (main, app) ← lower crates
   let base = link (λ _. none) app
   let original = base.declarations
   let decl : Declarations = record original { target = Layout.arm64 }
   check_layouts decl app.definitions
   pure (Wire.encode (record base { declarations = decl }) main)
 
-abbrev pub emit : Text → Text → Output
-emit prelude source = elim (words prelude source tt) [
+abbrev pub emit_all : List Crate → Output
+emit_all crates = elim (words crates tt) [
   | accepted (out, _) ↦ encoded out
-  | refused why ↦ failed why
+  | refused (Failure.invalid why) ↦ failed "invalid" why
+  | refused (Failure.undecided why) ↦ failed "undecided" why
+  | refused Failure.no_fuel ↦ failed "limit" "reference compiler ran out of fuel"
+  | refused (Failure.internal_error why) ↦ failed "internal" why
 ]
+
+abbrev pub emit : Text → Text → Output
+emit prelude source = emit_all [
+    source_crate (text "core") [] [ ([], prelude) ],
+    source_crate (text "app") [] [ ([], source) ]
+  ]
