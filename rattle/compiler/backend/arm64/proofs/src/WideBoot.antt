@@ -1,0 +1,89 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The SDK example has 43 non-contiguous RELATIVE targets, a larger
+-- executable region, and the data segment at 0x20000 instead of 0x18000.
+from Prim.Native.Nat use ℕ, suc, zero, ◌%◌, ◌+◌, ◌*◌, ◌<◌
+from native.Bool use eqb, leb
+from std.Bool use Bool, true, ◌&&◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use refl, ◌≡◌
+from A64.Machine use State, Result, Next, run, step, chain
+from A64.Elf use relative_table, rela, va, filesz, read64
+from A64.WideImage use file, length
+from A64.Script use Program, bias, Started, after_guard, begin, memory
+
+abbrev pub program : Program
+program = record { file = file; length = length; rw_bytes = 0x700 }
+
+pub start : Started program
+start = (
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl),
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl),
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl),
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl,
+     refl, refl, refl, refl, refl, refl, refl, refl),
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl),
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl))
+
+abbrev state : Result → State
+state (Next s) = s
+state _ = begin program
+
+abbrev before : State
+before = after_guard program
+
+abbrev pub ready : State
+ready = state (run (memory program 6) 419 before)
+
+pub relocated : (relative_table file 43 ≡ true) ×
+    (run (memory program 6) 419 before ≡ Next ready) ×
+    (ready.pc ≡ bias + 0x11598) ×
+    (ready.r 9 ≡ bias) × (ready.r 10 ≡ bias + 0x4408) × (ready.r 11 ≡ ready.r 10) ×
+    (ready.sp ≡ 0x3081d000) × (ready.r 27 ≡ 0x3001d000) ×
+    (ready.r 18 ≡ 0x12345678) ×
+    (ready.mem (bias + 0x24000) ≡ bias + 0x24080) ×
+    (ready.mem (bias + 0x24008) ≡ 0x10000000)
+relocated = (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl)
+
+abbrev pub called : State
+called = state (step (memory program 6) ready)
+
+pub entered : (run (memory program 6) 420 before ≡ Next called) ×
+    (called.pc ≡ bias + 0x11300) × (called.r 30 ≡ bias + 0x1159c) ×
+    (50 + 14 + 52 + 67 + 13 + 11 + 420 ≡ 627)
+entered = (chain (memory program 6) 419 1 before ready _ relocated.1 refl, refl, refl, refl)
+
+-- Check the target, type and addend of *every* descriptor and the actual
+-- store in the post-state, including the large gap after descriptor 39.
+abbrev pub dest : ℕ → ℕ
+dest i = rela file (3 * i)
+
+abbrev pub addend : ℕ → ℕ
+addend i = rela file (3 * i + 2)
+
+abbrev pub slot : ℕ → Bool
+slot i =
+    let a = dest i in
+    let v = addend i in
+    eqb (rela file (3 * i + 1)) 1027 &&
+    leb (va file 3) a && leb (a + 8) (va file 3 + filesz file 3) &&
+    eqb (a % 8) 0 && eqb (read64 file a) 0 &&
+    leb (va file 2) v && leb (v + 4) (va file 2 + filesz file 2) && eqb (v % 4) 0 &&
+    eqb (ready.mem (bias + a)) (bias + v)
+
+abbrev checks : (ℕ → Bool) → ℕ → Bool
+checks p zero = true
+checks p (suc n) = p n && checks p n
+
+pub all_slots : (checks slot 43 ≡ true) ×
+    (checks (λ i. leb (dest i + 8) (dest (i + 1))) 42 ≡ true)
+all_slots = (refl, refl)
+
+select : (p : ℕ → Bool) (n i : ℕ) → checks p n ≡ true → i < n → p i ≡ true
+select p zero i all ok = grind_qf
+select p (suc n) i all ok =
+    let cases : (i ≡ n) ⊎ (i < n) = omega in
+    elim cases [ inl same ↦ rw same (grind_qf)
+               | inr earlier ↦ select p n i (grind_qf) earlier ]
+
+pub patched : (i : ℕ) → i < 43 → ready.mem (bias + dest i) ≡ bias + addend i
+patched i good = grind_qf only (select slot 43 i all_slots.0 good)

@@ -2,7 +2,7 @@
 -- Fixed /app invocation used by both small executables. This module
 -- specifies the process inputs and the six kernel answers. Trace and
 -- MinimumRun prove that every request and the exit actually occur.
-from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
 from native.Bool use eqb, leb
 from std.Bool use Bool, false, cond, ◌&&◌, ◌||◌
 from std.Path use ◌≡◌
@@ -13,7 +13,7 @@ from A64.Elf use read64, dynamic, pos, va, memsz, filesz, text
 pub record Program : Type 0 where
     pub file : Bank
     pub length : ℕ
-    pub slots : ℕ
+    pub rw_bytes : ℕ
 
 abbrev pub bias : ℕ
 bias = 0x4000
@@ -40,7 +40,7 @@ table p a =
 abbrev pointers : Program → ℕ → Bool
 pointers p a =
     let start = bias + va p.file 3 in
-    range a start (start + 16 * p.slots)
+    range a start (start + p.rw_bytes)
 
 abbrev bss : Program → ℕ → Bool
 bss p a =

@@ -60,14 +60,17 @@ CASES = {
     "wide": Case(
         "wide", "arm64_wide", 0x114c0,
         ((0xf120, 0xf190), (0xf1d0, 0xf240),
-         (0x1120c, 0x11210), (0x112bc, 0x112c0), (0x119b0, 0x119b4),
+         (0x1120c, 0x11210), (0x112bc, 0x112c0),
+         (0x114c0, 0x115a8), (0x115b0, 0x119b4),
          (0x12040, 0x1205c)),
         ((0xf16c, 0x20000000, "A64.Wide"), (0xf220, 0x40000000, "A64.Wide"),
-         (0x12048, 32, "A64.Syscall"), (0x12054, 0x10000, "A64.Syscall")),
-        "u128 wrapping_add and wrapping_sub in 28 steps, or BRK #0 in 8, plus write ABI"),
+         (0x12048, 32, "A64.Syscall"), (0x12054, 0x10000, "A64.Syscall"),
+         (0x41e8, 1, "A64.WideBoot"), (0x11590, 0x2000, "A64.WideBoot")),
+        "u128 wrapping_add and wrapping_sub in 28 steps, or BRK #0 in 8, plus write ABI and 43 RELATIVE entries up to main"),
 }
 
 REQUIRED = {
+    "A64.WideBoot": {"start", "relocated", "entered", "all_slots", "patched"},
     "A64.WideImage": {"image"},
     "A64.Wide": {"classify", "all_u128"},
     "A64.Syscall": {"write_abi"},
@@ -145,32 +148,32 @@ def words(elf, case):
     for first, end in case.ranges:
         for pc in range(first, end, 4):
             result[pc] = block(pc, 4, 5)
-    if case.name in ("contract", "minimum"):
-        # Check every Elf64_Rela consumed by _start, including its type.
-        count = 1 if case.name == "contract" else 2
-        if len(dynamic) != 1:
-            raise ValueError("expected one PT_DYNAMIC")
-        va, off, size = dynamic[0]
-        if not 0 < size <= 4096 or size % 16 or mapped(va, size, 4) != off:
-            raise ValueError("invalid PT_DYNAMIC mapping")
-        tags = {}
-        for tag, val in struct.iter_unpack("<QQ", block(va, size, 4)):
-            if tag == 0:
-                break
-            if tag in tags:
-                raise ValueError("duplicate dynamic tag")
-            tags[tag] = val
-        else:
-            raise ValueError("unterminated PT_DYNAMIC")
-        if (tags.get(7), tags.get(8), tags.get(9)) != (0x4000, 24 * count, 24):
-            raise ValueError("unexpected DT_RELA, DT_RELASZ or DT_RELAENT")
-        for addr in range(0x4000, 0x4000 + 24 * count, 4):
-            result[addr] = block(addr, 4, 4)
-        for addr in range(0x18000, 0x18000 + 16 * count, 4):
-            result[addr] = block(addr, 4, 6)
-        for addr in (0x18000, 0x1c000, 0x1c008):
-            if not any(f == 6 and b <= addr and addr + 8 <= b + ms for b, _, _, f, ms in loads):
-                raise ValueError(f"not a mapped writable cell at {addr:#x}")
+    if len(dynamic) != 1:
+        raise ValueError("expected one PT_DYNAMIC")
+    # Extract every Elf64_Rela consumed by _start, including its type.
+    count, data_at, span = {"contract": (1, 0x18000, 16), "minimum": (2, 0x18000, 32),
+                            "wide": (43, 0x20000, 0x700)}[case.name]
+    va, off, size = dynamic[0]
+    if not 0 < size <= 4096 or size % 16 or mapped(va, size, 4) != off:
+        raise ValueError("invalid PT_DYNAMIC mapping")
+    tags = {}
+    for tag, val in struct.iter_unpack("<QQ", block(va, size, 4)):
+        if tag == 0:
+            break
+        if tag in tags:
+            raise ValueError("duplicate dynamic tag")
+        tags[tag] = val
+    else:
+        raise ValueError("unterminated PT_DYNAMIC")
+    if (tags.get(7), tags.get(8), tags.get(9)) != (0x4000, 24 * count, 24):
+        raise ValueError("unexpected DT_RELA, DT_RELASZ or DT_RELAENT")
+    for addr in range(0x4000, 0x4000 + 24 * count, 4):
+        result[addr] = block(addr, 4, 4)
+    for addr in range(data_at, data_at + span, 4):
+        result[addr] = block(addr, 4, 6)
+    for addr in (data_at, data_at + 0x4000, data_at + 0x4008):
+        if not any(f == 6 and b <= addr and addr + 8 <= b + ms for b, _, _, f, ms in loads):
+            raise ValueError(f"not a mapped writable cell at {addr:#x}")
     for offset, raw in result.items():
         if raw != elf[offset:offset + 4]:
             raise ValueError(f"file offset mismatch at {offset:#x}")
