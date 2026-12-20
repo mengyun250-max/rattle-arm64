@@ -1,0 +1,75 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from std.Path use ap, subst, sym, refl, ◌≡◌, ◌∙◌
+from A64.Word use W, H
+from A64.Flags use Flags
+from A64.Machine use Bank, State, Map
+from A64Calls.Stack use Room, Intact
+from A64Calls.Dispatch use Deliver
+from A64Calls.Spill use saved
+from A64Adapters.Motion use response
+from A64Adapters.Event use scratch
+from A64Adapters.Cells use Empty, Valid
+from A64Adapters.Returns use Sent, send
+from A64Adapters.Select use request
+from A64Adapters.SelectBack use live, Write, Skip, Route, changes, out
+from A64Adapters.Timeval use Space, read_write, keep, layout
+from A64Adapters.SignedTime use micros
+
+abbrev pub Updated : Map → ℕ → State → Bank → State → State → ℕ → Bank → Type 0
+Updated m b z v t s raw mem =
+    let d = scratch t in
+    let p = t.r 4 in
+    let after = out mem d p in
+    (after p ≡ mem d) × (after (p + 8) ≡ micros (mem (d + 8))) ×
+    Sent m b z v t (live s 0x940) 15 raw after
+
+abbrev pub Unchanged : Map → ℕ → State → Bank → State → State → ℕ → Bank → Type 0
+Unchanged m b z v t s raw mem = Sent m b z v t (live s 0xba8) 3 raw mem
+
+abbrev pub Returned : Map → ℕ → State → Bank → State → Type 0
+Returned m b z v t =
+    Route t ×
+    ((raw : ℕ) (mem : Bank) (f : Flags) → raw < W → Intact b (saved b z v).cells mem →
+    let s = response (request t) raw mem f in
+    let err = live s 0x938 in
+    (raw < H → Updated m b z v t s raw mem) ×
+    (H ≤ raw →
+        (raw ≡ W - 4 → Updated m b z v t err raw mem) ×
+        (raw < W - 4 → Unchanged m b z v t err raw mem) ×
+        (W - 4 < raw → Unchanged m b z v t err raw mem)))
+
+pub restore : (m : Map) (b : ℕ) (z : State) (v : Bank) (t : State) →
+    Room m b → m.low + 32 ≤ b → t.sp ≡ b → Deliver m b z v t →
+    Space m b t.mem (t.r 4) → Route t → Returned m b z v t
+restore m b z v t room spare bottom deliver space route =
+    (route, λ raw mem f fits intact.
+        let s = response (request t) raw mem f in
+        let err = live s 0x938 in
+        let path = route raw mem f fits in
+        ((λ pos. save raw mem s intact (path.0 pos)),
+         λ neg.
+            let bad = path.1 neg in
+            ((λ intr. save raw mem err intact (bad.1 intr)),
+             (λ lt. skip raw mem err intact (bad.2 lt)),
+             λ gt. skip raw mem err intact (bad.3 gt))))
+  where
+    save : (raw : ℕ) (mem : Bank) (s : State) → Intact b (saved b z v).cells mem →
+        Write t s raw mem → Updated m b z v t s raw mem
+    save raw mem s intact wrote =
+        let p = t.r 4 in
+        let d = scratch t in
+        let addr : d ≡ b - 32 = omega room.3 in
+        let valid : Valid m (changes d p) = rw addr (read_write m b t.mem p room spare space) in
+        let frame = (saved b z v).cells in
+        let safe = keep m b t.mem p mem frame (omega) space intact in
+        let info = layout m b t.mem p mem (omega) space in
+        (rw addr info.0, rw addr info.1,
+         send m b z v t (live s 0x940) 15 raw (out mem d p) (changes d p)
+            (omega) (omega room.3) deliver (rw addr safe) valid wrote.1 wrote.2)
+
+    skip : (raw : ℕ) (mem : Bank) (s : State) → Intact b (saved b z v).cells mem →
+        Skip t s raw mem → Unchanged m b z v t s raw mem
+    skip raw mem s intact skipped =
+        send m b z v t (live s 0xba8) 3 raw mem Empty
+            (omega) (omega room.3) deliver intact refl skipped.1 skipped.2

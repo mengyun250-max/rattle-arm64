@@ -1,0 +1,73 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌
+from std.Path use refl, ap, sym, subst, ◌≡◌, ◌∙◌
+from std.Bool use true
+from A64.Word use H, W
+from A64.Machine use Bank
+from A64Calls.Spill use saved, entered
+from A64Calls.Stack use Intact, unaltered
+from A64Calls.Compat use jumped
+from A64Adapters.Site use Contract, Body, Linked, join
+from A64Adapters.Image use target
+from A64Adapters.Bridge use mapped
+from A64Adapters.Cells use Access, Pair, Empty, Valid
+from A64Adapters.Closure use Return, close
+from A64Adapters.Event use scratch
+from A64Adapters.Micro use jump
+from A64Adapters.Timeval use Space
+from A64Adapters.Select use Route, select, first, fraction, packed, request
+from A64Adapters.SelectBack use select_return
+from A64Adapters.SelectReturn use Returned, restore
+use A64Adapters.Slots as S
+
+abbrev pub Verified : Contract
+Verified m b z v t =
+    let p = t.r 4 in
+    let x = t.mem (p + 0) in
+    let y = t.mem (p + 8) in
+    let d = scratch t in
+    let mem = (request t).mem in
+    Space m b t.mem p →
+    Route t × (d ≡ b - 32) × Valid m (Access true (p + 0) Empty) ×
+    (H ≤ x → Return m b z v t (jump (first t) 1 0xb08) 5 (W - 22) t.mem) ×
+    (x < H → Valid m (Access true (p + 8) Empty) ×
+        (1000000 ≤ y → Return m b z v t (jump (fraction t) 4 0xb08) 5 (W - 22) t.mem) ×
+        (y < 1000000 → Valid m (Pair d (d + 0) Empty) ×
+            (mem d ≡ x) × (mem (d + 8) ≡ y * 1000) ×
+            Intact b (saved b z v).cells mem × Returned m b z v t))
+
+pub verify : Body 23 Verified
+verify initial b z v room spare bottom deliver space =
+    let m = mapped initial in
+    let w = entered b z v in
+    let t = jumped m w 23 target in
+    let p = t.r 4 in
+    let d = scratch t in
+    let route = select w (t.r 30) space.0.0 in
+    let addr : d ≡ b - 32 = omega room.3 in
+    let low : 32 ≤ t.sp = omega in
+    let high : t.sp < W = omega room.3 in
+    let frame = (saved b z v).cells in
+    let live : Intact b frame t.mem = unaltered b z.mem frame in
+    let intact : Intact b frame (packed t) = λ i hi used.
+        let same : packed t (b + 8 * i) ≡ t.mem (b + 8 * i) = grind_qf in
+        same ∙ live i hi used in
+    let valid : Valid m (Pair d (d + 0) Empty) =
+        rw addr (omega room.0, grind_qf (room.0, room.2, room.3),
+            grind_qf (room.0, room.2, room.3), refl) in
+    (route, addr, (space.0.3 0 (omega), refl),
+     (λ neg. close m b z v t (jump (first t) 1 0xb08) 5 (W - 22) t.mem
+        low high deliver live (route.1 neg (space.0.4 0 (omega))).1),
+     λ pos.
+        let next = route.2 pos in
+        ((space.0.3 1 (omega), refl),
+         (λ err. close m b z v t (jump (fraction t) 4 0xb08) 5 (W - 22) t.mem
+            low high deliver live (next.1 err (space.0.4 1 (omega))).1),
+         λ fits.
+            let copy = (next.2 fits).1.5 in
+            (valid, ap (λ r. r d) copy ∙ (grind_qf), ap (λ r. r (d + 8)) copy ∙ (grind_qf),
+             subst (Intact b frame) (sym copy) intact,
+             restore m b z v t room spare bottom deliver space (select_return w (t.r 30)))))
+
+pub linked_select : Linked S.slot50 Verified
+linked_select = join S.slot50 Verified (omega, omega, omega) refl refl verify

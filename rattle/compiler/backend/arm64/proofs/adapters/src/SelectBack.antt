@@ -1,0 +1,79 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- After pselect6, write the remaining time on success and -EINTR.
+-- Other negative returns must not touch the timeout or its scratch copy.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from std.Path use refl, ap, ◌≡◌
+from std.Bool use Bool, true, false, cond, beq
+from A64.Word use H, W
+from A64.Flags use Flags, holds, arithmetic
+from A64.Machine use State, Bank, Next, Result, put
+from A64.Decode use set
+from A64Adapters.Motion use entry, run, base, response
+from A64Adapters.Branch use state, End
+from A64Adapters.Cells use Log, Access, Stack, ReadSP, result, Empty
+from A64Adapters.SignedTime use micros
+from A64Adapters.Select use request
+from A64Adapters.Event use scratch
+
+abbrev pub live : State → ℕ → State
+live s pc = record (state s (run 1 s)) { pc = base + pc }
+
+abbrev pub out : Bank → ℕ → ℕ → Bank
+out m d p =
+    let one = put m (p + 0) (m d) in
+    put one (p + 8) (micros (one (d + 8)))
+
+abbrev pub changes : ℕ → ℕ → Log
+changes d p = Access false (p + 8) (ReadSP d (d + 8) (Access false (p + 0) (Stack d Empty)))
+
+abbrev pub Write : State → State → ℕ → Bank → Type 0
+Write t s raw mem =
+    let d = scratch t in
+    let p = t.r 4 in
+    (run 2 s ≡ Next (live s 0x940)) ×
+    ((result (live s 0x940) 15).1 ≡ changes d p) ×
+    End t (live s 0x940) (result (live s 0x940) 15).0 raw (out mem d p)
+
+abbrev pub Skip : State → State → ℕ → Bank → Type 0
+Skip t s raw mem =
+    (run 2 s ≡ Next (live s 0xba8)) × ((result (live s 0xba8) 3).1 ≡ Empty) ×
+    End t (live s 0xba8) (result (live s 0xba8) 3).0 raw mem
+
+abbrev pub Route : State → Type 0
+Route t =
+    (raw : ℕ) (mem : Bank) (f : Flags) → raw < W →
+    let s = response (request t) raw mem f in
+    let err = live s 0x938 in
+    (raw < H → Write t s raw mem) ×
+    (H ≤ raw → (run 2 s ≡ Next err) ×
+        (raw ≡ W - 4 → Write t err raw mem) ×
+        (raw < W - 4 → Skip t err raw mem) ×
+        (W - 4 < raw → Skip t err raw mem))
+
+pub no_update : (x : ℕ) → x < W →
+    (x < W - 4 → holds (arithmetic H x 4 false) 1 ≡ true) ×
+    (W - 4 < x → holds (arithmetic H x 4 false) 1 ≡ true)
+no_update x bound = ((λ below. grind_qf), λ above. grind_qf)
+
+pub select_return : (z : State) (lr : ℕ) → Route (entry z 23 lr)
+select_return z lr raw mem f word =
+    let t = entry z 23 lr in
+    let s = response (request t) raw mem f in
+    let err = live s 0x938 in
+    let test : Bool → Result = λ bit. Next (record (live s 0x940) {
+        pc = cond bit (base + 0x940) (base + 0x938) }) in
+    let check : Bool → Result = λ bit. Next (record (live err 0x940) {
+        pc = cond bit (base + 0xba8) (base + 0x940) }) in
+    ((λ pos.
+        let take : beq false (set raw 63) ≡ true = grind_qf in
+        (ap test take, refl, (refl, refl, refl, refl, refl, refl))),
+     λ neg.
+        let fall : beq false (set raw 63) ≡ false = grind_qf in
+        (ap test fall,
+         (λ intr.
+            let same : holds (arithmetic H raw 4 false) 1 ≡ false = rw intr refl in
+            (ap check same, refl, (refl, refl, refl, refl, refl, refl))),
+         (λ before. (ap check ((no_update raw word).0 before), refl,
+             (refl, refl, refl, refl, refl, refl))),
+         λ after. (ap check ((no_update raw word).1 after), refl,
+             (refl, refl, refl, refl, refl, refl))))

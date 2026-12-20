@@ -1,0 +1,52 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Separating the caller's timeval from the stack is essential: the
+-- seconds are stored before the nanoseconds are read from SP + 8.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌
+from std.Bool use true, false
+from std.Path use refl, ◌≡◌, ◌∙◌
+from std.Logic use ◌⊎◌, inl, inr
+from A64.Machine use Map, Bank, allowed, put
+from A64Calls.Stack use Room, Intact
+from A64Adapters.Cells use Valid
+from A64Adapters.Times use Input, Outside, separate
+from A64Adapters.SelectBack use changes, out
+from A64Adapters.SignedTime use micros
+
+abbrev pub Space : Map → ℕ → Bank → ℕ → Type 0
+Space m b src p = Input m b src p 2 ×
+    (allowed m false (p + 0) ≡ true) × (allowed m false (p + 8) ≡ true)
+
+pub read_write : (m : Map) (b : ℕ) (src : Bank) (p : ℕ) → Room m b →
+    m.low + 32 ≤ b → Space m b src p → Valid m (changes (b - 32) p)
+read_write m b src p room spare space =
+    (space.2, (omega room.0, grind_qf (room.0, room.2, room.3),
+        (space.1, (omega room.0, grind_qf (room.0, room.2, room.3), refl))))
+
+pub keep : (m : Map) (b : ℕ) (src : Bank) (p : ℕ) (mem frame : Bank) →
+    32 ≤ b → Space m b src p → Intact b frame mem →
+    Intact b frame (out mem (b - 32) p)
+keep m b src p mem frame low space live i hi used = away space.0.2 ∙ live i hi used
+  where
+    away : (p + 16 ≤ b - 32) ⊎ (b + 192 ≤ p) →
+        out mem (b - 32) p (b + 8 * i) ≡ mem (b + 8 * i)
+    away (inl less) = grind_qf
+    away (inr more) = grind_qf
+
+pub layout : (m : Map) (b : ℕ) (src : Bank) (p : ℕ) (mem : Bank) →
+    32 ≤ b → Space m b src p →
+    let d = b - 32 in
+    (out mem d p p ≡ mem d) × (out mem d p (p + 8) ≡ micros (mem (d + 8))) ×
+    ((a : ℕ) → (a < p) ⊎ (p + 16 ≤ a) → out mem d p a ≡ mem a)
+layout m b src p mem low space =
+    let same : put mem (p + 0) (mem (b - 32)) (b - 32 + 8) ≡ mem (b - 32 + 8) =
+        clear (separate m b src p 2 0 low space.0 (omega)) in
+    (grind_qf, grind_qf, rest)
+  where
+    clear : Outside (b - 32) (p + 0) →
+        put mem (p + 0) (mem (b - 32)) (b - 32 + 8) ≡ mem (b - 32 + 8)
+    clear (inl less) = grind_qf
+    clear (inr more) = grind_qf
+
+    rest : (a : ℕ) → (a < p) ⊎ (p + 16 ≤ a) → out mem (b - 32) p a ≡ mem a
+    rest a (inl less) = grind_qf
+    rest a (inr more) = grind_qf

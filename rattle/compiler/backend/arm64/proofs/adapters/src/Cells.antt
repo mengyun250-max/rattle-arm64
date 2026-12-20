@@ -18,11 +18,13 @@ from A64Adapters.Packed use D
 pub data Log : Type 0 where
     Empty : Log
     Access : Bool → ℕ → Log → Log
+    ReadSP : ℕ → ℕ → Log → Log
     Stack : ℕ → Log → Log
     Save : ℕ → ℕ → Log → Log
     Pair : ℕ → ℕ → Log → Log
 
 abbrev pub Valid : Map → Log → Type 0
+Valid m (ReadSP sp a rest) = (sp % 16 ≡ 0) × (allowed m true a ≡ true) × Valid m rest
 Valid m (Save sp a rest) = (sp % 16 ≡ 0) × (allowed m false a ≡ true) × Valid m rest
 Valid m (Pair sp a rest) = (sp % 16 ≡ 0) × (allowed m false a ≡ true) ×
     (allowed m false (a + 8) ≡ true) × Valid m rest
@@ -81,7 +83,9 @@ transfer s log =
       (cond (matches w 0xffc003e0 0xf90003e0)
             (store s (put s.mem (sp + w / 1024 % 4096 * 8) x),
              Save sp (sp + w / 1024 % 4096 * 8) log)
-            (execute s w, log))))))))))
+      (cond (matches w 0xffffffe0 0xf94007e0)
+            (Next (assign s d (s.mem (sp + 8))), ReadSP sp (sp + 8) log)
+            (execute s w, log)))))))))))
       (Fault, log)
 
 abbrev pub run : ℕ → Seq → Seq

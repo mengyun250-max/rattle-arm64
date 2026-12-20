@@ -1,0 +1,80 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Input-side decision tree for select's non-null timeout.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌
+from std.Path use ap, refl, ◌≡◌
+from native.Bool use eqb
+from std.Bool use true, false, cond, beq
+from A64.Word use H, W, wrap
+from A64.Machine use State, Bank, Svc, Next
+from A64.Decode use set
+from A64Adapters.Branch use state, Finish
+from A64Adapters.Motion use entry, base, trap, run
+from A64Adapters.Routes use registers
+from A64Adapters.Cells use Log, Access, Empty, Pair, result
+from A64Adapters.Event use scratch, address
+from A64Adapters.Times use store
+from A64Adapters.Micro use Goes, choose, high, lower, jump, Reject
+
+abbrev pub first : State → State
+first t = record (state t (run 19 t)) { pc = base + 0x8e8 }
+
+abbrev pub fraction : State → State
+fraction t = jump (first t) 1 0x8f0
+
+abbrev pub start : State → State
+start t = jump (fraction t) 4 0x904
+
+abbrev pub request : State → State
+request t = trap (start t) (result (start t) 11).0
+
+abbrev pub packed : State → Bank
+packed t =
+    let p = t.r 4 in
+    store t.mem (scratch t + 0) (t.mem (p + 0)) (wrap (t.mem (p + 8) * 1000))
+
+abbrev pub Trap : State → Type 0
+Trap t =
+    let d = scratch t in
+    let k = request t in
+    (result (start t) 11 ≡ (Svc 0 k, Pair d (d + 0) Empty)) ×
+    (k.pc ≡ base + 0x92c) × (k.r 8 ≡ 72) ×
+    (registers k ≡ (t.r 0, t.r 1, t.r 2, t.r 3, d, 0)) × (k.sp ≡ d) ×
+    (k.mem ≡ packed t) × (k.r 18 ≡ t.r 18) × (k.r 30 ≡ t.r 30)
+
+abbrev pub Route : State → Type 0
+Route t =
+    let p = t.r 4 in
+    let x = t.mem (p + 0) in
+    let y = t.mem (p + 8) in
+    let a = first t in
+    let b = fraction t in
+    let l = Access true (p + 0) Empty in
+    let r = Access true (p + 8) Empty in
+    (run 20 t ≡ Next a) ×
+    (H ≤ x → x < W → Goes a 1 0xb08 l × Reject t (jump a 1 0xb08) t.mem) ×
+    (x < H → Goes a 1 0x8f0 l ×
+        (1000000 ≤ y → y < W → Goes b 4 0xb08 r × Reject t (jump b 4 0xb08) t.mem) ×
+        (y < 1000000 → Goes b 4 0x904 r × Trap t))
+
+pub select : (s : State) (lr : ℕ) → 0 < s.r 4 → Route (entry s 23 lr)
+select s lr ptr =
+    let t = entry s 23 lr in
+    let p = t.r 4 in
+    let x = t.mem (p + 0) in
+    let y = t.mem (p + 8) in
+    let a = first t in
+    let b = fraction t in
+    let test = choose a 1 0xb08 0x8f0 (Access true (p + 0) Empty) in
+    let check = choose b 4 0xb08 0x904 (Access true (p + 8) Empty) in
+    let nonnull : beq true (eqb (s.r 4) 0) ≡ false = grind_qf in
+    (ap (λ bit. Next (record a { pc = cond bit (base + 0xb84) (base + 0x8e8) })) nonnull,
+     (λ neg word.
+        let sign : beq true (set x 63) ≡ true = grind_qf in
+        (ap test sign, (refl, refl, refl, refl, refl, refl))),
+     λ pos.
+        let sign : beq true (set x 63) ≡ false = grind_qf in
+        (ap test sign,
+         (λ large word. (ap check (high y word large), (refl, refl, refl, refl, refl, refl))),
+         λ small. (ap check (lower y small),
+            (refl, refl, refl, ap (λ d. (t.r 0, t.r 1, t.r 2, t.r 3, d, 0))
+                (address (t.sp + W - 32)), refl, refl, refl, refl))))

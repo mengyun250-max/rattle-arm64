@@ -1,0 +1,40 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- AArch64 high 64 bits of the signed 128-bit product. Treat each sign
+-- bit as subtracting W from the operand. The W*W term drops on wrapping.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌<◌, ◌≤◌
+from native.Bool use leb
+from std.Bool use true, false, cond
+from std.Path use refl, ◌≡◌
+from A64.Word use W, H, wrap
+
+abbrev pub high : ℕ → ℕ → ℕ
+high x y = wrap ((x * y) / W + W + W - cond (leb H x) y 0 - cond (leb H y) x 0)
+
+abbrev pub asr7 : ℕ → ℕ
+asr7 x = cond (leb H x) (x / 128 + W - W / 128) (x / 128)
+
+abbrev pub scale : ℕ
+scale = 0x20c49ba5e353f7cf
+
+abbrev pub micros : ℕ → ℕ
+micros x =
+    let hi = high x scale in
+    wrap (asr7 hi + hi / H)
+
+pub positive : (x : ℕ) → x < H → micros x ≡ x / 1000
+positive x pos =
+    let sign : leb H x ≡ false = grind_qf in
+    let hi : high x scale < H = rw sign (omega) in
+    let upper : leb H (high x scale) ≡ false = grind_qf in
+    rw (upper, sign) (omega)
+
+pub negative : (x : ℕ) → H ≤ x → x < W → micros x ≡ wrap (W - (W - x) / 1000)
+negative x neg word =
+    let sign : leb H x ≡ true = grind_qf in
+    let hi : H ≤ high x scale = rw sign (omega) in
+    let upper : leb H (high x scale) ≡ true = grind_qf in
+    rw (upper, sign) (omega)
+
+pub fraction : (x : ℕ) → x < 1000000000 →
+    (micros x < 1000000) × (micros x * 1000 ≤ x) × (x < micros x * 1000 + 1000)
+fraction x ok = rw (positive x (omega)) (omega, omega, omega)
