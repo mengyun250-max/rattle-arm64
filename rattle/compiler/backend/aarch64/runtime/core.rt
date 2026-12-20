@@ -83,4 +83,26 @@ pub mod operations {
     pub unsafe fn addr<T>(pointer: *const T) -> usize;
     #[intrinsic = "with_addr"]
     pub unsafe fn with_addr<T>(pointer: *const T, address: usize) -> *mut T;
+    #[intrinsic = "atomic_load"]
+    pub unsafe fn atomic_load<T>(source: *const T) -> T;
+    #[intrinsic = "atomic_store"]
+    pub unsafe fn atomic_store<T>(target: *mut T, value: T);
+    #[intrinsic = "swap"]
+    pub unsafe fn swap<T>(target: *mut T, value: T) -> T;
+    #[intrinsic = "fetch_add"]
+    pub unsafe fn fetch_add<T>(target: *mut T, amount: T) -> T;
+    #[intrinsic = "compare_exchange"]
+    pub unsafe fn compare_exchange<T>(target: *mut T, expected: T, new: T) -> T;
+    #[intrinsic = "atomic_load_seq_cst"]
+    pub unsafe fn atomic_load_seq_cst<T>(source: *const T) -> T;
+    #[intrinsic = "atomic_store_seq_cst"]
+    pub unsafe fn atomic_store_seq_cst<T>(target: *mut T, value: T);
+    #[intrinsic = "swap_seq_cst"]
+    pub unsafe fn swap_seq_cst<T>(target: *mut T, value: T) -> T;
+    #[intrinsic = "fetch_add_seq_cst"]
+    pub unsafe fn fetch_add_seq_cst<T>(target: *mut T, amount: T) -> T;
+    #[intrinsic = "compare_exchange_seq_cst"]
+    pub unsafe fn compare_exchange_seq_cst<T>(target: *mut T, expected: T, new: T) -> T;
+    #[intrinsic = "spin_loop"]
+    pub fn spin_loop();
 }

@@ -54,6 +54,10 @@ If you move the binary, set `RATTLE_A64_ROOT` to this directory.
   fused multiply-add, five rounding operations, sign copying, square root and
   mixed integer/floating-point function calls. See [geometry.rt](examples/geometry.rt).
   Unsupported operators such as floating remainder are rejected.
+- Integer, boolean and pointer atomic loads, stores, swaps and compare-exchanges,
+  plus wrapping atomic addition for integers. Uses acquire/release and exclusive
+  loads and stores with barriers for sequential consistency. Only single-thread
+  tests are available. See [atomics.rt](examples/atomics.rt).
 - Anonymous Linux mappings and growth via `core::operations` in [pages.rt](examples/pages.rt).
   The profile currently assumes 4 KiB pages. Transparent huge-page hints
   and a general-purpose allocator remain open.

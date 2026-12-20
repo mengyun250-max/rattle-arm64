@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The numeric wire format originates in frontend/src/Wire.antt. Only the
 //! Rattle reference compiler can produce it. Unknown tags are hard errors.
+use crate::atomic::Action;
 use crate::bulk::Op;
 use crate::data::{Initial, Static};
 use crate::layout::{Kind, Layouts, Shape, Tag};
@@ -78,6 +79,9 @@ pub enum Expr {
     Remap(Arg, Arg, Arg),
     Offset(Arg, Arg),
     Distance(Arg, Arg),
+    Atomic(Action, bool, Ty, Arg),
+    Fence,
+    Yield,
 }
 #[derive(Debug)]
 pub enum Stmt {
@@ -283,6 +287,26 @@ impl Reader<'_> {
             33 => Expr::Remap(self.arg()?, self.arg()?, self.arg()?),
             34 => Expr::Offset(self.arg()?, self.arg()?),
             35 => Expr::Distance(self.arg()?, self.arg()?),
+            op @ 36..=40 => {
+                let seq = match self.n()? {
+                    0 => false,
+                    1 => true,
+                    _ => return Err("unknown atomic ordering".into()),
+                };
+                let ty = self.ty()?;
+                let p = self.arg()?;
+                let action = match op {
+                    36 => Action::Load,
+                    37 => Action::Store(self.arg()?),
+                    38 => Action::Swap(self.arg()?),
+                    39 => Action::Add(self.arg()?),
+                    40 => Action::Compare(self.arg()?, self.arg()?),
+                    _ => unreachable!(),
+                };
+                Expr::Atomic(action, seq, ty, p)
+            }
+            41 => Expr::Fence,
+            42 => Expr::Yield,
             t => return Err(format!("unsupported MIR rvalue {t}")),
         })
     }

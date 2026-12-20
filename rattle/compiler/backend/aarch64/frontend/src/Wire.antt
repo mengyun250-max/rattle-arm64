@@ -124,6 +124,10 @@ mod _ (ty : M.Ty → Words) (env : Environment) (callee : M.FunctionRef → Opti
   place (M.further parent i) = 3 ∷ (arg i ++ place parent)
   place (M.unaligned parent) = place parent
 
+  abbrev order : M.Ordering → ℕ
+  order M.acquire_release = 0
+  order M.seq_cst = 1
+
   abbrev expr : M.Rvalue → Words
   expr (M.operand a) = 1 ∷ arg a
   expr (M.unary M.neg t a) = 2 ∷ (ty t ++ arg a)
@@ -167,6 +171,15 @@ mod _ (ty : M.Ty → Words) (env : Environment) (callee : M.FunctionRef → Opti
   expr (M.intrinsic M.remap_pages [ p, n, m ]) = 33 ∷ (arg p ++ arg n ++ arg m)
   expr (M.intrinsic M.offset [ p, n ]) = 34 ∷ (arg p ++ arg n)
   expr (M.intrinsic M.distance [ p, q ]) = 35 ∷ (arg p ++ arg q)
+  expr (M.intrinsic (M.atomic_load o t) [ p ]) = 36 ∷ order o ∷ (ty t ++ arg p)
+  expr (M.intrinsic (M.atomic_store o t) [ p, x ]) = 37 ∷ order o ∷ (ty t ++ arg p ++ arg x)
+  expr (M.intrinsic (M.swap o t) [ p, x ]) = 38 ∷ order o ∷ (ty t ++ arg p ++ arg x)
+  expr (M.intrinsic (M.fetch (M.add M.wrapping) o t) [ p, x ]) =
+      39 ∷ order o ∷ (ty t ++ arg p ++ arg x)
+  expr (M.intrinsic (M.compare_exchange o t) [ p, x, y ]) =
+      40 ∷ order o ∷ (ty t ++ arg p ++ arg x ++ arg y)
+  expr (M.intrinsic M.fence []) = [ 41 ]
+  expr (M.intrinsic M.spin_loop []) = [ 42 ]
   expr _ = [ 999 ]
 
   abbrev mutual

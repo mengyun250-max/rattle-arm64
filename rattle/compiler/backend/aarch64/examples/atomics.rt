@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: Apache-2.0
+use core::operations::{atomic_load, atomic_store, compare_exchange, fetch_add, swap};
+
+fn main() -> u8 {
+    let mut small = 253u8;
+    let mut sign = -7i16;
+    let mut count = 13u32;
+    let mut size = 0usize;
+    let mut valid = false;
+    unsafe {
+        if fetch_add(&mut small, 7) != 253 || atomic_load(&small) != 4 { return 1; }
+        if compare_exchange(&mut sign, -6, 22) != -7 || sign != -7 { return 2; }
+        if compare_exchange(&mut sign, -7, 33) != -7 || sign != 33 { return 3; }
+        if swap(&mut count, 18) != 13 || atomic_load(&count) != 18 { return 4; }
+        atomic_store(&mut size, 4294967320);
+        if fetch_add(&mut size, 17) != 4294967320 || size != 4294967337 { return 5; }
+        if swap(&mut valid, true) || !atomic_load(&valid) { return 6; }
+        core::operations::atomic_store_seq_cst(&mut size, 42);
+        if core::operations::compare_exchange_seq_cst(&mut size, 42, 9) != 42 { return 7; }
+        if core::operations::atomic_load_seq_cst(&size) != 9 { return 8; }
+        core::operations::spin_loop();
+    }
+    small + sign as u8 + count as u8
+}

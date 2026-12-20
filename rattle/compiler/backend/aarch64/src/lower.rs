@@ -2,6 +2,7 @@
 //! Baseline AArch64 lowering. Locals have stack homes and remain live across
 //! calls. X9-X16 and V16-V18 are scratch. Never use the platform register X18.
 use crate::a64::{Assembler, Label};
+use crate::atomic::{self, Action};
 use crate::bulk::{self, Op};
 use crate::fp;
 use crate::frame::{self, Frame};
@@ -306,6 +307,36 @@ impl Lower<'_> {
                     return Err("expected static pointer".into());
                 }
                 self.a.static_address(id, 9);
+            }
+            Expr::Atomic(op, seq, t, p) => {
+                self.pointer(p, 10)?;
+                match op {
+                    Action::Store(value) | Action::Swap(value) | Action::Add(value) => {
+                        Self::require(self.arg(value, 11)?, t)?;
+                    }
+                    Action::Compare(expected, desired) => {
+                        Self::require(self.arg(expected, 11)?, t)?;
+                        Self::require(self.arg(desired, 12)?, t)?;
+                    }
+                    Action::Load => {}
+                }
+                Self::require(
+                    dst,
+                    if matches!(op, Action::Store(_)) {
+                        Ty(0)
+                    } else {
+                        t
+                    },
+                )?;
+                atomic::emit(self.a, op, seq, t)?;
+            }
+            Expr::Fence => {
+                Self::require(dst, Ty(0))?;
+                atomic::fence(self.a);
+            }
+            Expr::Yield => {
+                Self::require(dst, Ty(0))?;
+                self.a.emit(0xd503203f); // yield
             }
             Expr::Map(n) => {
                 Self::require(dst, Ty(364))?;
