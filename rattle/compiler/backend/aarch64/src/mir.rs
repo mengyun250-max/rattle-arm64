@@ -49,6 +49,7 @@ impl Ty {
 pub enum Arg {
     Local(usize),
     Const(Ty, u64),
+    Literal(Ty, usize),
 }
 #[derive(Debug)]
 pub enum Place {
@@ -123,7 +124,7 @@ pub struct Program {
     pub functions: BTreeMap<u64, Function>,
 }
 
-struct Reader<'a>(&'a [u64], Layouts, bool);
+struct Reader<'a>(&'a [u64], Layouts, bool, Vec<Static>);
 impl Reader<'_> {
     fn n(&mut self) -> Res<u64> {
         let (&n, rest) = self.0.split_first().ok_or("truncated MIR")?;
@@ -160,6 +161,11 @@ impl Reader<'_> {
             return Err("aggregate nesting exceeds 32".into());
         }
         match self.n()? {
+            t @ (505 | 506) => self.1.add(Shape {
+                kind: Kind::Int128 { signed: t == 506 },
+                size: 16,
+                align: 16,
+            }),
             504 => {
                 let inner = self.nested_ty(depth + 1)?.value()?;
                 self.1.add(Shape {
@@ -231,7 +237,24 @@ impl Reader<'_> {
     fn arg(&mut self) -> Res<Arg> {
         match self.n()? {
             0 => Ok(Arg::Local(self.idx()?)),
-            1 => Ok(Arg::Const(self.ty()?, self.n()?)),
+            tag @ (1 | 2) => {
+                let ty = self.ty()?;
+                let low = self.n()?;
+                if self.1.int128(ty).is_some() {
+                    let high = if tag == 2 { self.n()? } else { 0 };
+                    let i = self.3.len();
+                    self.3.push(Static {
+                        writable: false,
+                        ty,
+                        initial: Initial::Bits(u128::from(low) | (u128::from(high) << 64)),
+                    });
+                    Ok(Arg::Literal(ty, i))
+                } else if tag == 1 {
+                    Ok(Arg::Const(ty, low))
+                } else {
+                    Err("large constant requires 128-bit integer".into())
+                }
+            }
             n => Err(format!("bad operand tag {n}")),
         }
     }
@@ -252,7 +275,8 @@ impl Reader<'_> {
             return Err("static initializer too deep".into());
         }
         Ok(match self.n()? {
-            0 => Initial::Bits(self.n()?),
+            0 => Initial::Bits(u128::from(self.n()?)),
+            5 => Initial::Bits(u128::from(self.n()?) | (u128::from(self.n()?) << 64)),
             1 => {
                 let variant = self.idx()?;
                 let mut fields = Vec::new();
@@ -403,7 +427,7 @@ impl Reader<'_> {
 }
 
 pub fn decode(words: &[u64]) -> Res<Program> {
-    let mut s = Reader(words, Layouts::default(), false);
+    let mut s = Reader(words, Layouts::default(), false, Vec::new());
     if s.n()? != 4 {
         return Err("unsupported MIR wire version".into());
     }
@@ -421,6 +445,7 @@ pub fn decode(words: &[u64]) -> Res<Program> {
             initial: s.initial(0)?,
         });
     }
+    s.3 = statics;
     let mut functions = BTreeMap::new();
     for _ in 0..s.count()? {
         match s.n()? {
@@ -483,7 +508,7 @@ pub fn decode(words: &[u64]) -> Res<Program> {
         functions,
         layouts: s.1,
         inputs: s.2,
-        statics,
+        statics: s.3,
     })
 }
 

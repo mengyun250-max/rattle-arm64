@@ -15,7 +15,10 @@ from RattleDenotation.Program use Program
 from RattleLanguage.Types use Environment, a_const, instantiate, lookup
 from RattleLanguage.Value use Callee
 from RattleReference.Prelude use
-    List, Option, [], flat_map, length, none, numbered, position, some, ℕ, if◌then◌else◌, ◌<◌, ◌%◌, ◌++◌, ◌+◌, ◌==◌, ◌∷◌
+    List, Option, [], flat_map, length, none, numbered, position, some, ℕ, if◌then◌else◌, ◌<◌, ◌%◌, ◌/◌, ◌++◌, ◌+◌, ◌==◌, ◌∷◌
+
+abbrev limb : ℕ
+limb = 18446744073709551616
 
 abbrev static_index : Program → ℕ → Option ℕ
 static_index program id = position (λ (s : M.Static). s.id == id) program.statics
@@ -23,7 +26,8 @@ static_index program id = position (λ (s : M.Static). s.id == id) program.stati
 mod _ (program : Program) where
   abbrev mutual
     constant : M.Constant → Words
-    constant (M.scalar_constant _ bits) = [ 0, bits ]
+    constant (M.scalar_constant _ bits) =
+        if bits < limb then [ 0, bits ] else [ 5, bits % limb, bits / limb ]
     constant (M.aggregate_constant _ variant fields) = 1 ∷ variant ∷ constants fields
     constant (M.repeat_constant _ count value) = 2 ∷ count ∷ constant value
     constant (M.static_constant id offset) = elim (static_index program id) [
@@ -68,7 +72,8 @@ mod _ (ty : M.Ty → Words) (env : Environment) (callee : M.FunctionRef → Opti
       (address tls : ℕ → Option ℕ) where
   abbrev arg : M.Operand → Words
   arg (M.copy i) = [ 0, i ]
-  arg (M.constant t n) = 1 ∷ (ty t ++ [ n ])
+  arg (M.constant t n) = if n < limb then 1 ∷ (ty t ++ [ n ])
+      else 2 ∷ (ty t ++ [ n % limb, n / limb ])
 
   abbrev mode : M.Mode → ℕ
   mode M.strict = 0

@@ -9,7 +9,7 @@ use crate::{
 #[derive(Debug)]
 pub enum Initial {
     Zero,
-    Bits(u64),
+    Bits(u128),
     Fields(usize, Vec<Initial>),
     Repeat(u32, Box<Initial>),
     Address(usize, usize),
@@ -62,7 +62,9 @@ fn write(layouts: &Layouts, addresses: &[u64], ty: Ty, dst: &mut [u8], init: &In
     match init {
         Initial::Zero => dst.fill(0),
         Initial::Bits(x) => {
-            ty.scalar()?;
+            if layouts.int128(ty).is_none() {
+                ty.scalar()?;
+            }
             dst.copy_from_slice(&x.to_le_bytes()[..dst.len()]);
         }
         Initial::Fields(variant, fields) => {

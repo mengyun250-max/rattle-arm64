@@ -46,6 +46,11 @@ If you move the binary, set `RATTLE_A64_ROOT` to this directory.
   track provenance or validate arbitrary pointer accesses.
   [wide.rt](examples/wide.rt) exercises overflow flags, carry-in, borrow-in
   and two-word products of signed and unsigned integers up to 64 bits.
+- [int128.rt](examples/int128.rt) uses u128 and i128 literals, statics,
+  full-width arithmetic, signed division and remainder, shifts, rotations
+  and integer casts. The private calling convention passes 128-bit values
+  by address. Floating conversions to or from these types, saturating
+  128-bit arithmetic and 128-bit atomic operations remain unsupported.
 - Reachability and monomorphization for direct calls and statically resolved
   methods, including array destructors. The worklist stops at 2048 instances.
   Dynamic dispatch and indirect calls are unsupported.

@@ -78,3 +78,4 @@ printf 'ABCdefgh' > "$work/scatter"
 check iov 65 < "$work/scatter"
 printf 'defghABC' | cmp - "$work/iov.out"
 check wide 67
+check int128 71

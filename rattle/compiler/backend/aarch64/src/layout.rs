@@ -21,6 +21,7 @@ pub enum Kind {
     Array(Ty, u32),
     // Exact extent and alignment of the inner type, but with no projections.
     Uninit(Ty),
+    Int128 { signed: bool },
     Enum(u64, Tag, Vec<Vec<(u32, Ty)>>),
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,7 +56,7 @@ impl Layouts {
         };
         match &shape.kind {
             Kind::Struct(_, fields) => check_fields(fields)?,
-            Kind::Array(_, _) | Kind::Uninit(_) => {}
+            Kind::Array(_, _) | Kind::Uninit(_) | Kind::Int128 { .. } => {}
             Kind::Enum(_, tag, cases) => {
                 if !matches!(tag.size, 0 | 1 | 2 | 4 | 8)
                     || tag.off > shape.size
@@ -110,6 +111,15 @@ impl Layouts {
             self.shape(t).align
         } else {
             self.size(t).max(1)
+        }
+    }
+    pub fn int128(&self, t: Ty) -> Option<bool> {
+        if t.aggregate()
+            && let Kind::Int128 { signed } = self.shape(t).kind
+        {
+            Some(signed)
+        } else {
+            None
         }
     }
     pub fn array(&self, t: Ty) -> Res<(Ty, u32)> {
@@ -169,7 +179,9 @@ impl Layouts {
             Kind::Struct(_, fields) => fields[i],
             Kind::Array(elem, _) => (self.size(*elem) * i as u32, *elem),
             Kind::Enum(_, _, v) => v[variant][i],
-            Kind::Uninit(_) => return Err("cannot project uninitialized bytes".into()),
+            Kind::Uninit(_) | Kind::Int128 { .. } => {
+                return Err("cannot project opaque bytes".into());
+            }
         })
     }
 }

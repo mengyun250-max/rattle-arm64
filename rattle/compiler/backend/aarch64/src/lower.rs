@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Baseline AArch64 lowering. Locals have stack homes and remain live across
-//! calls. X9-X16 and V16-V18 are scratch. Never use the platform register X18.
+//! calls. X9-X17 and V16-V18 are scratch. Never use the platform register X18.
 use crate::a64::{Assembler, Label};
 use crate::atomic::{self, Action};
 use crate::bulk::{self, Op};
@@ -9,6 +9,7 @@ use crate::frame::{self, Frame};
 use crate::mir::{Arg, Body, Expr, Function, Place, Program, Res, Stmt, Ty};
 use std::collections::BTreeMap;
 
+mod double;
 mod integer;
 
 const RET: u32 = 0xd65f03c0;
@@ -90,6 +91,10 @@ impl Lower<'_> {
                 } else {
                     self.a.emit(0xf94003e0 | (off / 8) << 10 | r);
                 }
+                Ok(t)
+            }
+            Arg::Literal(t, id) => {
+                self.a.static_address(id, r);
                 Ok(t)
             }
             Arg::Const(t, value) => {
@@ -457,6 +462,8 @@ impl Lower<'_> {
                 Self::require(self.arg(x, 9)?, t)?;
                 if op == 45 {
                     // black_box has no observable effect in this unoptimized backend.
+                } else if let Some(sign) = self.program.layouts.int128(t) {
+                    return self.unary128(i, op, sign);
                 } else if t.float() {
                     fp::unary(self.a, self.trap, t, op)?;
                 } else {
@@ -497,6 +504,13 @@ impl Lower<'_> {
                         t
                     },
                 )?;
+                if matches!(op, 9 | 10 | 22 | 23) && !rhs.integer() {
+                    return Err("expected a scalar shift count".into());
+                }
+                if let Some(sign) = self.program.layouts.int128(t) {
+                    return self.binary128(i, op, mode, sign);
+                }
+                t.scalar()?;
                 self.binary(op, mode, t)?;
             }
             Expr::Wide(op, pair, ref args) => {
@@ -525,6 +539,10 @@ impl Lower<'_> {
                         frame::address(self.a, 10, self.frame.homes[i]);
                         return self.write_at(src);
                     }
+                } else if self.program.layouts.int128(src).is_some()
+                    || self.program.layouts.int128(to).is_some()
+                {
+                    return self.cast128(i, kind, src, to);
                 } else if kind == 53 {
                     if src.float() {
                         fp::saturating(self.a, src, to);
@@ -858,7 +876,7 @@ impl Lower<'_> {
                     break;
                 }
                 Stmt::Switch(a, cases, other) => {
-                    let t = self.arg(*a, 9)?;
+                    let t = self.arg(*a, 9)?.scalar()?;
                     let end = self.a.label();
                     for (keys, arm) in cases {
                         let take = self.a.label();
