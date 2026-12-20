@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+# Run from the backend directory, with the matching antt on PATH.
+set -euo pipefail
+compiler=${1:-${CARGO_TARGET_DIR:-target}/release/rattle-aarch64}
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+runner=()
+if [[ $(uname -m) != aarch64 ]]; then
+    runner=(qemu-aarch64)
+fi
+
+check() {
+    local name=$1 want=$2 status=0
+    "$compiler" --unproved "examples/$name.rt" -o "$work/$name"
+    timeout 5 "${runner[@]}" "$work/$name" > "$work/$name.out" || status=$?
+    if [[ $status != "$want" ]]; then
+        echo "$name: got $status, expected $want" >&2
+        return 1
+    fi
+    echo "$name: exit $status"
+}
+check exit 42
+check calls 73
+
+cp "$work/exit" "$work/good"
+printf 'fn main() -> u8 { unknown_name }\n' > "$work/bad.rt"
+if "$compiler" --unproved "$work/bad.rt" -o "$work/exit" 2>"$work/error"; then
+    echo "accepted an unknown identifier" >&2
+    exit 1
+fi
+grep -q 'Rattle reference front end' "$work/error"
+cmp "$work/good" "$work/exit"
+echo 'invalid input rejected, previous image preserved'

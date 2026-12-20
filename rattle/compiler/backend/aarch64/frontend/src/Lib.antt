@@ -1,0 +1,40 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- A freestanding translation unit. Keep the upstream parser, name resolver,
+-- elaborator and MIR lowering as the only path from source bytes to code.
+from Rattle.limits.specs.TheConstants use DEFAULT_MACRO_DEPTH, DEFAULT_SEARCH_DEPTH, DEFAULT_TYPE_DEPTH
+from RattleReference.Encoding.BuiltIn use Definition
+from RattleReference.Prelude use
+    List, Result, Text, [], accepted, pure, refused, text, ℕ, ◌>>=◌, ◌∷◌
+from RattleReference.Prelude.Failures use Failure
+from RattleReference.Program.Crates use compile_crate, main_id
+from RattleReference.Program.Linking use no_crates
+
+pub mod Wire
+
+pub data Translation : Type 0 where
+  error : Failure → Translation
+  program : ℕ → List Definition → Translation
+
+abbrev lower : Text → Result (ℕ × List Definition)
+lower source = do
+  let empty = no_crates (record { max_type_depth = DEFAULT_TYPE_DEPTH })
+          (record { search_depth = DEFAULT_SEARCH_DEPTH; max_macro_depth = DEFAULT_MACRO_DEPTH })
+  core ← compile_crate empty (record { name = text "core"; dependencies = []; files = [ ([], []) ] })
+  app ← compile_crate core (record { name = text "app"; dependencies = []; files = [ ([], source) ] })
+  pure ((← main_id app), app.definitions)
+
+abbrev pub translate : Text → Translation
+translate source = elim (lower source tt) [
+  | accepted ((main, definitions), _) ↦ program main definitions
+  | refused why ↦ error why
+]
+
+pub data Output : Type 0 where
+  failed : Failure → Output
+  encoded : List ℕ → Output
+
+abbrev pub emit : Text → Output
+emit source = elim (translate source) [
+  | program main definitions ↦ encoded (Wire.encode main definitions)
+  | error why ↦ failed why
+]

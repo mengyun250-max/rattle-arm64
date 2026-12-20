@@ -1,0 +1,224 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The numeric wire format originates in frontend/src/Wire.antt. Only the
+//! Rattle reference compiler can produce it. Unknown tags are hard errors.
+use std::collections::BTreeMap;
+pub type Res<T> = Result<T, String>;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Ty(pub u16);
+impl Ty {
+    pub fn bits(self) -> u32 {
+        (self.0 % 100) as u32
+    }
+    pub fn signed(self) -> bool {
+        self.0 >= 100 && self.0 < 200
+    }
+    pub fn float(self) -> bool {
+        matches!(self.0, 232 | 264)
+    }
+    pub fn pointer(self) -> bool {
+        matches!(self.0, 364 | 464)
+    }
+    pub fn scalar(self) -> Res<Self> {
+        if self.0 == 999 {
+            Err("non-scalar or generic value requires specialization".into())
+        } else {
+            Ok(self)
+        }
+    }
+}
+#[derive(Clone, Copy, Debug)]
+pub enum Arg {
+    Local(usize),
+    Const(Ty, u64),
+}
+#[derive(Debug)]
+pub enum Expr {
+    Use(Arg),
+    Unary(u64, Ty, Arg),
+    Binary(u64, u64, Ty, Arg, Arg),
+    Cast(u64, Ty, Ty, Arg),
+    Size(Ty, bool),
+    Load(Ty, Arg),
+    Address(Arg),
+}
+#[derive(Debug)]
+pub enum Stmt {
+    Assign(usize, Expr),
+    Return(Arg),
+    If(Arg, Body, Body),
+    Block(Body),
+    Loop(Body),
+    Exit(usize),
+    Call(usize, u64, Vec<Arg>),
+    Storage(usize, Ty, Body),
+    Store(Ty, Arg, Arg),
+    Trap,
+    Switch(Arg, Vec<(Vec<u64>, Body)>, Body),
+}
+pub type Body = Vec<Stmt>;
+#[derive(Debug)]
+pub struct Function {
+    pub result: Ty,
+    pub nargs: usize,
+    pub locals: Vec<Ty>,
+    pub body: Body,
+}
+#[derive(Debug)]
+pub struct Program {
+    pub main: u64,
+    pub functions: BTreeMap<u64, Function>,
+}
+
+struct Reader<'a>(&'a [u64]);
+impl Reader<'_> {
+    fn n(&mut self) -> Res<u64> {
+        let (&n, rest) = self.0.split_first().ok_or("truncated MIR")?;
+        self.0 = rest;
+        Ok(n)
+    }
+    fn idx(&mut self) -> Res<usize> {
+        usize::try_from(self.n()?).map_err(|_| "MIR index out of range".to_string())
+    }
+    fn count(&mut self) -> Res<usize> {
+        let n = self.idx()?;
+        if n > self.0.len() {
+            return Err("MIR length exceeds input".into());
+        }
+        Ok(n)
+    }
+    fn ty(&mut self) -> Res<Ty> {
+        match self.n()? {
+            t
+            @ (0 | 1 | 8 | 16 | 32 | 64 | 108 | 116 | 132 | 164 | 232 | 264 | 364 | 464 | 999) => {
+                Ok(Ty(t as u16))
+            }
+            t => Err(format!("unsupported MIR type tag {t}")),
+        }
+    }
+    fn arg(&mut self) -> Res<Arg> {
+        match self.n()? {
+            0 => Ok(Arg::Local(self.idx()?)),
+            1 => Ok(Arg::Const(self.ty()?, self.n()?)),
+            n => Err(format!("bad operand tag {n}")),
+        }
+    }
+    fn expr(&mut self) -> Res<Expr> {
+        Ok(match self.n()? {
+            1 => Expr::Use(self.arg()?),
+            t @ (2 | 3) => Expr::Unary(t, self.ty()?, self.arg()?),
+            4 => Expr::Binary(self.n()?, self.n()?, self.ty()?, self.arg()?, self.arg()?),
+            t @ (5..=7) => Expr::Cast(t, self.ty()?, self.ty()?, self.arg()?),
+            t @ (8 | 9) => Expr::Size(self.ty()?, t == 9),
+            10 => Expr::Load(self.ty()?, self.arg()?),
+            11 => Expr::Address(self.arg()?),
+            t => return Err(format!("unsupported MIR rvalue {t}")),
+        })
+    }
+    fn body(&mut self, depth: usize) -> Res<Body> {
+        if depth > 160 {
+            return Err("MIR nesting exceeds 160".into());
+        }
+        let mut body = Vec::new();
+        loop {
+            let stmt = match self.n()? {
+                0 => break,
+                1 => Stmt::Assign(self.idx()?, self.expr()?),
+                2 => Stmt::Return(self.arg()?),
+                3 => Stmt::If(self.arg()?, self.body(depth + 1)?, self.body(depth + 1)?),
+                4 => Stmt::Block(self.body(depth + 1)?),
+                5 => Stmt::Loop(self.body(depth + 1)?),
+                6 => Stmt::Exit(self.idx()?),
+                7 => Stmt::Call(
+                    self.idx()?,
+                    self.n()?,
+                    (0..self.count()?).map(|_| self.arg()).collect::<Res<_>>()?,
+                ),
+                8 | 9 => Stmt::Trap,
+                10 => {
+                    let arg = self.arg()?;
+                    let mut cases = Vec::new();
+                    loop {
+                        match self.n()? {
+                            0 => break,
+                            1 => cases.push((
+                                (0..self.count()?).map(|_| self.n()).collect::<Res<_>>()?,
+                                self.body(depth + 1)?,
+                            )),
+                            tag => return Err(format!("invalid switch arm tag {tag}")),
+                        }
+                    }
+                    Stmt::Switch(arg, cases, self.body(depth + 1)?)
+                }
+                11 => Stmt::Storage(self.idx()?, self.ty()?, self.body(depth + 1)?),
+                12 => Stmt::Store(self.ty()?, self.arg()?, self.arg()?),
+                t => return Err(format!("unsupported MIR statement {t}")),
+            };
+            body.push(stmt);
+        }
+        Ok(body)
+    }
+}
+
+pub fn decode(words: &[u64]) -> Res<Program> {
+    let mut s = Reader(words);
+    if s.n()? != 1 {
+        return Err("unsupported MIR wire version".into());
+    }
+    let main = s.n()?;
+    let mut functions = BTreeMap::new();
+    for _ in 0..s.count()? {
+        if s.n()? != 1 {
+            return Err("unsupported MIR definition".into());
+        }
+        let id = s.n()?;
+        if s.n()? != 0 {
+            return Err(format!("generic function {id} requires specialization"));
+        }
+        let result = s.ty()?;
+        let nargs = s.count()?;
+        let nvars = s.count()?;
+        if nargs > 8 || nargs + nvars > 510 {
+            return Err(format!("function {id} exceeds frame limits"));
+        }
+        let locals = (0..nargs + nvars).map(|_| s.ty()).collect::<Res<_>>()?;
+        let body = s.body(0).map_err(|e| format!("function {id}: {e}"))?;
+        if functions
+            .insert(
+                id,
+                Function {
+                    result,
+                    nargs,
+                    locals,
+                    body,
+                },
+            )
+            .is_some()
+        {
+            return Err("duplicate function ID".into());
+        }
+    }
+    if !s.0.is_empty() {
+        return Err("trailing MIR data".into());
+    }
+    let entry = functions.get(&main).ok_or("missing main")?;
+    if entry.nargs != 0 || entry.result != Ty(8) {
+        return Err("expected fn main() -> u8".into());
+    }
+    Ok(Program { main, functions })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn checks_header_and_truncation() {
+        let sample = [1, 5, 1, 1, 5, 0, 8, 0, 0, 2, 1, 8, 42, 0];
+        assert!(decode(&sample).is_ok());
+        for i in 0..sample.len() {
+            assert!(decode(&sample[..i]).is_err());
+        }
+        assert!(decode(&[1, 1, u64::MAX]).is_err());
+        assert!(decode(&[2]).is_err());
+    }
+}

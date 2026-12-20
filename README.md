@@ -1,3 +1,13 @@
+# Rattle · ARM64 Linux port
+
+[Build and test the experimental AArch64 compiler](rattle/compiler/backend/aarch64/README.md)
+· [示例程序](rattle/compiler/backend/aarch64/examples)
+
+This independent fork adds a freestanding, unproved compiler target. The
+original project overview and its verification scope follow below.
+
+---
+
 # Rattle
 
 Research preview. Not maintained and not accepting contributions.
