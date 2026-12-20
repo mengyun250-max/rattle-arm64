@@ -1004,7 +1004,7 @@ impl Lower<'_> {
     }
 }
 
-pub fn compile(p: &Program) -> Res<crate::Sections> {
+pub fn compile(p: &Program) -> Res<crate::Object> {
     let mut a = Assembler::default();
     let labels: BTreeMap<_, _> = p.functions.keys().map(|&id| (id, a.label())).collect();
     if p.inputs {
@@ -1031,5 +1031,5 @@ pub fn compile(p: &Program) -> Res<crate::Sections> {
     }
     a.bind(trap);
     a.emit(TRAP);
-    a.link(&p.statics, &p.layouts)
+    a.object(&p.statics, &p.layouts)
 }

@@ -10,6 +10,8 @@ mod frame;
 mod layout;
 mod lower;
 mod mir;
+mod object;
+pub use object::Object;
 
 /// Translate an encoded, trusted reference MIR program into a static ELF image.
 /// This doesn't check proofs or establish memory safety.
@@ -24,6 +26,11 @@ pub struct Sections {
 }
 
 pub fn compile_sections(input: &[u64]) -> Result<Sections, String> {
+    compile_object(input)?.link()
+}
+
+/// Instruction templates, data sections and unapplied code relocations.
+pub fn compile_object(input: &[u64]) -> Result<Object, String> {
     lower::compile(&mir::decode(input)?)
 }
 

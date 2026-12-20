@@ -80,6 +80,9 @@ if args.core_index:
 if args.elf_writer:
     add("bin/rattle-a64-elf",args.elf_writer,True)
     optional.append("  ./bin/rattle-aarch64 --unproved --elf-writer ./bin/rattle-a64-elf examples/bytes.rt -o ./bytes")
+    optional.append("  ./bin/rattle-aarch64 --unproved --linker ./bin/rattle-a64-elf "
+                    "rattle/compiler/backend/aarch64/bootstrap/elf.rt -o ./second")
+    optional.append("  cmp ./bin/rattle-a64-elf ./second")
 extra_examples = "\n".join(optional)
 add("bin/antt",args.antt,True)
 add("libexec/rattle-aarch64",args.driver,True)

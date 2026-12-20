@@ -213,10 +213,10 @@ such as MaybeUninit keeps the size and alignment of its inner type.
 The experimental --std indexing mode also requests std. Naming a library
 does not establish that all its functions can be compiled for this target.
 
-## ELF writer in Rattle
+## Native ELF writer and linker in Rattle
 
-The bootstrap driver can pass relocated sections to a second implementation
-written in Rattle. Use a trusted native Linux AArch64 executable. The driver
+The driver can delegate ELF writing or both code relocation and ELF
+writing to a Rattle program. Use a trusted Linux AArch64 executable. The driver
 writes into a private staging directory and replaces the destination only
 after a successful exit and a basic executable header check.
 
@@ -224,12 +224,29 @@ after a successful exit and a basic executable header check.
     "$cc" --unproved bootstrap/elf.rt -o /tmp/rattle-elf
     "$cc" --unproved --elf-writer /tmp/rattle-elf examples/bytes.rt -o /tmp/bytes
     /tmp/bytes
+    "$cc" --unproved --linker /tmp/rattle-elf bootstrap/elf.rt -o /tmp/second
+    cmp /tmp/rattle-elf /tmp/second
     bash tests/bootstrap-elf.sh
 
-The writer reads 8 bytes (ASCII RA64ELF followed by byte 1), three
+The --elf-writer mode reads 8 bytes (ASCII RA64ELF followed by byte 1), three
 little-endian 64-bit byte counts, then code, read-only data and writable
 data. It computes all ELF file and program headers, padding, section
 headers and names, streaming the payload in 2048-byte chunks. The test
 checks byte identity when producing the writer itself and a program
-that needs all three segments. The AnTT front end, instruction selection
-and address fixups still run in the host tools. Full self-hosting is open.
+that needs all three segments. The --linker mode changes the version to 2 and appends a 64-bit
+relocation count. Each record gives four little-endian 64-bit words
+
+- The instruction index, counted from the start of the text.
+- The branch field width (19 or 26), or zero for a static address.
+- The target instruction index, or byte offset from the first data segment.
+- Zero for branches, or the destination register for MOVZ/MOVK.
+
+After each record come the input instructions from the previous record's
+end through this patch, then the next record. After the last patch come
+the remainder of text and both data segments. The Rattle program checks
+the range, direction, site and opcode, computes signed PC-relative
+displacements and writes the high and low halves of static addresses.
+It can link itself with the same bytes as the Rust linker. The host
+still selects instructions, places data, resolves symbol positions and
+applies relocations inside static initializers. Full compiler
+self-hosting remains open.

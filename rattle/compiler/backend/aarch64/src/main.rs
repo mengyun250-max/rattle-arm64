@@ -11,7 +11,7 @@ use std::{
 };
 
 const USAGE: &str =
-    "rattle-aarch64 --unproved [--modules] [--core-index DIR] [--extern NAME] [--elf-writer PATH] [--crate NAME=ROOT.rt[,DEP...]] INPUT.rt -o OUTPUT
+    "rattle-aarch64 --unproved [--modules] [--core-index DIR] [--extern NAME] [--elf-writer PATH | --linker PATH] [--crate NAME=ROOT.rt[,DEP...]] INPUT.rt -o OUTPUT
 rattle-aarch64 --unproved --emit-wire INPUT.rt
 
 Experimental Linux AArch64 target for trusted programs. No ARM proof.
@@ -146,8 +146,13 @@ fn frontend(query: String, index: Option<&Path>) -> Res<Vec<u64>> {
     parse_wire(std::str::from_utf8(&output.stdout).map_err(|e| e.to_string())?)
 }
 
+enum Payload {
+    Relocated(rattle_aarch64::Sections),
+    Object(rattle_aarch64::Object),
+}
+
 // Only replace the destination after both compilation and writing succeed.
-fn install(output: &Path, sections: &rattle_aarch64::Sections, writer: Option<&Path>) -> Res<()> {
+fn install(output: &Path, payload: Payload, writer: Option<&Path>) -> Res<()> {
     let dir = output.parent().ok_or("missing output path")?;
     let stage = Scratch::create(dir)?;
     let path = stage.0.join("image");
@@ -163,7 +168,11 @@ fn install(output: &Path, sections: &rattle_aarch64::Sections, writer: Option<&P
             .stdout(file)
             .spawn()
             .map_err(|e| format!("execute ELF writer {}: {e}", exe.display()))?;
-        let sent = sections.send(child.stdin.take().unwrap());
+        let input = child.stdin.take().unwrap();
+        let sent = match payload {
+            Payload::Relocated(sections) => sections.send(input),
+            Payload::Object(object) => object.send(input),
+        };
         let status = child
             .wait()
             .map_err(|e| format!("wait for ELF writer: {e}"))?;
@@ -179,6 +188,9 @@ fn install(output: &Path, sections: &rattle_aarch64::Sections, writer: Option<&P
             return Err("expected a Linux AArch64 executable from the ELF writer".into());
         }
     } else {
+        let Payload::Relocated(sections) = payload else {
+            return Err("unlinked object requires a linker".into());
+        };
         file.write_all(&sections.image())
             .map_err(|e| e.to_string())?;
         drop(file);
@@ -192,6 +204,7 @@ fn run() -> Res<()> {
     let mut modules = false;
     let mut index = None;
     let mut writer = None;
+    let mut link = false;
     let mut crates = Vec::new();
     let mut externs = Vec::new();
     let mut args = env::args_os().skip(1);
@@ -209,6 +222,10 @@ fn run() -> Res<()> {
                 return Ok(());
             }
             Some("--modules") => modules = true,
+            Some("--linker") if writer.is_none() => {
+                link = true;
+                writer = Some(PathBuf::from(args.next().ok_or("missing linker path")?));
+            }
             Some("--elf-writer") if writer.is_none() => {
                 writer = Some(PathBuf::from(args.next().ok_or("missing ELF writer path")?));
             }
@@ -256,8 +273,13 @@ fn run() -> Res<()> {
     )?;
     let words = frontend(query, index.as_deref())?;
     if let Some(path) = output {
-        let sections = rattle_aarch64::compile_sections(&words)?;
-        install(&path, &sections, writer.as_deref())?;
+        let object = rattle_aarch64::compile_object(&words)?;
+        let payload = if link {
+            Payload::Object(object)
+        } else {
+            Payload::Relocated(object.link()?)
+        };
+        install(&path, payload, writer.as_deref())?;
     } else {
         println!(
             "{}",

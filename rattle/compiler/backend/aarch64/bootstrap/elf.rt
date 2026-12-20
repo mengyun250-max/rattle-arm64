@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-// Native AArch64 image writer. Input is a versioned header, then text, rodata
-// and data with relocations already applied. No allocator or dynamic loader.
+// Native AArch64 image writer and streaming linker. Version 1 carries linked
+// segments. Version 2 also delegates A64 text relocations to this program.
 use core::linux::{read, write};
 use core::process::{addr, with_addr};
 
@@ -140,10 +140,65 @@ fn aligned(x: usize, n: usize) -> usize {
     (x + n - 1) / n * n
 }
 
+// A target is a word index for branches, a byte offset from ro_start
+// for addresses. Each record comes before the portion it ends.
+fn relocate(f: &Image) -> bool {
+    let words = f.code / 4;
+    let mut count = 0usize;
+    if !receive(&mut count as *mut usize as *mut u8, 8) || count > words { return false; }
+    let mut next = 0usize;
+    while count > 0 {
+        let mut record = [0usize; 4];
+        if !receive(&mut record as *mut [usize; 4] as *mut u8, 32) { return false; }
+        let pc = record[0];
+        let kind = record[1];
+        let dest = record[2];
+        let rd = record[3];
+        if pc < next || pc >= words { return false; }
+        if !stream(4 * (pc - next), false) { return false; }
+        let mut bits = 0usize;
+        let p = &mut bits as *mut usize as *mut u8;
+        if kind == 0 {
+            // movz Xd, #lo16; movk Xd, #hi16, lsl #16
+            if rd >= 31 || pc + 1 >= words || dest > f.end { return false; }
+            let position = f.ro_start + dest;
+            if dest >= f.ro && (position < f.rw_start || position >= f.end) { return false; }
+            if !receive(p, 8) || bits != 0 { return false; }
+            let absolute = BASE + position;
+            if absolute >= 4294967296 { return false; }
+            let lo = 0xd2800000 + (absolute % 65536) * 32 + rd;
+            let hi = 0xf2a00000 + (absolute / 65536) * 32 + rd;
+            bits = lo + hi * 4294967296;
+            if !send(p, 8) { return false; }
+            next = pc + 2;
+        } else {
+            if rd != 0 || dest >= words || !receive(p, 4) { return false; }
+            if kind == 26 {
+                if bits != 0x14000000 && bits != 0x94000000 { return false; }
+            } else if kind == 19 {
+                let op = bits & 0xffffffe0;
+                if op != 0x54000000 && op != 0xb4000000 { return false; }
+            } else {
+                return false;
+            }
+            let limit = if kind == 26 { 33554432usize } else { 262144usize };
+            if dest + limit < pc || dest >= pc + limit { return false; }
+            let offset = (dest + limit * 2 - pc) % (limit * 2);
+            let shift = if kind == 26 { 1usize } else { 32usize };
+            bits += offset * shift;
+            if !send(p, 4) { return false; }
+            next = pc + 1;
+        }
+        count -= 1;
+    }
+    stream(4 * (words - next), false)
+}
+
 fn main() -> u8 {
     let mut input = [0usize; 4];
     if !receive(&mut input as *mut [usize; 4] as *mut u8, 32) { return 1; }
-    if input[0] != 0x01464c4534364152 { return 2; }
+    let link = input[0] == 0x02464c4534364152;
+    if !link && input[0] != 0x01464c4534364152 { return 2; }
     let code = input[1];
     let ro = input[2];
     let rw = input[3];
@@ -156,7 +211,12 @@ fn main() -> u8 {
     if ro > 0 { end = ro_start + ro; }
     if rw > 0 { end = rw_start + rw; }
     let f = Image { code, ro, rw, ro_start, rw_start, end, sections: aligned(end + 31, 8) };
-    if !header(&f) || !stream(code, false) { return 4; }
+    if !header(&f) { return 4; }
+    if link {
+        if !relocate(&f) { return 8; }
+    } else if !stream(code, false) {
+        return 4;
+    }
     let mut written = START + code;
     if ro > 0 {
         if !stream(ro_start - written, true) || !stream(ro, false) { return 5; }

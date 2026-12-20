@@ -5,6 +5,7 @@ use crate::{
     data::{Data, Static},
     elf,
     layout::Layouts,
+    object::{Object, Target},
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -14,7 +15,7 @@ pub(crate) struct Assembler {
     code: Vec<u32>,
     addresses: Vec<(usize, usize, u32)>,
     labels: Vec<Option<usize>>,
-    fixups: Vec<(usize, Label, u32, u32)>,
+    fixups: Vec<(usize, Label, u32)>,
 }
 
 impl Assembler {
@@ -30,21 +31,21 @@ impl Assembler {
     pub fn bind(&mut self, label: Label) {
         assert!(self.labels[label.0].replace(self.code.len()).is_none());
     }
-    fn relative(&mut self, op: u32, dest: Label, bits: u32, shift: u32) {
-        self.fixups.push((self.code.len(), dest, bits, shift));
+    fn relative(&mut self, op: u32, dest: Label, bits: u32) {
+        self.fixups.push((self.code.len(), dest, bits));
         self.emit(op);
     }
     pub fn call(&mut self, dest: Label) {
-        self.relative(0x94000000, dest, 26, 0);
+        self.relative(0x94000000, dest, 26);
     }
     pub fn jump(&mut self, dest: Label) {
-        self.relative(0x14000000, dest, 26, 0);
+        self.relative(0x14000000, dest, 26);
     }
     pub fn cond(&mut self, condition: u32, dest: Label) {
-        self.relative(0x54000000 | condition, dest, 19, 5);
+        self.relative(0x54000000 | condition, dest, 19);
     }
     pub fn cbz(&mut self, reg: u32, dest: Label) {
-        self.relative(0xb4000000 | reg, dest, 19, 5);
+        self.relative(0xb4000000 | reg, dest, 19);
     }
     pub fn imm(&mut self, reg: u32, value: u64) {
         for n in 0..4 {
@@ -116,30 +117,32 @@ impl Assembler {
     }
     #[cfg(test)]
     pub fn finish(self) -> Result<Vec<u8>, String> {
-        Ok(self.link(&[], &Layouts::default())?.image())
+        Ok(self.object(&[], &Layouts::default())?.link()?.image())
     }
-    pub fn link(mut self, items: &[Static], layouts: &Layouts) -> Result<crate::Sections, String> {
-        let data = Data::place(items, layouts, elf::data_base(self.code.len()))?;
-        for (pc, i, r) in self.addresses {
+    pub fn object(self, items: &[Static], layouts: &Layouts) -> Result<Object, String> {
+        let base = elf::data_base(self.code.len());
+        let data = Data::place(items, layouts, base)?;
+        let mut relocations = Vec::with_capacity(self.addresses.len() + self.fixups.len());
+        for (pc, i, register) in self.addresses {
             let addr = *data.addresses.get(i).ok_or("unresolved static address")?;
-            let addr = u32::try_from(addr).map_err(|_| "static beyond low 4 GiB")?;
-            self.code[pc] = 0xd2800000 | (addr & 65535) << 5 | r; // movz
-            self.code[pc + 1] = 0xf2a00000 | (addr >> 16) << 5 | r; // movk lsl #16
+            relocations.push((
+                pc,
+                Target::Address {
+                    offset: addr - base,
+                    register,
+                },
+            ));
         }
-        for (pc, dest, bits, shift) in self.fixups {
-            let to = self.labels[dest.0].ok_or("unresolved A64 branch")?;
-            let offset = to as i64 - pc as i64;
-            let limit = 1i64 << (bits - 1);
-            if !(-limit..limit).contains(&offset) {
-                return Err(format!(
-                    "A64 branch at word {pc} exceeds its signed {bits}-bit range"
-                ));
-            }
-            self.code[pc] |= ((offset as u32) & ((1 << bits) - 1)) << shift;
+        for (pc, dest, bits) in self.fixups {
+            let word = self.labels[dest.0].ok_or("unresolved A64 branch")?;
+            relocations.push((pc, Target::Branch { word, bits }));
         }
-        Ok(crate::Sections {
-            code: self.code,
-            data: data.sections,
+        Ok(Object {
+            sections: crate::Sections {
+                code: self.code,
+                data: data.sections,
+            },
+            relocations,
         })
     }
 }

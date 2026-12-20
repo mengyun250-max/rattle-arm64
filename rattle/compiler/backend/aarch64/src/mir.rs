@@ -441,8 +441,12 @@ pub fn decode(words: &[u64]) -> Res<Program> {
         let result = s.ty()?;
         let nargs = s.count()?;
         let nvars = s.count()?;
-        if nargs > 8 || nargs + nvars > 510 {
-            return Err(format!("function {id} exceeds frame limits"));
+        // A stack home is at least eight bytes. Frame::new also checks the
+        // actual byte count, including aggregates and nested storage.
+        if nargs > 8 || nargs + nvars > 4096 {
+            return Err(format!(
+                "function {id} exceeds frame limits ({nargs} parameters and {nvars} locals)"
+            ));
         }
         let locals = (0..nargs + nvars).map(|_| s.ty()).collect::<Res<_>>()?;
         let body = s.body(0).map_err(|e| format!("function {id}: {e}"))?;
