@@ -1,0 +1,151 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Reassemble evaluated reference definitions without retaining syntax trees.
+-- Only used by the standalone unproved compiler's trusted bootstrap path.
+from Rattle.limits.specs.TheConstants use DEFAULT_MACRO_DEPTH, DEFAULT_SEARCH_DEPTH, DEFAULT_TYPE_DEPTH
+from RattleA64.Indexed use owner
+from RattleA64.Linux use native
+from RattleA64.Layout use Words, arm64
+from RattleA64.Specialize use Keys, key, reachable, found, unavailable, out_of_fuel
+from RattleA64.Wire use data_item, definition, encode, tls_item
+from RattleDenotation.Program use Program, no_foreign_code
+from RattleLanguage.Types use instantiate
+from RattleLanguage.Value use Callee
+from RattleReference.Encoding.BuiltIn use
+    Definition, built_ins_at, of_code, of_impl, of_static, of_thread_local, of_type
+from RattleReference.Names.Externs use defined_by
+from RattleReference.Names.Items use Items, attribute, item, lang, no_items
+from RattleReference.Program.Definitions use translate
+use RattleReference.Prelude.Failures as E
+from RattleReference.Prelude use
+    List, Option, String, [], accepted, is_some, refused, filter_map, flat_map, get_elem?, length, map, numbered, skip, take, none, only_if, some, spells, text, ℕ,
+    if◌then◌else◌, ◌%◌, ◌++◌, ◌==◌, ◌+◌, ◌∷◌
+from RattleReference.Tries use at, branch, empty, index_by
+
+-- Keep the bootstrap assumptions local to a named library. A refused
+-- header cannot be turned into a definition by the batch driver.
+pub data Piece : Type 0 where
+  loaded : List Definition → Piece
+  omitted : E.Failure → Piece
+
+abbrev pub piece : Items → ℕ → Piece
+piece items id =
+    let it = item items id in
+    if is_some (attribute it "refused") then omitted (E.invalid "refused header") else
+    elim (translate items it tt) [
+      | accepted (defs, _) ↦ elim (native it) [
+        | none ↦ loaded defs
+        | some fn ↦ loaded (of_code id fn ∷ defs)
+      ]
+      | refused why ↦ omitted why
+    ]
+
+-- External definitions belong to a different source item from their id.
+-- Query the original resolver rather than inferring ids from item names.
+abbrev pub profile : Items → List ℕ
+profile items =
+    let definition : ℕ → List ℕ = λ id.
+        elim (defined_by items (item items id) tt) [
+          | accepted (ext, _) ↦ [ ext.id, id ]
+          | refused _ ↦ []
+        ] in
+    items.count ∷ lang items "drop" ∷ lang items "fn" ∷ lang items "fn_mut" ∷
+        lang items "fn_once" ∷ flat_map definition items.definers
+
+-- Required by built_ins_at. These ids are specific to each library index.
+pub record Traits : Type 0 where
+  pub drop_id : ℕ
+  pub fn_id : ℕ
+  pub mut_id : ℕ
+  pub once_id : ℕ
+
+abbrev trait_id : Traits → String → ℕ
+trait_id traits name =
+    if spells name (text "drop") then traits.drop_id else
+    if spells name (text "fn") then traits.fn_id else
+    if spells name (text "fn_mut") then traits.mut_id else
+    if spells name (text "fn_once") then traits.once_id else 0
+
+abbrev id_of : Definition → ℕ
+id_of (of_code id _) = id
+id_of (of_type id _) = id
+id_of (of_impl id _) = id
+id_of (of_thread_local id _) = id
+id_of (of_static it) = it.id
+
+abbrev first : {A : Type 0} → List Definition → (Definition → Option A) → Option A
+first defs test = get_elem? (filter_map test defs) 0
+
+abbrev config : Items
+config = no_items (record { max_type_depth = DEFAULT_TYPE_DEPTH })
+    (record { search_depth = DEFAULT_SEARCH_DEPTH; max_macro_depth = DEFAULT_MACRO_DEPTH })
+
+abbrev pub assemble : Traits → List Definition → Program
+assemble traits defs =
+    let table = index_by (λ it. id_of it % 65521) defs in
+    let near = λ (id : ℕ). if owner 4 id == 0 then built_ins_at (trait_id traits) id
+        else at table (id % 65521) in
+    record {
+      declarations = record {
+        target = arm64;
+        limits = config.limits;
+        types = λ id. first (near id) (elim [ of_type own it ↦ only_if (own == id) it | _ ↦ none ]);
+        impls = λ id. first (near id) (elim [ of_impl own it ↦ only_if (own == id) it | _ ↦ none ]);
+        any_trait = 0;
+        thread_locals = λ id. first (near id)
+            (elim [ of_thread_local own it ↦ only_if (own == id) it | _ ↦ none ]);
+      };
+      functions = λ id. first (near id)
+          (elim [ of_code own it ↦ only_if (own == id) it | _ ↦ none ]);
+      statics = filter_map (elim [ of_static it ↦ some it | _ ↦ none ]) defs;
+      system_calls = λ _. none;
+      foreign = no_foreign_code;
+    }
+
+abbrev pub render : Traits → ℕ → List Definition → Words
+render traits main defs =
+    let locals = filter_map (elim [ of_thread_local id _ ↦ some id | _ ↦ none ]) defs in
+    encode config none (assemble traits defs) main locals
+
+abbrev pairs : Keys → List (Callee × ℕ)
+pairs empty = []
+pairs (branch entries a b) = entries ++ pairs a ++ pairs b
+
+pub data Survey : Type 0 where
+  visits : List (Callee × ℕ) → Survey
+  missing : ℕ → Survey
+  exhausted : Survey
+
+abbrev pub survey : Traits → ℕ → List Definition → Survey
+survey traits main defs = elim (reachable (assemble traits defs) main) [
+  | found seen _ ↦ visits (pairs seen)
+  | unavailable id ↦ missing id
+  | out_of_fuel ↦ exhausted
+]
+
+-- Preserve the global call indices while processing a bounded list of
+-- specializations per AnTT normalization. Concatenating the header and
+-- consecutive slices yields the same word stream as one render.
+abbrev locals_of : List Definition → List ℕ
+locals_of defs = filter_map (elim [ of_thread_local id _ ↦ some id | _ ↦ none ]) defs
+
+abbrev pub header : Traits → List Definition → ℕ → Words
+header traits defs count =
+    let p = assemble traits defs in
+    let locals = locals_of defs in
+    4 ∷ 0 ∷ (length p.statics + length locals) ∷
+        (flat_map (data_item p) p.statics ++ flat_map (tls_item p) locals ++ [ count ])
+
+abbrev lower : Program → List ℕ → Keys → (ℕ × Callee) → Words
+lower p locals known (i, target) = elim (p.functions target.id) [
+  | none ↦ [ 996, owner 4 target.id, 0 ]
+  | some f ↦ elim (instantiate p.declarations f.generics target.generic_args) [
+    | none ↦ [ 996, owner 4 target.id, 0 ]
+    | some env ↦ definition p locals known (i, (f, env))
+  ]
+]
+
+abbrev pub page : Traits → List Definition → List Callee → ℕ → ℕ → Words
+page traits defs order start count =
+    let ids = numbered order in
+    let keys : Keys = index_by (λ pair. key pair.0.id) (map (λ pair. (pair.1, pair.0)) ids) in
+    flat_map (lower (assemble traits defs) (locals_of defs) keys) (take count (skip start ids))

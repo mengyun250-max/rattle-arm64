@@ -11,12 +11,14 @@ use std::{
 };
 
 const USAGE: &str =
-    "rattle-aarch64 --unproved [--modules] [--core-index DIR [--stage0-libs]] [--extern NAME] [--elf-writer PATH | --linker PATH] [--crate NAME=ROOT.rt[,DEP...]] INPUT.rt -o OUTPUT
+    "rattle-aarch64 --unproved [--modules] [--core-index DIR [--stage0-libs [--staged DIR]]] [--extern NAME] [--elf-writer PATH | --linker PATH] [--crate NAME=ROOT.rt[,DEP...]] INPUT.rt -o OUTPUT
 rattle-aarch64 --unproved --emit-wire INPUT.rt
 rattle-aarch64 --unproved --from-wire INPUT.mir [--elf-writer PATH | --linker PATH] -o OUTPUT
 
 Experimental Linux AArch64 target for trusted programs. No ARM proof.
 --stage0-libs trusts indexed library bodies as in the upstream bootstrap.
+--staged DIR caches trusted MIR and uses rattle-antt-query and Python 3.11+.
+RATTLE_A64_QUERY selects the path of the optional query executable.
 ANTT selects the AnTT executable. RATTLE_A64_ROOT selects the backend directory.";
 
 type Res<T> = Result<T, String>;
@@ -90,9 +92,12 @@ fn replay(src: &Path, dst: &Path) -> Res<Vec<u64>> {
     if dst.canonicalize().ok().as_ref() == Some(&actual) {
         return Err("input and output must be different files".into());
     }
-    fs::read_to_string(src)
-        .map_err(|e| format!("{}: {e}", src.display()))?
-        .split_ascii_whitespace()
+    let data = fs::read_to_string(src).map_err(|e| format!("{}: {e}", src.display()))?;
+    word_list(&data)
+}
+
+fn word_list(data: &str) -> Res<Vec<u64>> {
+    data.split_ascii_whitespace()
         .enumerate()
         .map(|(i, n)| {
             n.parse::<u64>()
@@ -101,10 +106,36 @@ fn replay(src: &Path, dst: &Path) -> Res<Vec<u64>> {
         .collect()
 }
 
-fn frontend(query: String, index: Option<&Path>) -> Res<Vec<u64>> {
-    let root = env::var_os("RATTLE_A64_ROOT")
+fn backend() -> PathBuf {
+    env::var_os("RATTLE_A64_ROOT")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")));
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")))
+}
+
+fn staged(query: &str, index: &Path, cache: &Path) -> Res<Vec<u64>> {
+    let script = backend().join("tools/staged.py");
+    let mut child = Command::new("python3")
+        .arg("-I")
+        .arg(script)
+        .arg(index)
+        .arg(cache)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("launch staged front end: {e}"))?;
+    let sent = child.stdin.take().unwrap().write_all(query.as_bytes());
+    let output = child
+        .wait_with_output()
+        .map_err(|e| format!("staged front end: {e}"))?;
+    if !output.status.success() {
+        return Err(format!("staged front end {}", output.status));
+    }
+    sent.map_err(|e| format!("write staged query: {e}"))?;
+    word_list(std::str::from_utf8(&output.stdout).map_err(|e| e.to_string())?)
+}
+
+fn frontend(query: String, index: Option<&Path>) -> Res<Vec<u64>> {
+    let root = backend();
     let front = json_path(&root.join("frontend"))?;
     let stdlib = json_path(&root.join("../../../antt/lib"))?;
     let work = Scratch::create(&env::temp_dir())?;
@@ -224,6 +255,7 @@ fn run() -> Res<()> {
     let mut modules = false;
     let mut from_wire = false;
     let mut stage0 = false;
+    let mut stage_dir = None;
     let mut index = None;
     let mut writer = None;
     let mut link = false;
@@ -245,6 +277,9 @@ fn run() -> Res<()> {
             }
             Some("--modules") => modules = true,
             Some("--stage0-libs") if !stage0 => stage0 = true,
+            Some("--staged") if stage_dir.is_none() => {
+                stage_dir = Some(PathBuf::from(args.next().ok_or("missing stage directory")?));
+            }
             Some("--linker") if writer.is_none() => {
                 link = true;
                 writer = Some(PathBuf::from(args.next().ok_or("missing linker path")?));
@@ -287,6 +322,9 @@ fn run() -> Res<()> {
     if dump == output.is_some() || (dump && writer.is_some()) {
         return Err(USAGE.into());
     }
+    if stage_dir.is_some() && !stage0 {
+        return Err("--staged requires --stage0-libs and --core-index".into());
+    }
     if stage0 && index.is_none() {
         return Err("--stage0-libs requires --core-index".into());
     }
@@ -305,7 +343,15 @@ fn run() -> Res<()> {
             stage0,
             &externs,
         )?;
-        frontend(query, index.as_deref())?
+        if let Some(cache) = stage_dir {
+            staged(
+                &query,
+                index.as_deref().ok_or("--staged requires --core-index")?,
+                &cache,
+            )?
+        } else {
+            frontend(query, index.as_deref())?
+        }
     };
     if let Some(path) = output {
         let object = rattle_aarch64::compile_object(&words)?;

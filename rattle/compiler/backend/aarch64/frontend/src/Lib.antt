@@ -17,6 +17,7 @@ from RattleReference.Prelude.Failures use Failure
 from RattleReference.Program.Crates use compile_crate
 from RattleReference.Program.Linking use Compiled, link, no_crates
 
+pub mod Batch
 pub mod Globals
 pub mod Indexed
 pub mod Layout
@@ -85,17 +86,31 @@ begin (some items) crates = do
   app ← Indexed.build items (record { items = items.items; definitions = [] }) crates
   pure ((← entry app), app)
 
-abbrev words : Option Indexed.Index → List Crate → Result (List ℕ)
-words index crates = do
+abbrev checked : Option Indexed.Index → List Crate → Result (ℕ × Compiled × Program)
+checked index crates = do
   (main, app) ← begin index crates
   let linked = link (λ _. none) app
   let base : Program = elim index [ none ↦ linked | some items ↦ Indexed.extend items linked ]
   let original = base.declarations
   let decl : Declarations = record original { target = Layout.arm64 }
   check_layouts decl app.definitions
-  let locals = filter_map (elim [ of_thread_local id _ ↦ some id | _ ↦ none ]) app.definitions
   let native = Linux.supply app.items base
-  pure (Wire.encode app.items index (record native { declarations = decl }) main locals)
+  pure (main, app, record native { declarations = decl })
+
+-- Persist only checked MIR. This entry point runs both application layout
+-- checks before the driver can reuse its definitions in a later session.
+abbrev pub prepare : Items → List Crate → Translation
+prepare items crates =
+    elim (checked (some (record { items = items; stage0 = true })) crates tt) [
+      | accepted ((main, app, _), _) ↦ program main app.definitions
+      | refused why ↦ error why
+    ]
+
+abbrev words : Option Indexed.Index → List Crate → Result (List ℕ)
+words index crates = do
+  (main, app, native) ← checked index crates
+  let locals = filter_map (elim [ of_thread_local id _ ↦ some id | _ ↦ none ]) app.definitions
+  pure (Wire.encode app.items index native main locals)
 
 abbrev driver : Option Indexed.Index → List Crate → Output
 driver index crates = elim (words index crates tt) [

@@ -24,7 +24,7 @@ abbrev vectored : String → M.Function
 vectored name =
     system name [ M.int M.u32, M.raw_pointer, M.usize ] [ M.copy 0, M.copy 1, M.copy 2 ]
 
-abbrev native : Item → Option M.Function
+abbrev pub native : Item → Option M.Function
 native it = if is_some (attribute it "refused") then none else
     elim it.kind [
       | a_function f ↦ elim f.body [

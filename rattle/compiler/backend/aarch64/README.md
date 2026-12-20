@@ -1,7 +1,7 @@
 # Rattle on Linux AArch64
 
 This fork adds a small, experimental, **unproved** native code generator.
-It accepts freestanding Rattle files through the original AnTT reference
+It accepts Rattle files through the original AnTT reference
 front end and emits little-endian Linux ELF64. Only use trusted source code.
 The x86-64 refinement theorem does not cover this backend.
 
@@ -53,7 +53,8 @@ If you move the binary, set `RATTLE_A64_ROOT` to this directory.
   128-bit arithmetic and 128-bit atomic operations remain unsupported.
 - Reachability and monomorphization for direct calls and statically resolved
   methods, including array destructors. The worklist stops at 2048 instances.
-  Dynamic dispatch and indirect calls are unsupported.
+  Function pointers can be taken and called via the internal convention.
+  General dynamic trait dispatch is unsupported.
 - Enum construction and matching, including explicit discriminants, static
   enum values and pointer niches. [niche.rt](examples/niche.rt) demonstrates
   a pointer-sized optional reference. Tag widths are limited to eight bytes.
@@ -72,10 +73,14 @@ If you move the binary, set `RATTLE_A64_ROOT` to this directory.
 - Integer, boolean and pointer atomic loads, stores, swaps and compare-exchanges,
   plus wrapping atomic addition for integers. Uses acquire/release and exclusive
   loads and stores with barriers for sequential consistency. Only single-thread
-  tests are available. See [atomics.rt](examples/atomics.rt).
+  tests are available. Linux futex wait, timed wait and wake use the
+  private flag. See [atomics.rt](examples/atomics.rt) and [wait.rt](examples/wait.rt).
 - Anonymous Linux mappings and growth via `core::operations` in [pages.rt](examples/pages.rt).
   The profile currently assumes 4 KiB pages. Transparent huge-page hints
   and a general-purpose allocator remain open.
+- Byte SIMD for parsing and scanning, including splats, bitwise operations,
+  wrapping add/subtract, selected comparisons and mask extraction. A 32-byte
+  vector uses two 128-bit NEON operations. Other SIMD types are unsupported.
 - Dynamic byte copies with overlap, nonoverlapping copies, fills and comparisons.
   See [bulk.rt](examples/bulk.rt) for the freestanding runtime intrinsics.
 - The minimal core declares Linux read and write intrinsics. See
@@ -102,7 +107,7 @@ If you move the binary, set `RATTLE_A64_ROOT` to this directory.
   `--no-cache` also allows hosts without a usable `/proc/self/exe`.
 - On a native Linux AArch64 host the first two examples returned 42 and 73.
   The error-path check preserves an existing binary on invalid input.
-  Original Sculta-Rattle `src/main.rt` still needs `std::io` and other features.
+  The optional staged build runs the original Sculta-Rattle 0.1.0 CLI.
 
 ## Optional Sculta-Rattle kernel check
 
@@ -118,8 +123,8 @@ The full application and its standard-library calls are outside this check.
 
 这是实验性的 Rattle ARM64 移植。可在 Linux ARM64 环境直接运行生成的
 ELF 程序。请只编译可信源码，并显式传入 `--unproved`。目前可运行的范围
-以 `examples/` 和 `tests/smoke.sh` 为准。原版 Sculta-Rattle、完整标准库、
-编译器自举和 ARM 机器码证明仍待完成。
+见 `examples/` 和 `tests/`。已编译并运行原版 Sculta-Rattle 0.1.0 的
+`src/main.rt`。完整标准库、编译器自举和 ARM 机器码证明仍待完成。
 
 ## Distributing a Linux ARM64 build
 
@@ -131,7 +136,8 @@ AArch64, run the following with Python 3.11+, Cargo and Rust on PATH.
 To include a trusted, precomputed library index and the matching Rattle
 ELF writer in the distribution, append these arguments to that command.
 
-    --core-index /tmp/arm-core --elf-writer /tmp/rattle-elf
+    --core-index /tmp/arm-std --elf-writer /tmp/rattle-elf \
+        --query-worker tools/queries/target/release/rattle-antt-query
 
 This collects the native executables, source mounts, port code, examples and
 third-party notices. The tarball includes SHA256SUMS. Extract it on a Linux
@@ -154,7 +160,8 @@ This example exits with 28. Each --crate NAME=ROOT.rt[,DEP...] loads the
 root and its module tree. List dependencies first. All listed libraries
 are visible in the app. Providing core as the first library replaces the
 minimal runtime declarations. Processing the full upstream standard library
-as one normal form is currently too expensive. Use small trusted libraries.
+as one normal form is currently too expensive. See the indexed and staged
+modes below for larger applications.
 
 ## Experimental indexed core
 
@@ -256,6 +263,54 @@ source files passed to the driver, including extra `--crate` arguments.
 The application layout checks still run in either mode. This helps
 when the reference checker cannot decide a generic constraint in a
 library such as `alloc::vec::Vec`'s implementation of `Extend`.
+
+## Full Sculta-Rattle CLI with a staged front end
+
+Use the matching [Sculta-Rattle source](https://github.com/ShuaixinHuang/sculta-rattle/tree/e6a02c60fc92f29e0bd5a2696163cb944dbc6f4d).
+Its GPL-3.0-or-later sources are kept separate from this repository.
+From a checkout, build the helper with the same pinned Rust toolchain.
+Supply the seven-crate index created above. Use an executable filesystem
+and a private working directory with several GiB of memory available.
+
+    (cd tools/queries && cargo build --release --locked)
+    export RATTLE_A64_QUERY="$PWD/tools/queries/target/release/rattle-antt-query"
+    work=$(mktemp -d)
+    app=/path/to/sculta-rattle
+    target/release/rattle-aarch64 --unproved --core-index /tmp/arm-std \
+        --extern std --stage0-libs --staged "$work/cache" \
+        "$app/src/main.rt" -o "$work/native"
+    "$work/native" --version
+    "$work/native" box 2 3 4 > "$work/box.obj"
+    python3 tests/sculta-native.py "$app" "$work/native" --reference "$app/build/sculta-rattle"
+
+From an extracted ARM64 bundle including the query helper and standard
+library, Python 3.11+ is the only additional tool needed for staged mode.
+
+    work=$(mktemp -d)
+    ./bin/rattle-aarch64 --unproved --core-index ./core-index --extern std \
+        --stage0-libs --staged "$work/cache" --linker ./bin/rattle-a64-elf \
+        /path/to/sculta-rattle/src/main.rt -o "$work/native"
+    "$work/native" torus 8 2 64 32 > "$work/torus.obj"
+
+On Linux AArch64, the unmodified main.rt produced a standalone ELF. The
+11 OBJ outputs from tests/compare_cli.py were byte-identical to the Rust
+compatibility build of the same commit. The invalid negative box dimension
+also matched stderr and exit status 2. This measures these cases only.
+
+The driver passes a source query to tools/staged.py. The helper loads a
+checked AnTT module and evaluates separate normal forms for the application
+and library items. The Python worklist provides candidate IDs. The AnTT
+survey computes the reachable specializations again and can request a missing
+definition. The encoder emits at most 64 instances per query and subdivides
+a page that hits a normalization limit. A single item or the survey itself
+can still exceed a limit. The normalization format is revision-specific.
+
+Keep the cache private. It contains program text and trusted, unverified
+intermediates. An exclusive lock serializes writers. Restart the same command
+to resume. The tool keys results by the worker, AnTT sources, index, driver
+query and staged script. Remove the cache when done, or choose a fresh path
+when changing a checkout. The Rattle front end still runs in AnTT and the
+ARM instruction selector is written in Rust.
 
 ## Native ELF writer and linker in Rattle
 

@@ -23,6 +23,7 @@ parser.add_argument("antt", type=Path)
 parser.add_argument("output", type=Path)
 parser.add_argument("--core-index", type=Path, help="compact index from tools/core-index.sh")
 parser.add_argument("--elf-writer", type=Path, help="compiled bootstrap/elf.rt")
+parser.add_argument("--query-worker", type=Path, help="rattle-antt-query from tools/queries")
 args = parser.parse_args()
 
 def output(*cmd, cwd=root):
@@ -49,7 +50,7 @@ def include_tree(path, prefix, predicate):
             if predicate(file):
                 add(Path(prefix)/file.relative_to(path), file, file.suffix in (".sh", ".py"))
 
-for exe in filter(None, (args.driver, args.antt, args.elf_writer)):
+for exe in filter(None, (args.driver, args.antt, args.elf_writer, args.query_worker)):
     head = exe.read_bytes()[:20]
     if head[:6] != b"\x7fELF\x02\x01" or head[18:20] != b"\xb7\0":
         raise SystemExit(f"expected AArch64 Linux binaries: {exe}")
@@ -91,6 +92,9 @@ if args.elf_writer:
     optional.append("  ./bin/rattle-aarch64 --unproved --linker ./bin/rattle-a64-elf "
                     "rattle/compiler/backend/aarch64/bootstrap/elf.rt -o ./second")
     optional.append("  cmp ./bin/rattle-a64-elf ./second")
+if args.query_worker:
+    add("bin/rattle-antt-query", args.query_worker, True)
+    optional.append("  # --staged DIR requires Python 3.11+ and a private cache. See PORT.md.")
 extra_examples = "\n".join(optional)
 add("bin/antt",args.antt,True)
 add("libexec/rattle-aarch64",args.driver,True)
@@ -99,6 +103,9 @@ set -eu
 base=$(dirname "$(dirname "$(readlink -f "$0")")")
 export RATTLE_A64_ROOT="$base/rattle/compiler/backend/aarch64"
 export ANTT="$base/bin/antt"
+if [ -x "$base/bin/rattle-antt-query" ]; then
+    export RATTLE_A64_QUERY="$base/bin/rattle-antt-query"
+fi
 exec "$base/libexec/rattle-aarch64" "$@"
 ''',True)
 for tree in ["rattle/antt/lib", "rattle/reference", "rattle/logic/semantics", "rattle/logic/guarantees/typecheck"]:
@@ -126,7 +133,8 @@ Extract to an executable Linux filesystem. From this folder run
 {extra_examples}
 
 仅适用于 Linux ARM64 glibc 环境。请解压到可执行的 Linux 目录。
-使用 --unproved 编译可信源码。完整标准库、编译器自举与 ARM 指令证明尚未完成。
+使用 --unproved 编译可信源码。--staged 模式还需要 Python 3.11 以上版本及私有缓存。
+已运行 Sculta-Rattle 0.1.0。完整标准库、编译器自举与 ARM 指令证明尚未完成。
 详见 PORT.md 和 rattle/compiler/backend/aarch64/。
 """.encode())
 
@@ -137,6 +145,9 @@ for tree in ["rattle/third_party","rattle/library/third_party","antt/third_party
     include_tree(root/tree,tree,notice)
 registry=Path(os.environ.get("CARGO_HOME",Path.home()/".cargo"))/"registry/src"
 packages=output("cargo","tree","-p","antt","--locked","--offline","--prefix","none","--format","{p}", cwd=root/"antt")
+if args.query_worker:
+    packages += "\n" + output("cargo", "tree", "--locked", "--offline", "--prefix", "none",
+                              "--format", "{p}", cwd=backend/"tools/queries")
 for name,vers in set(re.findall(r"^([\w-]+) v(\S+)(?: \(\*\))?$",packages,re.MULTILINE)):
     crate=f"{name}-{vers}"
     folder=next(registry.glob("*/"+crate))
