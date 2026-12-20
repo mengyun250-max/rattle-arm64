@@ -1,7 +1,12 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Modified for the ARMv8-A Android/Linux port.
 
-//! The object's symbols, and what each reference goes to.
+//! Symbol identity, scope and ordering for the two AArch64 object formats.
+//! ELF uses section offsets, unprefixed C names, __ehdr_start and ELF64_Sym.
+//! Logical indices are zero based. ELF keeps STN_UNDEF at index zero and
+//! adds one when emitting a relocation or the sh_info of .symtab.
+//! The following naming and address conventions describe the Mach-O variant.
 //!
 //! Each item has a local symbol, which relocations name, so that no relocation needs an addend. Five
 //! markers are local symbols in `__rattle_tls`. Then come the defined external symbols: `_main`, which
@@ -14,7 +19,10 @@
 //! the load address is a number that the runtime reads. dyld fills in the pointers in statics, so
 //! the runtime's list of them is empty: `PointersStart` and `PointersEnd` are one address.
 
-use super::format::*;
+use crate::macho::format::{
+    MAX_SYMBOLS, N_EXT, N_SECT, N_UNDF, NLIST_BYTES, number_of, place_of, write_symbol,
+};
+use crate::elf::format::{STT_FUNC, STT_OBJECT, SYMBOL_BYTES, put_u16s, put_u32s, put_u64s};
 use crate::Error;
 use crate::elf::symbols::write_name;
 use crate::layout::{Layout, Owner};
@@ -101,6 +109,7 @@ impl Scope {
 /// `nlist_64` entries and the names that they point into.
 #[derive(Drop)]
 pub struct SymbolTable {
+    elf: bool,
     pub(crate) entries: Vec<u8>,
     pub(crate) names: Vec<u8>,
     pub(crate) locals: u32,
@@ -113,13 +122,13 @@ pub struct SymbolTable {
 }
 
 impl SymbolTable {
-    pub fn new(objects: &[Object], layout: &Layout<'_>, addresses: &Addresses) -> Result<Self, Error> {
+    pub fn new(objects: &[Object], layout: &Layout<'_>, addresses: &Addresses, elf: bool) -> Result<Self, Error> {
         let Some(start) = layout.find(Symbol::Runtime(Runtime::Start)) else {
             return Err(Error::NoStart);
         };
-        let foreign_names = foreign_names(objects, layout);
+        let foreign_names = foreign_names(objects, layout, elf);
         let items = layout.items();
-        let exported = exported_names(layout);
+        let exported = exported_names(layout, elf);
         let count = items.len() as u64
             + LOCAL_MARKERS.len() as u64
             + 2
@@ -129,8 +138,15 @@ impl SymbolTable {
             return Err(Error::TooLarge);
         }
 
+        let mut entries = Vec::with_capacity(
+            (if elf { (count + 1) * SYMBOL_BYTES } else { count * NLIST_BYTES }) as usize,
+        );
+        if elf {
+            entries.resize(SYMBOL_BYTES as usize, 0);
+        }
         let mut table = SymbolTable {
-            entries: Vec::with_capacity((count * NLIST_BYTES) as usize),
+            elf,
+            entries,
             names: vec![0],
             locals: (items.len() + LOCAL_MARKERS.len()) as u32,
             defined: 0,
@@ -145,7 +161,7 @@ impl SymbolTable {
             let address = addresses.of(section, layout.site(item).address);
             let name = table.names.len() as u32;
             write_name(&mut table.names, item.definition);
-            write_symbol(&mut table.entries, name, N_SECT, number_of(section), address);
+            table.record(name, N_SECT, number_of(section), address);
         }
         for &marker in LOCAL_MARKERS.iter() {
             let address = addresses.of(Section::ThreadLocals, marker_address(layout, marker));
@@ -153,7 +169,8 @@ impl SymbolTable {
         }
         let start_address = addresses.of(Section::Text, start.site.address);
         // The defined externals, in the order of their names.
-        let mut defined = vec![(START_NAME.to_vec(), Section::Text, start_address)];
+        let entry_name = if elf { b"main".to_vec() } else { START_NAME.to_vec() };
+        let mut defined = vec![(entry_name, Section::Text, start_address)];
         for (name, index) in exported {
             let item = items[index];
             let section = Section::of(item.definition.contents());
@@ -167,7 +184,8 @@ impl SymbolTable {
 
         // The undefined symbols, in the order of their names.
         let mut undefined = foreign_names;
-        undefined.push((LOAD_ADDRESS_NAME.to_vec(), None));
+        let header = if elf { b"__ehdr_start".to_vec() } else { LOAD_ADDRESS_NAME.to_vec() };
+        undefined.push((header, None));
         undefined.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         for (name, key) in undefined {
             let symbol = table.locals + table.defined + table.undefined;
@@ -191,7 +209,26 @@ impl SymbolTable {
         let offset = self.names.len() as u32;
         self.names.extend_from_slice(name);
         self.names.push(0);
-        write_symbol(&mut self.entries, offset, kind, section, address);
+        self.record(offset, kind, section, address);
+    }
+
+    fn record(&mut self, offset: u32, kind: u8, section: u8, address: u64) {
+        if !self.elf {
+            write_symbol(&mut self.entries, offset, kind, section, address);
+            return;
+        }
+        // STT_NOTYPE for undefined names. The definition decides their type.
+        let ty = match section {
+            0 => 0,
+            1 => STT_FUNC,
+            _ => STT_OBJECT,
+        };
+        let binding: u8 = if kind & N_EXT != 0 { 0x10 } else { 0 };
+        put_u32s(&mut self.entries, &[offset]);
+        self.entries.push(binding | ty);
+        self.entries.push(0);
+        put_u16s(&mut self.entries, &[section as u16]);
+        put_u64s(&mut self.entries, &[address, 0]);
     }
 
     pub fn count(&self) -> u32 {
@@ -283,7 +320,7 @@ fn marker_name(marker: Marker) -> &'static [u8] {
 /// export that `hosted::mach_exports` defines. Adapters are foreign functions too, but their names end
 /// in `::adapter`, and hosted's routines (`_enter` and the rest) aren't foreign. `main` stays the
 /// runtime's start.
-fn exported_names(layout: &Layout<'_>) -> Vec<(Vec<u8>, usize)> {
+fn exported_names(layout: &Layout<'_>, elf: bool) -> Vec<(Vec<u8>, usize)> {
     let mut seen = HashSet::new();
     let mut names = Vec::new();
     let items = layout.items();
@@ -291,7 +328,7 @@ fn exported_names(layout: &Layout<'_>) -> Vec<(Vec<u8>, usize)> {
         let declaration = items[index].definition.declaration();
         let name = declaration.name().as_str();
         if declaration.is_foreign() && is_c_identifier(name) && name != "main" && seen.insert(name) {
-            let mut symbol = vec![b'_'];
+            let mut symbol = if elf { Vec::new() } else { vec![b'_'] };
             symbol.extend_from_slice(name.as_bytes());
             names.push((symbol, index));
         }
@@ -316,14 +353,14 @@ fn is_c_identifier(name: &str) -> bool {
 
 /// The foreign functions that the objects import and none defines, each once, by their C names and
 /// their keys.
-fn foreign_names(objects: &[Object], layout: &Layout<'_>) -> Vec<(Vec<u8>, Option<u128>)> {
+fn foreign_names(objects: &[Object], layout: &Layout<'_>, elf: bool) -> Vec<(Vec<u8>, Option<u128>)> {
     let mut seen = HashSet::new();
     let mut names = Vec::new();
     for object in objects {
         for import in object.imports() {
             let key = import.symbol().key();
             if import.is_foreign() && !layout.defines(import.symbol()) && seen.insert(key) {
-                let mut name = vec![b'_'];
+                let mut name = if elf { Vec::new() } else { vec![b'_'] };
                 name.extend_from_slice(import.name().as_str().as_bytes());
                 names.push((name, Some(key)));
             }

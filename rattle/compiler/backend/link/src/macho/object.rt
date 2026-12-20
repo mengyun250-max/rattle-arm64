@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Modified for the ARMv8-A Android/Linux port.
 
 //! Writes the object. `ld` makes it an executable with libSystem, as `cc prog.o -o prog` does.
 //!
@@ -18,7 +19,7 @@
 
 use super::format::*;
 use super::relocations::Relocator;
-use super::symbols::{Addresses, Resolver, Scope, SymbolTable};
+use crate::arm64_symbols::{Addresses, Resolver, Scope, SymbolTable};
 use crate::align::padding_at;
 use crate::layout::{Layout, Placed};
 use crate::section::{Section, Sizes};
@@ -75,7 +76,7 @@ pub fn write(objects: &[Object], layout: &Layout<'_>) -> Result<Rope, Error> {
         starts,
         sizes: *sizes,
     };
-    let table = SymbolTable::new(objects, layout, &addresses)?;
+    let table = SymbolTable::new(objects, layout, &addresses, false)?;
     let resolver = Resolver {
         table: &table,
         layout,

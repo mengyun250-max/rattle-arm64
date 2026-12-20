@@ -1,0 +1,230 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+// Adapted from the Mach-O section layout for AArch64 ELF.
+//! A hosted link emits one ELF64 relocatable object, to be combined with
+//! C/Rust code by the platform linker. No Rattle object or ELF bytes pass
+//! through a Mach-O file. Addresses here are offsets within each section.
+
+use super::rela;
+use crate::align::padding_at;
+use crate::arm64_symbols::{Addresses, Resolver, Scope, SymbolTable};
+use crate::elf::format::*;
+use crate::layout::Layout;
+use crate::section::Section;
+use crate::{Error, Rope};
+use object::{Contents, Object, Run};
+
+const ET_REL: u16 = 1;
+const RELOCATION_BYTES: u64 = 24;
+const SECTION_COUNT: u16 = 12;
+const STRINGS: u32 = 8;
+const SYMBOLS: u32 = 7;
+const SHF_INFO_LINK: u64 = 64;
+
+#[derive(Drop)]
+struct Bytes {
+    text: Vec<u8>,
+    rodata: Rope,
+    data: Rope,
+    instructions: Vec<u8>,
+    pointers: Vec<u8>,
+}
+
+pub fn write(objects: &[Object], layout: &Layout<'_>) -> Result<Rope, Error> {
+    let sizes = layout.sizes();
+    for item in layout.items() {
+        if item.definition.contents().align() > sizes.page() {
+            return Err(Error::BadAlignment(item.definition.declaration().name().clone()));
+        }
+    }
+    for object in objects {
+        for import in object.imports() {
+            if !import.is_foreign() {
+                layout.check_import(import)?;
+            }
+        }
+    }
+    let addresses = Addresses { starts: [0; 6], sizes: *sizes };
+    let table = SymbolTable::new(objects, layout, &addresses, true)?;
+    let resolver = Resolver { table: &table, layout, addresses };
+    let bytes = section_bytes(objects, layout, &resolver)?;
+    file(bytes, table, layout)
+}
+
+fn section_bytes(
+    objects: &[Object],
+    layout: &Layout<'_>,
+    resolver: &Resolver<'_, '_>,
+) -> Result<Bytes, Error> {
+    let mut bytes = Bytes {
+        text: Vec::with_capacity(layout.sizes().size(Section::Text) as usize),
+        rodata: Rope::new(),
+        data: Rope::new(),
+        instructions: Vec::new(),
+        pointers: Vec::new(),
+    };
+    let sizes = layout.sizes();
+    for owner in layout.owners(objects).iter() {
+        let scope = Scope::of(owner);
+        for &item in owner.items {
+            let definition = item.definition;
+            let contents = definition.contents();
+            let section = Section::of(contents);
+            let site = layout.site(item);
+            let place = site.address - sizes.start(section);
+            let before = site.padding as usize;
+            let after = Section::slack(contents) as usize - before;
+
+            match contents {
+                Contents::Code(code) => {
+                    let text = &mut bytes.text;
+                    text.resize(text.len() + before, 0);
+                    let start = text.len();
+                    text.extend_from_slice(code.bytes());
+                    rela::code(
+                        &mut bytes.instructions,
+                        resolver,
+                        &scope,
+                        definition,
+                        &mut text[start..],
+                        place,
+                    )?;
+                    // Zeros are `udf #0`, which traps.
+                    text.resize(text.len() + after, 0);
+                }
+                Contents::Constant(value) | Contents::Variable(value) => {
+                    let out = if let Section::Rodata = section {
+                        &mut bytes.rodata
+                    } else {
+                        &mut bytes.data
+                    };
+                    push_zeros(out, before);
+                    if value.pointers().is_empty() {
+                        out.append(value.bytes().clone());
+                    } else {
+                        let mut patched = value.bytes().to_vec();
+                        rela::pointers(
+                            &mut bytes.pointers,
+                            resolver,
+                            &scope,
+                            definition,
+                            patched.as_mut_slice(),
+                            place,
+                        )?;
+                        out.push(patched);
+                    }
+                    push_zeros(out, after);
+                }
+                // These are zeros, which take no room in the file.
+                Contents::Zeroed(_, _) | Contents::ThreadLocal(_, _) | Contents::Cache(_, _) => {}
+            }
+        }
+    }
+    Ok(bytes)
+}
+
+fn push_zeros(out: &mut Rope, count: usize) {
+    if count > 0 {
+        out.push_run(Run::new(Vec::new(), count));
+    }
+}
+
+/// The same string table holds both symbol names and section names.
+fn name(names: &mut Vec<u8>, spelling: &[u8]) -> u32 {
+    let index = names.len() as u32;
+    names.extend_from_slice(spelling);
+    names.push(0);
+    index
+}
+
+fn section(
+    out: &mut Vec<u8>, label: u32, kind: u32, flags: u64, offset: u64, size: u64,
+    link: u32, info: u32, align: u64, entry: u64,
+) {
+    put_u32s(out, &[label, kind]);
+    put_u64s(out, &[flags, 0, offset, size]);
+    put_u32s(out, &[link, info]);
+    put_u64s(out, &[align, entry]);
+}
+
+fn after(end: u64, alignment: u64) -> u64 {
+    end + padding_at(end, alignment)
+}
+
+fn pad(file: &mut Rope, offset: u64) {
+    let len = file.len() as u64;
+    push_zeros(file, (offset - len) as usize);
+}
+
+fn file(bytes: Bytes, table: SymbolTable, layout: &Layout<'_>) -> Result<Rope, Error> {
+    let Bytes { text, rodata, data, instructions, pointers } = bytes;
+    let sizes = layout.sizes();
+    let page = sizes.page();
+    let mut names = table.names;
+    if names.len() as u64 + 256 >= u32::MAX as u64 {
+        return Err(Error::NamesTooLong);
+    }
+    let t = after(HEADER_BYTES, page);
+    let r = after(t + text.len() as u64, page);
+    let d = after(r + rodata.len() as u64, page);
+    let nobits = after(d + data.len() as u64, page);
+    let code = after(d + data.len() as u64, 8);
+    let values = code + instructions.len() as u64;
+    let sym = values + pointers.len() as u64;
+    let strings = sym + table.entries.len() as u64;
+
+    let mut sh = vec![0u8; SECTION_BYTES as usize];
+    let rw = SHF_ALLOC | SHF_WRITE;
+    section(&mut sh, name(&mut names, b".text"), SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR,
+        t, text.len() as u64, 0, 0, page, 0);
+    section(&mut sh, name(&mut names, b".rodata"), SHT_PROGBITS, SHF_ALLOC,
+        r, rodata.len() as u64, 0, 0, page, 0);
+    section(&mut sh, name(&mut names, b".data"), SHT_PROGBITS, rw,
+        d, data.len() as u64, 0, 0, page, 0);
+    section(&mut sh, name(&mut names, b".bss"), SHT_NOBITS, rw,
+        nobits, sizes.size(Section::Bss), 0, 0, page, 0);
+    section(&mut sh, name(&mut names, b".bss.rattle_tables"), SHT_NOBITS, rw,
+        nobits, sizes.size(Section::Tables), 0, 0, page, 0);
+    // These are Rattle's own TLS templates, not native ELF thread locals.
+    let locals = sizes.in_pages(sizes.size(Section::ThreadLocals));
+    section(&mut sh, name(&mut names, b".bss.rattle_tls"), SHT_NOBITS, rw,
+        nobits, locals, 0, 0, page, 0);
+    section(&mut sh, name(&mut names, b".symtab"), SHT_SYMTAB, 0,
+        sym, table.entries.len() as u64, STRINGS, table.locals + 1, 8, SYMBOL_BYTES);
+    let str_name = name(&mut names, b".strtab");
+    let rt = name(&mut names, b".rela.text");
+    let rd = name(&mut names, b".rela.data");
+    let stack = name(&mut names, b".note.GNU-stack");
+    section(&mut sh, str_name, SHT_STRTAB, 0, strings, names.len() as u64, 0, 0, 1, 0);
+    section(&mut sh, rt, SHT_RELA, SHF_INFO_LINK,
+        code, instructions.len() as u64, SYMBOLS, 1, 8, RELOCATION_BYTES);
+    section(&mut sh, rd, SHT_RELA, SHF_INFO_LINK,
+        values, pointers.len() as u64, SYMBOLS, 3, 8, RELOCATION_BYTES);
+    section(&mut sh, stack, SHT_PROGBITS, 0, strings, 0, 0, 0, 1, 0);
+
+    let directory = after(strings + names.len() as u64, 8);
+    let mut head = IDENTIFICATION.to_vec();
+    put_u16s(&mut head, &[ET_REL, EM_AARCH64]);
+    put_u32s(&mut head, &[EV_CURRENT]);
+    put_u64s(&mut head, &[0, 0, directory]);
+    put_u32s(&mut head, &[0]);
+    put_u16s(&mut head, &[
+        HEADER_BYTES as u16, 0, 0, SECTION_BYTES as u16, SECTION_COUNT, STRINGS as u16,
+    ]);
+
+    let mut out = Rope::from_vec(head);
+    pad(&mut out, t);
+    out.push(text);
+    pad(&mut out, r);
+    out.append(rodata);
+    pad(&mut out, d);
+    out.append(data);
+    pad(&mut out, code);
+    out.push(instructions);
+    out.push(pointers);
+    out.push(table.entries);
+    out.push(names);
+    pad(&mut out, directory);
+    out.push(sh);
+    Ok(out)
+}

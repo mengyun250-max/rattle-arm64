@@ -3,6 +3,9 @@
 //! the segments. Runtime::Start applies only data RELATIVE relocations, so
 //! there is no PT_INTERP, relocation of code, or writable executable mapping.
 
+mod rela;
+mod relocatable;
+
 use crate::{Error, Rope, stubs, write};
 use crate::layout::Layout;
 use object::{Field, Object, Symbol};
@@ -11,6 +14,13 @@ use pool::Pool;
 // Segment alignment must work on both 4 and 16 KiB Android kernels. ADRP
 // independently always counts 4096-byte pages, including on a 16 KiB kernel.
 const SEGMENT_ALIGN: u64 = 16384;
+
+/// Hosted programs use C startup and the external system linker.
+#[partial]
+pub fn link_object(objects: &[Object], pool: &Pool) -> Result<Rope, Error> {
+    let layout = Layout::new_paged(objects, SEGMENT_ALIGN, pool)?;
+    relocatable::write(objects, &layout)
+}
 
 #[partial]
 pub fn link(objects: &[Object], pool: &Pool) -> Result<Rope, Error> {
@@ -51,6 +61,15 @@ fn check(layout: &Layout<'_>) -> Result<(), Error> {
                 continue;
             }
             let address = layout.address(target);
+            if matches!(field, Field::AdrpLdr) {
+                let object::Contents::Code(code) = def.contents() else {
+                    return Err(Error::Malformed(def.declaration().name().clone()));
+                };
+                let word = rela::read(code.bytes(), relocation.offset() as usize + 4);
+                if word & 0x3b00_0000 != 0x3900_0000 || address % rela::width(word) != 0 {
+                    return Err(Error::Malformed(def.declaration().name().clone()));
+                }
+            }
             let in_range = match field {
                 Field::Branch26 => address % 4 == 0 && fits(at, address, 1 << 27),
                 Field::Cond19 => address % 4 == 0 && fits(at, address, 1 << 20),

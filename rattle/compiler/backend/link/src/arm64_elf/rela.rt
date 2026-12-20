@@ -1,0 +1,175 @@
+// SPDX-License-Identifier: Apache-2.0
+//! R_AARCH64_* RELA records for system links. Native static PIEs use the
+//! separate, much smaller runtime table of RELATIVE relocations.
+
+use crate::arm64_symbols::{Resolver, Scope, Target};
+use crate::elf::format::put_u64s;
+use crate::section::Section;
+use crate::Error;
+use object::{Definition, Field};
+
+const ABS64: u32 = 257;
+const PREL64: u32 = 260;
+const ADR_PREL_PG_HI21: u32 = 275;
+const ADD_ABS_LO12_NC: u32 = 277;
+const LDST8_ABS_LO12_NC: u32 = 278;
+const JUMP26: u32 = 282;
+const CALL26: u32 = 283;
+const LDST16_ABS_LO12_NC: u32 = 284;
+const LDST32_ABS_LO12_NC: u32 = 285;
+const LDST64_ABS_LO12_NC: u32 = 286;
+const LDST128_ABS_LO12_NC: u32 = 299;
+const ADR_GOT_PAGE: u32 = 311;
+const LD64_GOT_LO12_NC: u32 = 312;
+
+fn parts(target: Target) -> (u32, u64) {
+    match target {
+        Target::Local { symbol, .. } | Target::Foreign(symbol) => (symbol, 0),
+        Target::Base { symbol, addend } => (symbol, addend),
+    }
+}
+
+fn add(out: &mut Vec<u8>, offset: u64, symbol: u32, kind: u32, addend: u64) {
+    let info = ((symbol as u64 + 1) << 32) | kind as u64;
+    put_u64s(out, &[offset, info, addend]);
+}
+
+fn malformed(definition: &Definition) -> Error {
+    Error::Malformed(definition.declaration().name().clone())
+}
+
+pub fn pointers(
+    out: &mut Vec<u8>, resolver: &Resolver<'_, '_>, scope: &Scope,
+    definition: &Definition, data: &mut [u8], place: u64,
+) -> Result<(), Error> {
+    for pointer in definition.contents().pointers() {
+        let (symbol, base) = parts(resolver.resolve(scope, definition, pointer.target())?);
+        let at = pointer.offset() as usize;
+        data[at..at + 8].copy_from_slice(&0u64.to_le_bytes());
+        add(out, place + pointer.offset(), symbol, ABS64, base.wrapping_add(pointer.addend()));
+    }
+    Ok(())
+}
+
+pub(crate) fn read(data: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes([data[at], data[at + 1], data[at + 2], data[at + 3]])
+}
+
+fn write(data: &mut [u8], at: usize, word: u32) {
+    data[at..at + 4].copy_from_slice(&word.to_le_bytes());
+}
+
+/// The low immediate in an unsigned-offset load is scaled by the access width.
+pub(crate) fn width(word: u32) -> u64 {
+    if word & 0x0480_0000 == 0x0480_0000 { 16 } else { 1u64 << (word >> 30) }
+}
+
+fn address(
+    out: &mut Vec<u8>, code: &mut [u8], offset: usize, at: u64,
+    target: Target, load: bool, user: &Definition,
+) -> Result<(), Error> {
+    let (symbol, addend) = parts(target);
+    let first = read(code, offset);
+    let mut second = read(code, offset + 4);
+    if first & 0x9f00_0000 != 0x9000_0000 {
+        return Err(malformed(user));
+    }
+    let (hi, lo) = if load {
+        if second & 0x3b00_0000 != 0x3900_0000 {
+            return Err(malformed(user));
+        }
+        let Target::Local { address, .. } = target else {
+            return Err(malformed(user));
+        };
+        if address % width(second) != 0 {
+            return Err(malformed(user));
+        }
+        let low = match width(second) {
+            1 => LDST8_ABS_LO12_NC,
+            2 => LDST16_ABS_LO12_NC,
+            4 => LDST32_ABS_LO12_NC,
+            8 => LDST64_ABS_LO12_NC,
+            _ => LDST128_ABS_LO12_NC,
+        };
+        (ADR_PREL_PG_HI21, low)
+    } else if matches!(target, Target::Foreign(_)) {
+        // The address of an undefined symbol needs an indirection through
+        // the GOT. Retain the ADRP destination and both ADD registers.
+        second = 0xf940_0000 | (second & 0x3ff);
+        (ADR_GOT_PAGE, LD64_GOT_LO12_NC)
+    } else {
+        (ADR_PREL_PG_HI21, ADD_ABS_LO12_NC)
+    };
+    write(code, offset, first & 0x9f00_001f);
+    write(code, offset + 4, second & 0xffc0_03ff);
+    add(out, at, symbol, hi, addend);
+    add(out, at + 4, symbol, lo, addend);
+    Ok(())
+}
+
+pub fn code(
+    out: &mut Vec<u8>, resolver: &Resolver<'_, '_>, scope: &Scope,
+    definition: &Definition, bytes: &mut [u8], place: u64,
+) -> Result<(), Error> {
+    let mut high = None;
+    for relocation in definition.contents().relocations() {
+        let offset = relocation.offset() as usize;
+        let at = place + offset as u64;
+        let field = relocation.field();
+        let symbol = relocation.target();
+        let target = resolver.resolve(scope, definition, symbol)?;
+        if let Some((next, expected)) = high {
+            if offset != next || symbol != expected || !matches!(field, Field::WordHigh) {
+                return Err(malformed(definition));
+            }
+            high = None;
+            continue;
+        }
+        if field.is_a64() && at % 4 != 0 {
+            return Err(malformed(definition));
+        }
+        match field {
+            Field::Branch26 | Field::Branch26OrStub(_) | Field::Cond19 | Field::Cond19OrStub(_) => {
+                let short = matches!(field, Field::Cond19 | Field::Cond19OrStub(_));
+                let reach: u64 = if short { 1 << 20 } else { 1 << 27 };
+                if let Target::Local { section: Section::Text, address, .. } = target {
+                    if address % 4 == 0 && super::fits(at, address, reach) {
+                        relocation.apply(bytes, place, address);
+                        continue;
+                    }
+                }
+                if short {
+                    return Err(Error::TooFar(definition.declaration().name().clone()));
+                }
+                let word = read(bytes, offset);
+                let kind = if word >> 31 == 1 { CALL26 } else { JUMP26 };
+                write(bytes, offset, word & 0xfc00_0000);
+                let (index, addend) = parts(target);
+                add(out, at, index, kind, addend);
+            }
+            Field::AdrpAdd | Field::AdrpLdr => {
+                address(out, bytes, offset, at, target, matches!(field, Field::AdrpLdr), definition)?;
+            }
+            Field::WordLow => {
+                if offset + 8 > bytes.len() {
+                    return Err(malformed(definition));
+                }
+                let (index, addend) = parts(target);
+                bytes[offset..offset + 8].copy_from_slice(&0u64.to_le_bytes());
+                add(out, at, index, PREL64, addend);
+                high = Some((offset + 4, symbol));
+            }
+            Field::Abs64 | Field::MovWide => {
+                let Target::Base { addend, .. } = target else {
+                    return Err(malformed(definition));
+                };
+                relocation.apply(bytes, place, addend);
+            }
+            _ => return Err(malformed(definition)),
+        }
+    }
+    if high.is_some() {
+        return Err(malformed(definition));
+    }
+    Ok(())
+}
