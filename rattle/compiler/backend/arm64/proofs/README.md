@@ -2,6 +2,46 @@
 
 [A64](antt-project.json) 是 Rattle ARM64 移植的独立 AnTT 工程。它把链接后的真实字节解释为 A64 指令，检查程序从何处取指、如何改变寄存器和内存，以及最终交给内核的参数。这里有两种结论，具体进程路径和带前提的全称定理。两者的输入范围不同。
 
+## 从验证后的 MIR 直接构建
+
+在 `rattle/` 下运行 `RATTLE_ARM64_MACHINE=1 bash tests/arm64_elf/contract/check.sh /path/to/rattle`。
+需使用从本分支构建的完整驱动和匹配的 AnTT。脚本验证源码合约、类型、整程序 MIR 及 ELF，
+再分别运行原版解释器和 ARM64 程序。单源码写法也支持 `build --crate-name arm64_contract`，
+配合 `--antt Lib.antt=tests/arm64_elf/contract/proofs/Lib.antt`、验证库参数、
+`--output "$out" arm64_contract=tests/arm64_elf/contract/src/main.rt`。
+
+- [原生驱动](../../../cli/rattle/src/arm64.rt) 在原版 `check_program` 成功后取出同一份
+  `verdict.crates()`。它交给基线后端、A64 汇编器和 ELF 链接器生成候选字节，同时将原始
+  ID、类型深度、函数和声明的序列化字节写成 AnTT 数字。`--unproved-module`、未完成的程序、
+  内联汇编、依赖额外公理的证明和机器证明失败都不能走这条输出路径。
+- [Packed](replay/src/Packed.antt) 检查各项的结构和输入耗尽，用上游 MIR 语法和 `function_of`
+  恢复程序，调用 `RattleGuarantees.Crates.link` 拼装原有各编译单元。
+  [Sound](replay/src/Sound.antt) 复用上游 `RattleMachineTests.Run.by_running`，构造原版
+  `RattleMachine.Machine.MayEnd` 的证明。涵盖本次调度实际走过的函数调用、返回、分支和内存步骤。
+  [A64Execution](execution/src/Closed.antt) 另有不依赖调度搜索的纯函数证明。
+- [Exit](validation/src/Exit.antt) 检查装载布局、相对重定位和六次启动请求，从实际机器状态取出
+  `exit_group` 的参数。要求 x18、栈顶、栈界限和退出状态满足约束。验证时没有传入预期退出码。
+  [Finish](validation/src/Finish.antt) 证明搜索命中的结果可以按确切步数重新执行。
+- `RATTLE_ARM64_EMIT_CERTIFICATE=1` 可保留 `输出文件.certificate.antt`，含有程序内容。
+  单独的核对命令在下面。它只从本仓库固定模板和两个二进制文件构造证明，逐字节比对证书，
+  使用 `--no-cache` 复验完整依赖。`--negative` 对常量 7 的样例另检查只把返回指令改成 8 后
+  `meaning` 失效。证书只能与原始 MIR 和 ELF 一起使用。
+
+```sh
+python3 tests/arm64_elf/machine.py --case checked --elf "$out/contract-exe" \
+    --checked-mir "$out/main.mir" --certificate "$out/contract-exe.certificate.antt" \
+    --negative --report "$out/replay.json"
+```
+
+**范围**　`Preserved` 对通过检查的输入成立。它给出固定 `/app`、装载基址、初始寄存器、
+8 MiB 栈和六次成功的内核回复下的一次返回行为，MIR 端没有外部事件。
+搜索上限为启动后 16384 条指令，MIR 调度器使用上游的 2000 步预算及其循环展开限制。
+未知指令、未建模的内存访问、搜索耗尽或缺少证明会拒绝构建。未编码的后段文本取指会失败。
+核验信任原版 AnTT 内核和原生字面量扩展、固定的证书模板、驱动对输入和文件字节的提取、
+手写的 A64 语义与装载模型。跨所有输入、操作系统行为、并发和无限执行的通用编译器定理仍待完成。
+改动证明库后从 `rattle/` 重新运行
+`bash bootstrap/arm64-proof-hashes.sh > compiler/cli/rattle/src/arm64/hashes.rt` 后再构建编译器。
+
 ## 基线寄存器分配与栈帧
 
 在 `rattle/` 下用 `python3 tests/arm64_elf/machine.py --case lowering --negative --report /tmp/lowering.json`
@@ -451,7 +491,7 @@ ANTT="$SDK/bin/antt" python3 tests/arm64_elf/machine.py --case startup \
    MIR 层和适配器层还使用原生 `char` 和 `string` 扩展，分别读取上游 MIR 语法及类型声明适配和 Linux 命令表。
    独立的系统调用层有 102 项声明，适配器层有 573 项声明。
 3. 原版程序证明使用 Linux x86-64 语义。这里建立了特定函数、指令模板与目标字节之间的联系。
-   仍缺从任意已验证 MIR 到机器码的语义保持定理，`rattle build` 仍要求 `--unproved`。
+   仍缺从任意已验证 MIR 到机器码的语义保持定理，超出已验证构建范围的程序仍需 `--unproved`。
    没有证明 Android 加载器、内核实现、所有系统调用、并发内存模型或任意 ELF 的行为。
 
 编码和 ABI 参考 [Arm A64 指令伪代码](https://www.scs.stanford.edu/~zyedidia/arm64/)、

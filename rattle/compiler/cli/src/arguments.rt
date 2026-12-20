@@ -13,7 +13,9 @@ pub const USAGE: &str = "\
 usage: rattle STEP --crate-name NAME --output FILE [OPTION]... INPUT...
 
 steps:
-  build NAME=ROOT[,DEPENDENCY]...
+  build NAME=ROOT          on ARM64, check one source crate, typing and its machine certificate
+  build THEOREM.typed...   on ARM64, check the program and its machine certificate
+  build --unproved NAME=ROOT[,DEPENDENCY]...
                           compile these crates and link them, with no proofs; for a crate that is
                           already built, ROOT is the .rti beside its other files
   interface ROOT          write what other crates are checked against
@@ -36,7 +38,7 @@ steps:
   test-list ROOT          write each test's id and name, and how it has to end
 
 options:
-  --unproved                allow an executable with no verdict; build and link require this
+  --unproved                allow an executable with no verdict (required for raw object links)
   --incremental             make build run again for each line of its standard input, redoing only
                             what has changed; it prints `ok` or `failed` after each build
   --watch                   the same, but each time that one of its files changes
@@ -96,8 +98,8 @@ options:
 
 options of build, object and verdict
   ARM64 ELF uses the baseline generator. A link with C imports or exports writes a relocatable
-  ELF object for the platform linker. Proved ARM64 machine code is not available. Pass --mir to
-  verdict for checked MIR. On x86-64 the default dev build specializes generic code, inlines
+  ELF object for the platform linker. An ARM64 verdict requires the machine proof libraries.
+  Unsupported programs fail closed. Use verdict --mir for MIR only. On x86-64 the dev build specializes generic code, inlines
   small functions and allocates registers.
   --fuel COUNT     how many times its size a dev build's function may have specialized (default: 1024)
   --notes          name each function that a pass gave up on, as -O3 does but for a library crate
@@ -195,6 +197,7 @@ pub enum Level {
 #[derive(Drop)]
 pub struct Arguments<'a> {
     pub step: Step,
+    pub checks_source: bool,
     pub crate_name: &'a str,
     pub library_crates: Vec<&'a str>,
     /// Each with its crate's name first.
@@ -259,6 +262,7 @@ impl<'a> Arguments<'a> {
         let mut words = words.iter();
         let mut arguments = Arguments {
             step: parse_step(words.next().map_or("", |word| word.as_str()))?,
+            checks_source: false,
             crate_name: "",
             library_crates: Vec::new(),
             features: Vec::new(),
@@ -363,6 +367,29 @@ impl<'a> Arguments<'a> {
             Some(target) => target,
             None => host_target()?,
         };
+        // Only the full driver has a verdict step. No unverified build
+        // or object link can arrive here by forgetting an option.
+        if arguments.target.is_arm64_elf() && matches!(arguments.step, Step::Build) && !allows_unproved {
+            if arguments.inputs.is_empty() {
+                return Err(String::from("error: missing ARM64 source or typed theorems"));
+            }
+            if !arguments.inputs.iter().all(|path| path.ends_with(".typed") && !path.contains("=")) {
+                let [input] = arguments.inputs.as_slice() else {
+                    return Err(String::from("error: checked ARM64 build takes one source crate or typed theorems"));
+                };
+                let root = match input.split_once("=") {
+                    Some((name, path)) if name == arguments.crate_name => path,
+                    Some(_) => return Err(String::from("error: source crate must match --crate-name")),
+                    None => *input,
+                };
+                if !root.ends_with(".rt") || root.contains(",") {
+                    return Err(String::from("error: checked ARM64 build expects a Rattle source or .typed theorems"));
+                }
+                arguments.inputs = vec![root];
+                arguments.checks_source = true;
+            }
+            arguments.step = Step::Verdict;
+        }
         arguments.check_target()?;
         if arguments.profile.is_some() && !matches!(arguments.level(), Level::O3) {
             return Err(String::from("error: only -O3 takes a `--profile`"));
@@ -453,7 +480,7 @@ impl<'a> Arguments<'a> {
         ))
     }
 
-    fn check_outputs(&self) -> Result<(), String> {
+    pub fn check_outputs(&self) -> Result<(), String> {
         let overwrites = |path: &str| format!("error: writing {path} would overwrite an input");
         match self.codegen_output.or(self.export_output) {
             _ if self.may_read(self.output) => Err(overwrites(self.output)),
@@ -520,13 +547,8 @@ impl<'a> Arguments<'a> {
 
     /// Only a step that writes code needs the assembler. The others serve any target.
     fn check_target(&self) -> Result<(), String> {
-        // The machine-code theorem is about x86. Reaching its generator
-        // through the ARM64 assembler would invalidate that guarantee.
-        if self.target.is_arm64_elf() && matches!(self.step, Step::Verdict) && !self.writes_mir {
-            return Err(String::from(
-                "error: no ARM64 machine-code theorem. Use `verdict --mir` for verified MIR",
-            ));
-        }
+        // Full ARM64 builds use their own translation validator. The
+        // bootstrap driver has no verdict step and cannot take this route.
         if writes_code(self.step, self.writes_mir) && !Session::can_encode(self.target) {
             return Err(format!(
                 "error: this compiler's assembler can't write code for `{}`",

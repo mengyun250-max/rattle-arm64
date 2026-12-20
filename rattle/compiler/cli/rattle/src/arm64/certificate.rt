@@ -1,0 +1,194 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Encode the exact packed function and the candidate ELF as numeral
+//! data. No identifier or proof term is taken from either input.
+
+use codegen::Unit;
+
+const IMPORTS: &str = "\
+from Prim.Native.Nat use ℕ, ◌<◌, ◌+◌, ◌*◌
+from std.List use List, [], ◌∷◌
+from std.Bool use true, false, cond
+from native.Bool use eqb, ltb
+from std.Path use refl, ◌≡◌
+from A64.Script use Program, Started
+from A64.Machine use Bank
+from A64Replay.Packed use AllRead, Crates
+from A64Replay.Sound use checked, Preserved, Matches
+from A64Check.Exit use valid, program, status, Observed
+use Rattle.mir.specs.Internal.Parser as P
+use Rattle.mir.specs.Internal.Grammar as G
+from Rattle.mir.specs.Internal.Parser use u64, four_bytes, ◌>>=◌
+from Rattle.mir.specs.Bodies use body_of
+from Rattle.mir.specs.Internal.Nesting use nested
+use Rattle.mir.specs.Internal.Shapes as S
+use Rattle.mir.specs.Internal.Shape as H
+";
+
+const STATEMENT: &str = "\
+abbrev p : Program
+p = program file size
+
+pub image : valid file size ≡ true
+image = refl
+
+pub startup : Started p
+startup = (
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl),
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl),
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl),
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl,
+     refl, refl, refl, refl, refl, refl, refl, refl),
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl),
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl))
+
+pub stop : Observed p fuel
+stop = (refl, (refl, refl, refl, refl, omega))
+
+pub parsed : AllRead crates
+unfolding body_of nested G.int_ty G.format G.ty G.term G.mode G.rounding G.unary_op
+    G.binary_op G.wide_op G.bulk_op G.ordering G.intrinsic G.operand G.projection G.place
+    G.generic_arg G.function_ref G.rvalue G.mask G.vector_op G.abort_kind G.arm G.statement
+    G.constant G.generics G.entry G.function G.repr G.type_definition G.method
+    G.impl_constant G.impl G.thread_local G.static G.declaration P.return ◌>>=◌
+    P.take_bytes P.byte P.four_bytes P.u32 P.u64 P.counted_bytes P.one_of P.u128 P.i64
+    P.option P.pair P.raw P.items P.list S.int_ty S.format S.ty S.term S.mode S.rounding
+    S.unary_op S.binary_op S.wide_op S.bulk_op S.ordering S.intrinsic S.operand S.projection
+    S.place S.generic_arg S.function_ref S.rvalue S.mask S.vector_op S.abort_kind S.arm
+    S.statement S.constant S.generics S.entry S.function S.repr S.type_definition S.method
+    S.impl_constant S.impl S.thread_local S.static S.declaration H.end H.both H.one_of
+    H.has_u32 H.has_counted H.has_raw H.bool H.u32 H.u64 H.u128 H.i64 H.counted_bytes
+    H.option H.inner H.single H.accepts_all H.list
+parsed = refl
+
+pub meaning : Matches depth main_id crates (status p fuel)
+unfolding body_of nested G.int_ty G.format G.ty G.term G.mode G.rounding G.unary_op
+    G.binary_op G.wide_op G.bulk_op G.ordering G.intrinsic G.operand G.projection G.place
+    G.generic_arg G.function_ref G.rvalue G.mask G.vector_op G.abort_kind G.arm G.statement
+    G.constant G.generics G.entry G.function G.repr G.type_definition G.method
+    G.impl_constant G.impl G.thread_local G.static G.declaration P.return ◌>>=◌
+    P.take_bytes P.byte P.four_bytes P.u32 P.u64 P.counted_bytes P.one_of P.u128 P.i64
+    P.option P.pair P.raw P.items P.list
+meaning calls = refl
+
+pub result : Preserved depth main_id crates file size fuel
+result = checked depth main_id crates file size fuel parsed image startup stop meaning
+";
+
+/// Every word used by the model is little endian. The header and data
+/// segments are complete. Text beyond this invocation's code window is
+/// inaccessible: zero decodes to Bad, so a fetch there refuses the build.
+fn word(input: &[u8], at: usize) -> Option<u32> {
+    let &[a, b, c, d] = input.get(at..at.checked_add(4)?)? else {
+        return None;
+    };
+    Some(u32::from_le_bytes([a, b, c, d]))
+}
+
+fn offset(input: &[u8], at: usize) -> Option<usize> {
+    if word(input, at.checked_add(4)?)? != 0 {
+        return None;
+    }
+    Some(word(input, at)? as usize)
+}
+
+// Leaves are intervals of equal adjacent words. The split is determined
+// by file offset, never by interpreting an instruction on the host.
+fn tree(out: &mut String, runs: &[(usize, u32)]) -> Option<()> {
+    let half = runs.len() / 2;
+    if half == 0 {
+        let &(_, value) = runs.first()?;
+        out.push_str(&format!("{value}"));
+        return Some(());
+    }
+    let &(start, _) = runs.get(half)?;
+    out.push_str(&format!("(cond (ltb a {start}) "));
+    tree(out, runs.get(..half)?)?;
+    out.push_str(" ");
+    tree(out, runs.get(half..)?)?;
+    out.push_str(")\n");
+    Some(())
+}
+
+fn image(out: &mut String, elf: &[u8]) -> Option<()> {
+    let entry = offset(elf, 24)?;
+    let code = offset(elf, 192)?;
+    let data = offset(elf, 248)?;
+    let end = data.checked_add(offset(elf, 264)?)?;
+    if code > entry || entry >= data || end > elf.len() || end % 4 != 0 {
+        return None;
+    }
+    let cutoff = entry.checked_add(0x600)?;
+    let mut runs: Vec<(usize, u32)> = Vec::new();
+    let mut at = 0usize;
+    while at < end {
+        let value = if at >= cutoff && at < data { 0 } else { word(elf, at)? };
+        if !matches!(runs.last(), Some(pair) if pair.1 == value) {
+            runs.push((at, value));
+        }
+        at = at.checked_add(4)?;
+    }
+    runs.push((end, 0));
+    out.push_str(&format!("abbrev size : ℕ\nsize = {}\n", elf.len()));
+    out.push_str("abbrev file : Bank\nfile a = ");
+    tree(out, &runs)?;
+    out.push_str("\n");
+    Some(())
+}
+
+fn item(out: &mut String, id: u64, payload: &[u8]) -> Option<()> {
+    // Both PackedFunction and PackedDeclaration start with the byte count.
+    let bytes = payload.get(4..)?;
+    if word(payload, 0)? as usize != bytes.len() || bytes.is_empty() {
+        return None;
+    }
+    out.push_str(&format!("({id}, [ "));
+    let mut sep = "";
+    for byte in bytes {
+        out.push_str(sep);
+        out.push_str(&format!("{byte}"));
+        sep = ", ";
+    }
+    out.push_str(" ])");
+    Some(())
+}
+
+fn raw(out: &mut String, unit: &Unit) -> Option<()> {
+    out.push_str("([");
+    let mut sep = " ";
+    for value in unit.functions() {
+        out.push_str(sep);
+        item(out, value.id().to_bits(), &encoding::to_payload(value.item()))?;
+        sep = ", ";
+    }
+    if !unit.functions().is_empty() {
+        out.push_str(" ");
+    }
+    out.push_str("], [");
+    sep = " ";
+    for value in unit.declarations() {
+        out.push_str(sep);
+        item(out, value.id().to_bits(), &encoding::to_payload(value.item()))?;
+        sep = ", ";
+    }
+    if !unit.declarations().is_empty() {
+        out.push_str(" ");
+    }
+    out.push_str("])");
+    Some(())
+}
+
+pub fn source(units: &[Unit], elf: &[u8], entry_id: u64, depth: u64) -> Option<String> {
+    let mut out = String::from(IMPORTS);
+    out.push_str("abbrev crates : Crates\ncrates = [ ");
+    let mut sep = "";
+    for unit in units {
+        out.push_str(sep);
+        raw(&mut out, unit)?;
+        sep = ", ";
+    }
+    out.push_str(" ]\nabbrev fuel : ℕ\nfuel = 16384\n");
+    image(&mut out, elf)?;
+    out.push_str(&format!("abbrev depth : ℕ\ndepth = {depth}\nabbrev main_id : ℕ\nmain_id = {entry_id}\n"));
+    out.push_str(STATEMENT);
+    Some(out)
+}

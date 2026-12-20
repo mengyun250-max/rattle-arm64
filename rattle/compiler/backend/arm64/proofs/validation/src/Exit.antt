@@ -1,0 +1,55 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Certificate for a particular closed invocation. No destination PC
+-- list, register snapshot or requested result is an input to "observe".
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌≤◌, ◌+◌, ◌*◌, ◌/◌, ◌%◌
+from native.Bool use eqb, leb
+from std.Bool use Bool, false, true, ◌&&◌
+from std.Path use refl, ◌≡◌, ◌∙◌
+from A64.Machine use Map, State, Bank, Result, Next, Svc, run
+from A64.Script use Program, Started, after_guard, memory, captured
+from A64.Elf use layout_at, dynamic, relative_table, read64, va, filesz, memsz, rela
+from A64Check.Finish use find, exact
+
+abbrev pub relocations : Bank → ℕ → Bool
+relocations f zero = true
+relocations f (suc n) =
+    let a = rela f (3 * n) in
+    eqb (rela f (3 * n + 1)) 1027 && eqb (a % 8) 0 &&
+    leb (va f 3) a && leb (a + 8) (va f 3 + filesz f 3) && relocations f n
+
+abbrev pub program : Bank → ℕ → Program
+program f size = record {
+    file = f; length = size; rw_bytes = filesz f 3; embedded = λ _. false
+}
+
+abbrev pub valid : Bank → ℕ → Bool
+valid f size =
+    let n = dynamic f 5 / 24 in
+    layout_at f size (read64 f 24) (va f 2) (va f 3) (filesz f 3) (memsz f 3) &&
+    leb (va f 3 + memsz f 3) 0x1fffc000 && relative_table f n && relocations f n
+
+abbrev pub observe : Program → ℕ → ℕ × Result
+observe p fuel = find (memory p 6) fuel (Next (after_guard p))
+
+abbrev pub status : Program → ℕ → ℕ
+status p fuel = (captured (observe p fuel).1).r 0
+
+abbrev pub Clean : State → Type 0
+Clean s = (s.r 8 ≡ 94) × (s.r 18 ≡ 0x12345678) × (s.sp ≡ 0x3081d000) ×
+    (s.r 27 ≡ 0x3001d000) × (s.r 0 < 256)
+
+abbrev pub Observed : Program → ℕ → Type 0
+Observed p fuel =
+    let result = (observe p fuel).1 in
+    (result ≡ Svc 0 (captured result)) × Clean (captured result)
+
+abbrev pub Exits : Program → ℕ → ℕ → Type 0
+Exits p fuel value = Started p ×
+    ((steps : ℕ) × (s : State) × (steps ≤ fuel) ×
+        (run (memory p 6) steps (after_guard p) ≡ Svc 0 s) × Clean s × (s.r 0 ≡ value))
+
+pub sound : (p : Program) (fuel : ℕ) →
+    Started p → Observed p fuel → Exits p fuel (status p fuel)
+sound p fuel boot stop =
+    let h = exact (memory p 6) fuel (Next (after_guard p)) in
+    (boot, ((observe p fuel).0, captured (observe p fuel).1, h.0, h.1 ∙ stop.0, stop.1, refl))

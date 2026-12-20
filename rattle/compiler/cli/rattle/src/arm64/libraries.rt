@@ -1,0 +1,154 @@
+// SPDX-License-Identifier: Apache-2.0
+//! A second, isolated AnTT project. This one grants no source axiom,
+//! imports no author-supplied definitions and has no previous interface.
+
+ghost { from Rattle.antt.specs.Panics use AnttMayPanic };
+
+use super::hashes::EXTRA;
+use antt::{File, Location, Project};
+use base::{ItemPath, Span};
+use cli::arguments::{Arguments, name_and_path};
+use known_logic::Files;
+
+fn attach(project: &mut Project, name: &str, folder: &str, files: Files)
+    panics_only_if { AnttMayPanic }
+{
+    project.add_folder(name, folder);
+    project.hold_folder(name, &files.paths, &files.bytes);
+}
+
+// The standalone AnTT closure of Rattle.mir.specs needed by Items.function_of.
+// Parent files are module indices only. The definitions come from read_line
+// verbatim. Importing unrelated pass contracts would require other compilers'
+// crates whose types are not part of this standalone validator.
+fn needed(path: &str) -> bool {
+    matches!(
+        path,
+        "Bodies.antt"
+            | "Constants.antt"
+            | "Internal/Grammar.antt"
+            | "Internal/Nesting.antt"
+            | "Internal/Parser.antt"
+            | "Internal/Shape.antt"
+            | "Internal/Shapes.antt"
+            | "Items.antt"
+            | "Meaning.antt"
+            | "Types/Body.antt"
+            | "Types/BodyArm.antt"
+            | "Types/BodyStatement.antt"
+            | "Types/Constant.antt"
+            | "Types/ConstantConstants.antt"
+            | "Types/ConstantRepeated.antt"
+            | "Types/Items/ItemDeclaration.antt"
+            | "Types/Items/ItemEntry.antt"
+            | "Types/Items/ItemFunction.antt"
+            | "Types/Items/ItemGenerics.antt"
+            | "Types/Items/ItemImpl.antt"
+            | "Types/Items/ItemMethod.antt"
+            | "Types/Items/ItemRepr.antt"
+            | "Types/Items/ItemStatic.antt"
+            | "Types/Items/ItemThreadLocal.antt"
+            | "Types/Items/ItemTypeDefinition.antt"
+            | "Types/List.antt"
+            | "Types/OperatorIntrinsic.antt"
+            | "Types/OperatorSystemCall.antt"
+            | "Types/Rvalues/Rvalue.antt"
+            | "Types/Rvalues/RvalueFunctionRef.antt"
+            | "Types/Rvalues/RvaluePlace.antt"
+            | "Types/Rvalues/RvalueVectorOp.antt"
+            | "Types/TyTerm.antt"
+    )
+}
+
+fn indices(files: &mut Vec<File>) {
+    let at = Location::new(0, Span::new(0, 0));
+    files.push(File::new("Lib.antt", "pub mod Bodies\npub mod Constants\npub mod Internal\npub mod Items\npub mod Meaning\npub mod Types\n", at));
+    files.push(File::new("Internal.antt", "pub mod Grammar\npub mod Nesting\npub mod Parser\npub mod Shape\npub mod Shapes\n", at));
+    files.push(File::new("Types.antt", "pub mod Body\npub mod BodyArm\npub mod BodyStatement\npub mod Constant\npub mod ConstantConstants\npub mod ConstantRepeated\npub mod Items\npub mod List\npub mod OperatorIntrinsic\npub mod OperatorSystemCall\npub mod Rvalues\npub mod TyTerm\n", at));
+    files.push(File::new("Types/Items.antt", "pub mod ItemDeclaration\npub mod ItemEntry\npub mod ItemFunction\npub mod ItemGenerics\npub mod ItemImpl\npub mod ItemMethod\npub mod ItemRepr\npub mod ItemStatic\npub mod ItemThreadLocal\npub mod ItemTypeDefinition\n", at));
+    files.push(File::new("Types/Rvalues.antt", "pub mod Rvalue\npub mod RvalueFunctionRef\npub mod RvaluePlace\npub mod RvalueVectorOp\n", at));
+}
+
+// Folder roots in the facade have a single component. For the nested
+// namespaces of the original MIR libraries pass their verified texts,
+// keeping the native ItemPath. Never rewrite imports or read a file twice.
+fn in_memory(project: &mut Project, library: ItemPath, data: Files, specs: bool) -> Result<(), String> {
+    let mut files = Vec::new();
+    if specs {
+        indices(&mut files);
+    }
+    let mut texts = data.bytes.split(|byte| *byte == 0);
+    for path in data.paths.split(" ") {
+        let Some(text) = texts.next().and_then(|bytes| std::str::from_utf8(bytes).ok()) else {
+            return Err(String::from("error: invalid ARM64 proof library text"));
+        };
+        if specs && !needed(path) {
+            continue;
+        }
+        files.push(File::new(path, text, Location::new(0, Span::new(0, text.len() as u32))));
+    }
+    project.add_files(library, files);
+    Ok(())
+}
+
+#[unconfined]
+pub fn fresh(arguments: &Arguments<'_>) -> Result<Project, String>
+    panics_only_if { AnttMayPanic }
+{
+    let mut project = Project::new();
+    // The caller has checked this list against the compiler's own
+    // hashes. Use only the dependencies of the original MIR semantics.
+    let (_, files) = crate::proofs::known_logic_of(arguments)?;
+    for (word, data) in arguments.logic.iter().zip(files) {
+        let (name, folder) = name_and_path(word)?;
+        if matches!(
+            name,
+            "std" | "native" | "RattleIntegers" | "RattleTrees" | "RattleIeee"
+                | "RattleLanguage" | "RattleMemory" | "RattleDenotation" | "RattleMachine"
+                | "RattleTypeCheck" | "RattleGuarantees"
+        ) {
+            attach(&mut project, name, folder, data);
+        }
+    }
+
+    let mut installed = std::env::var("RATTLE_ARM64_PROOFS").ok();
+    if installed.is_none() && let Some(root) = super::dispatch::root() {
+        let folder = format!("{root}/machine");
+        if std::fs::metadata(&folder).is_ok() {
+            installed = Some(folder);
+        }
+    }
+    for line in EXTRA.lines() {
+        let Some((name, _)) = line.split_once(" ") else {
+            return Err(String::from("error: bad ARM64 proof binding"));
+        };
+        let folder = match &installed {
+            Some(root) => format!("{root}/{name}"),
+            None => String::from(match name {
+                "RattleLemmas" => "compiler/lemmas/src",
+                "Rattle.mir.types" => "compiler/backend/arm64/proofs/refinement/types/src",
+                "Rattle.mir.specs" => "compiler/mir/specs",
+                "A64" => "compiler/backend/arm64/proofs/src",
+                "A64Check" => "compiler/backend/arm64/proofs/validation/src",
+                "A64Execution" => "compiler/backend/arm64/proofs/execution/src",
+                "RattleMachineTests" => "compiler/backend/arm64/proofs/replay/scheduler/src",
+                "A64Replay" => "compiler/backend/arm64/proofs/replay/src",
+                _ => return Err(String::from("error: unexpected ARM64 proof library")),
+            }),
+        };
+        let data = known_logic::read_line(name, &folder, line).map_err(|_| format!(
+            "error: missing or changed ARM64 proof library {name} in {folder}"
+        ))?;
+        match name {
+            "Rattle.mir.types" | "Rattle.mir.specs" => {
+                let leaf = if name == "Rattle.mir.types" { "types" } else { "specs" };
+                in_memory(&mut project, ItemPath::root("Rattle").child("mir").child(leaf), data, leaf == "specs")?;
+            }
+            "A64Check" | "A64Execution" | "RattleMachineTests" | "A64Replay" => {
+                in_memory(&mut project, ItemPath::root(name), data, false)?;
+            }
+            _ => attach(&mut project, name, &folder, data),
+        }
+    }
+    Ok(project)
+}

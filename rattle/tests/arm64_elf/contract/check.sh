@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# Use the original proof steps, once per process. Each checks a MIR contract.
-# The semantics and program statement come from the upstream Linux model.
-# RATTLE_ARM64_MACHINE=1 also relates both MIR outputs to their linked code in AnTT.
-# RATTLE_ARM64_BYTE=0..255 checks the parameterized main instead.
-# RATTLE_ARM64_SELECT=x,y,k,yes,no checks a minimum caller with two return paths.
-# It proves no general MIR-to-ELF translation theorem.
+# Original Rattle theorem and typing, checked ARM64 build from the very
+# same .typed file, interpreter and native exit. Also replay from MIR
+# and ELF with standalone AnTT when asked. Requires the full driver.
+# RATTLE_ARM64_MACHINE=1 includes the helper-call case and independent replay.
+# RATTLE_ARM64_BYTE=0..255 checks a parameterized main instead.
+# RATTLE_ARM64_SELECT=x,y,k,yes,no checks either path of a minimum caller.
 set -euo pipefail
 if (( $# == 0 )); then
     echo "Run from rattle/ with the path to the complete rattle compiler" >&2
@@ -69,24 +69,23 @@ check_program() {
     "${runner[@]}" typing "${proof_args[@]}" --output "$out/main.typed" "$out/main.theorem"
     "${runner[@]}" verdict --mir "${proof_args[@]}" --output "$out/main.mir" "$out/main.typed"
     test -s "$out/main.mir"
-    if "${runner[@]}" verdict "${proof_args[@]}" --output "$out/unverified-exe" "$out/main.typed" > "$out/guard.log" 2>&1; then
-        echo 'The ARM64 target must reject an unsupported machine-code verdict' >&2
-        exit 1
-    fi
-    grep -F 'no ARM64 machine-code theorem' "$out/guard.log"
-    test ! -e "$out/unverified-exe"
+    RATTLE_ARM64_EMIT_CERTIFICATE=1 "${runner[@]}" build "${proof_args[@]}" \
+        --output "$out/contract-exe" "$out/main.typed"
     # The interpreter reads per-crate MIR. The verifier writes a whole program.
     "${runner[@]}" mir "${plain[@]}" --output "$out/crate.mir" "$source"
     "${runner[@]}" interpret "${plain[@]}" --output "$out/exit-status" "$out/crate.mir"
     grep -Fx "returned $expected" "$out/exit-status"
-    "${runner[@]}" build --unproved "${plain[@]}" --output "$out/contract-exe" \
-        "$crate=$source"
     "$out/contract-exe" || status=$?
     if [[ $status != "$expected" ]]; then
-        echo "Expected exit $expected from the unproved ARM64 build, got $status" >&2
+        echo "Expected exit $expected from the checked ARM64 build, got $status" >&2
         exit 1
     fi
-    echo "Verified MIR written to $out/main.mir"
+    if [[ ${RATTLE_ARM64_MACHINE:-0} == 1 || -v RATTLE_ARM64_BYTE || -v RATTLE_ARM64_SELECT ]]; then
+        python3 tests/arm64_elf/machine.py --case checked --elf "$out/contract-exe" \
+            --checked-mir "$out/main.mir" --certificate "$out/contract-exe.certificate.antt" \
+            --report "$out/arm64-slice.json"
+    fi
+    echo "Checked $out/main.mir and $out/contract-exe"
 }
 
 if [[ -v RATTLE_ARM64_BYTE ]]; then
@@ -94,8 +93,6 @@ if [[ -v RATTLE_ARM64_BYTE ]]; then
     mkdir -p "$dir"
     sed "s/ 7/ $RATTLE_ARM64_BYTE/g" tests/arm64_elf/contract/src/main.rt > "$dir/main.rt"
     check_program contract arm64_contract "$dir" "$RATTLE_ARM64_BYTE" "$dir/main.rt"
-    python3 tests/arm64_elf/machine.py --case literal --elf "$dir/contract-exe" \
-        --literal-mir "$dir/main.mir" --report "$dir/arm64-slice.json"
     exit
 fi
 
@@ -107,14 +104,10 @@ if [[ -v RATTLE_ARM64_SELECT ]]; then
         -e "s/minimum(7, 10) == 7 { 7 } else { 1 }/minimum($x, $y) == $k { $yes } else { $no }/" \
         tests/arm64_elf/minimum/src/main.rt > "$dir/main.rt"
     check_program minimum arm64_min "$dir" "$expected" "$dir/main.rt"
-    python3 tests/arm64_elf/machine.py --case selection --elf "$dir/contract-exe" \
-        --selection-mir "$dir/main.mir" --report "$dir/arm64-selection.json"
     exit
 fi
 
 check_program contract arm64_contract "$out"
 if [[ ${RATTLE_ARM64_MACHINE:-0} == 1 ]]; then
     check_program minimum arm64_min "$out/minimum"
-    python3 tests/arm64_elf/machine.py --case contracts --mir-dir "$out" \
-        --report "$out/arm64-slice.json"
 fi

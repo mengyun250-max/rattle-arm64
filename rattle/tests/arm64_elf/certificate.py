@@ -1,0 +1,203 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Independent replay of an ARM64 checked build from verdict --mir and ELF.
+
+The Rattle emitter's *constant* theorem text is trusted like the other
+proofs in this tree. No certificate input is executed or used as source.
+Reconstruct all data fields, check the optional transcript byte for byte
+and ask the standalone kernel to recheck from source, with no cache.
+"""
+import hashlib
+import json
+import struct
+from pathlib import Path
+
+PROOFS = Path("compiler/backend/arm64/proofs")
+TEMPLATE = Path("compiler/cli/rattle/src/arm64/certificate.rt")
+NEEDED = {
+    "A64Candidate": {"crates", "file", "depth", "main_id", "parsed", "image", "startup",
+                     "stop", "meaning", "result"},
+    "A64Replay.Sound": {"Allowed", "Matches", "Preserved", "refine", "checked"},
+    "A64Replay.Packed": {"code_of", "linked", "AllRead"},
+    "RattleMachineTests.Run": {"by_running"},
+    "RattleMachine.Machine": {"MayEnd"},
+    "A64Check.Exit": {"sound", "Exits"},
+}
+
+
+def checksum(payload):
+    """The file checksum from compiler/encoding/src/checksum.rt."""
+    mask = (1 << 64) - 1
+    seed = 0x8f3ad52c69e41b7d
+
+    def mix(state, word):
+        state ^= (word * 0xd6b14c937e25a8f7) & mask
+        return (((state << 29) | (state >> 35)) * seed) & mask
+
+    lanes = [seed] * 4
+    for words in struct.iter_unpack("<4Q", payload + bytes(32 - len(payload) % 32)):
+        lanes = [mix(a, b) for a, b in zip(lanes, words)]
+    result = len(payload)
+    for word in lanes:
+        result = mix(result, word)
+    return struct.pack("<Q", result)
+
+
+def decode_mir(mir):
+    """Read cli::mir_file::MirFile, including every crate and all declarations."""
+    data = mir[:-8]
+    if len(data) < 13 or checksum(data) != mir[-8:]:
+        raise ValueError("MIR file checksum mismatch")
+    pos = 0
+
+    def take(n):
+        nonlocal pos
+        if n > len(data) - pos:
+            raise ValueError("truncated MIR file")
+        pos += n
+        return data[pos-n:pos]
+
+    def number(n):
+        return int.from_bytes(take(n), "little")
+
+    def count():
+        n = number(1)
+        return n if n < 255 else number(4)
+
+    def named():
+        rows = []
+        for _ in range(count()):
+            ident = number(8)
+            take(count()).decode("utf-8")  # diagnostic name
+            payload = take(number(4))
+            if not payload:
+                raise ValueError("empty MIR record")
+            rows.append((ident, payload))
+        return rows
+
+    depth, main = number(4), number(8)
+    crates = [(named(), named()) for _ in range(count())]
+    # Rope of optimization hints. Not an input to code_of.
+    for _ in range(count()):
+        take(number(8))
+        number(8)
+    if pos != len(data):
+        raise ValueError("trailing MIR data")
+    if sum(k == main for fs, _ in crates for k, _ in fs) != 1:
+        raise ValueError("expected exactly one MIR entry")
+    return depth, main, crates
+
+
+def elftree(elf):
+    if len(elf) < 272:
+        raise ValueError("truncated ELF")
+    read = lambda at: struct.unpack_from("<Q", elf, at)[0]
+    entry, code, data = read(24), read(192), read(248)
+    end = data + read(264)
+    if not code <= entry < data <= end <= len(elf) or end % 4:
+        raise ValueError("invalid segment boundaries")
+    runs = []
+    for at in range(0, end, 4):
+        value = 0 if entry + 0x600 <= at < data else struct.unpack_from("<I", elf, at)[0]
+        if not runs or runs[-1][1] != value:
+            runs.append((at, value))
+    runs.append((end, 0))
+
+    def branch(left, right):
+        if right == left + 1:
+            return str(runs[left][1])
+        mid = (left + right) // 2
+        return f"(cond (ltb a {runs[mid][0]}) {branch(left, mid)} {branch(mid, right)})\n"
+
+    return branch(0, len(runs))
+
+
+def list_of(values):
+    items = ", ".join(values)
+    return "[ " + items + " ]" if items else "[]"
+
+
+def raw(rows):
+    return list_of(f"({k}, {list_of(map(str, body))})" for k, body in rows)
+
+
+def render(elf, depth, main, crates):
+    trusted = TEMPLATE.read_text(encoding="utf-8")
+
+    def constant(name):
+        marker = f'const {name}: &str = "\\\n'
+        if trusted.count(marker) != 1:
+            raise ValueError("unexpected theorem template")
+        return trusted.split(marker, 1)[1].split('";', 1)[0]
+
+    units = list_of(f"({raw(fs)}, {raw(ds)})" for fs, ds in crates)
+    return (constant("IMPORTS") + f"abbrev crates : Crates\ncrates = {units}\n"
+            "abbrev fuel : ℕ\nfuel = 16384\n"
+            f"abbrev size : ℕ\nsize = {len(elf)}\nabbrev file : Bank\nfile a = {elftree(elf)}\n"
+            f"abbrev depth : ℕ\ndepth = {depth}\nabbrev main_id : ℕ\nmain_id = {main}\n"
+            + constant("STATEMENT"))
+
+
+def replay(elf_path, mir_path, transcript, work, report, negative, check_tree, expect_mismatch):
+    if report and report.exists() and any(p and p.samefile(report) for p in (elf_path, mir_path, transcript)):
+        raise ValueError("report must not overwrite an input")
+    elf, mir = elf_path.read_bytes(), mir_path.read_bytes()
+    depth, main, crates = decode_mir(mir)
+    source = render(elf, depth, main, crates)
+    if transcript and transcript.read_bytes() != source.encode():
+        raise ValueError("certificate does not match the supplied MIR, ELF and trusted theorem")
+    root = PROOFS / "replay"
+    config = json.loads((root / "antt-project.json").read_text(encoding="utf-8"))
+    config["name"] = "A64Candidate"
+    config["mounts"]["A64Replay"] = "."
+    config["mounts"] = {k: str((root / v).resolve()) for k, v in config["mounts"].items()}
+    (work / "antt-project.json").write_text(json.dumps(config), encoding="utf-8")
+    src = work / "src"
+    src.mkdir()
+    unit = src / "Lib.antt"
+    unit.write_text(source, encoding="utf-8")
+    # --declared names only the root library. The checker also validates
+    # every dependency in modules and rejects cached or partial admission.
+    result = check_tree(src, {"A64Candidate": NEEDED["A64Candidate"]}, ("nat", "char", "string"))
+    missing = NEEDED.keys() - {row["name"] for row in result["modules"]}
+    if missing:
+        raise ValueError(f"incomplete kernel dependency closure: {sorted(missing)}")
+    rejected = {}
+
+    def bad(label, text, expected):
+        unit.write_text(text, encoding="utf-8")
+        failures = expect_mismatch(src, "A64Candidate")
+        if expected not in failures:
+            raise ValueError(f"mutation {label} did not invalidate {expected}: {failures}")
+        rejected[label] = failures
+
+    if negative:
+        wrong = bytearray(elf)
+        wrong[18:20] = b"\x3e\x00"
+        bad("x86-machine", render(wrong, depth, main, crates), "image")
+        entry = struct.unpack_from("<Q", elf, 24)[0]
+        wrong = bytearray(elf)
+        wrong[entry:entry + 4] = bytes(4)
+        bad("missing-first-instruction", render(wrong, depth, main, crates), "startup")
+        broken = [([(i, b + b"\0" if i == main else b) for i, b in fs], ds) for fs, ds in crates]
+        bad("extra-main-byte", render(elf, depth, main, broken), "parsed")
+        # Same MIR and valid startup. Change only the return immediate
+        # of the direct literal example, keeping a clean exit_group.
+        code = struct.unpack_from("<Q", elf, 192)[0]
+        if entry == code + 64 and elf[code + 28:code + 32] == bytes.fromhex("e60080d2"):
+            wrong = bytearray(elf)
+            struct.pack_into("<I", wrong, code + 28, 0xd2800106)
+            bad("return-7-as-8", render(wrong, depth, main, crates), "meaning")
+        unit.write_text(source, encoding="utf-8")
+    result["arm64"] = {
+        "machine_sha256": hashlib.sha256(elf).hexdigest(),
+        "mir_sha256": hashlib.sha256(mir).hexdigest(),
+        "certificate_sha256": hashlib.sha256(source.encode()).hexdigest(),
+        "functions": sum(len(fs) for fs, _ in crates),
+        "declarations": sum(len(ds) for _, ds in crates),
+        "main_id": str(main), "max_type_depth": depth, "rejected": rejected,
+        "scope": "A64Replay.Sound.Preserved, /app with six successful startup replies",
+    }
+    if report:
+        report.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    print(f"linked MIR MayEnd and ELF checked: {len(result['modules'])} modules, "
+          f"{result['arm64']['functions']} functions, {len(rejected)} mutations rejected")

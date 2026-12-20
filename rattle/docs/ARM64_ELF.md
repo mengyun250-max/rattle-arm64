@@ -4,6 +4,12 @@
 A64 指令编码、汇编器和构建调度参考了 [punnerud/rattle 的 arm64-macos 分支 cb2ebf0f](https://github.com/punnerud/rattle/tree/cb2ebf0f7f3bf5e59cddfd7fcca5cf2bfb5372b7)。
 版权与来源见 [NOTICE](../../NOTICE)。这里的版本号标识本移植，和上游的版本独立。
 
+## 当前分支的已验证构建
+
+当前完整编译器提供[按程序检查 ARM64 机器码的路径](../compiler/backend/arm64/proofs/README.md#从验证后的-mir-直接构建)。
+`build` 可以接收带证明的单个源码模块或 `typing` 产生的 `.typed` 文件。机器码检查未通过时返回失败。
+下文关于拒绝 `verdict` 写可执行文件的记录仅适用于早期版本。
+
 ## 直接使用
 
 两个发行包的目标均为 `aarch64-android`，包含同一个 Rattle 编译器入口、匹配的 7 个标准库模块、
@@ -352,7 +358,7 @@ python3 tests/arm64_elf/machine.py --case buffers --sdk "$SDK" --report buffers.
 没有可用标识时沿用进程级隔离，跨进程复用仍会被拒绝。
 该选项由 ARM64 宿主构建脚本开启，默认 AnTT 构建不启用它。
 
-- 编译器包含原版解析器、类型检查和证明命令。生成可执行文件的路径仍需 `--unproved`。
+- 编译器包含原版解析器、类型检查和证明命令。0.19.2 生成可执行文件的路径仍需 `--unproved`。
   上游程序证明引用 Linux x86-64 语义，不能推出 ARM64 机器码或 Android 系统调用实现的正确性。
 - `-O3` 和基于 x86-64 快速编码器的开发构建未移植。ARM64 ELF 的默认生成器为 baseline。
   增量链接重新输出整个 ELF。`--image` 的 x86-64 镜像不能用于 ARM64。

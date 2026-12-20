@@ -1334,13 +1334,15 @@ def verify(inputs, work, report=None, negative=False, mir_dir=None, crate_dir=No
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--case", choices=[*CASES, "lowering", "startup", "boot", "literal", "selection", "constants", "syscalls", "adapters", "buffers", "contracts", "all"], default="contract",
-                        help="check allocation and stack lowering, an ELF, startup, entry to main, literal, selection, constant loads, syscall wrappers, compatibility adapters, buffer conversions, both contracts, or all three main examples")
+    parser.add_argument("--case", choices=[*CASES, "checked", "lowering", "startup", "boot", "literal", "selection", "constants", "syscalls", "adapters", "buffers", "contracts", "all"], default="contract",
+                        help="replay checked builds, check allocation and stack lowering, an ELF, startup, entry to main, literal, selection, constant loads, syscall wrappers, compatibility adapters, buffer conversions, both contracts, or all three main examples")
     inputs_group = parser.add_mutually_exclusive_group()
     inputs_group.add_argument("--elf", type=Path, help="read this already built PIE, never execute it")
     inputs_group.add_argument("--elf-dir", type=Path, help="read PIEs named contract, minimum, wide")
     inputs_group.add_argument("--sdk", type=Path, help="build from the ARM64 SDK (bin/rattle and lib/)")
     parser.add_argument("--literal-mir", type=Path, help="verdict --mir file for --case literal --elf PIE")
+    parser.add_argument("--checked-mir", type=Path, help="verdict --mir of this checked executable")
+    parser.add_argument("--certificate", type=Path, help="also demand a byte-identical compiler certificate")
     parser.add_argument("--selection-mir", type=Path, help="verdict --mir file for --case selection --elf PIE")
     parser.add_argument("--main-offset", type=lambda n: int(n, 0),
                         help="pin --case boot to this virtual offset instead of reading the main symbol")
@@ -1373,6 +1375,16 @@ def main():
         parser.error("--elf requires a single case")
     if args.selection_mir and args.case != "selection":
         parser.error("--selection-mir requires --case selection")
+    if args.case == "checked":
+        if not args.elf or not args.checked_mir or args.literal_mir:
+            parser.error("--case checked requires --elf and --checked-mir")
+        from certificate import replay
+        with tempfile.TemporaryDirectory() as tmp:
+            replay(args.elf, args.checked_mir, args.certificate, Path(tmp), args.report,
+                   args.negative, check_tree, expect_mismatch)
+        return
+    if args.checked_mir or args.certificate:
+        parser.error("--checked-mir and --certificate require --case checked")
     if args.case == "lowering":
         if args.elf or args.sdk or args.elf_dir or args.literal_mir:
             parser.error("--case lowering reads the register assignment and needs no executable")

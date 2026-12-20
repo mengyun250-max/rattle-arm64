@@ -540,6 +540,8 @@ pub fn verdict(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String>
     list_axioms(arguments.output, &described)?;
     let written = if arguments.writes_mir {
         crate::proved::write_mir(arguments, verdict, ids)
+    } else if arguments.target.is_arm64_elf() {
+        crate::arm64::write(arguments, &verdict, ids, config, pool)
     } else {
         crate::proved::write_executable(arguments, &verdict, ids, config, pool)
     };
@@ -656,7 +658,7 @@ fn note_space(config: RuntimeConfig) -> Result<(), String> {
 }
 
 #[unconfined]
-fn known_logic_of(arguments: &Arguments<'_>) -> Result<(KnownLogic, Vec<Files>), String>
+pub(crate) fn known_logic_of(arguments: &Arguments<'_>) -> Result<(KnownLogic, Vec<Files>), String>
     panics_only_if { AnttMayPanic }
 {
     let Some(path) = arguments.logic_hashes else {

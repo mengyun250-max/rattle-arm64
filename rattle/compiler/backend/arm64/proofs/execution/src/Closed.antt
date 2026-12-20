@@ -1,0 +1,101 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌<◌
+from std.Bool use Bool, true, false
+from std.Logic use inl, inr
+from std.List use List, [], ◌∷◌
+from std.Option use some, none
+from std.Path use refl, ap, sym, ◌≡◌, ◌∙◌
+from RattleLanguage.Value use Value
+from RattleDenotation.Operations use Invocation, Room, reserve
+from RattleDenotation.Program use Program, enter
+from RattleMachine.Thread use Thread, ThreadStep, new_thread, at_node, Computation,
+    Caller, reserves, calls, returns, chooses
+from RattleMachine.History use empty_history
+from RattleMachine.World use World
+from RattleMachine.Statics use Placement, initial_memory
+from RattleMemory.Result use done
+from RattleMemory.Memory use Memory
+from RattleMachine.Machine use State, Step, Steps, running, halted, returned, moves,
+    halts, schedules, first_step, no_steps, MayEnd, Starts
+from RattleTrees.Node use op, ret
+from RattleTrees.Tree use node, root, pure
+from RattleTrees.Proofs.Tree use root-node
+from RattleLanguage.Syntax use Function
+from RattleLanguage.Value use Callee
+from RattleLanguage.Types use Concrete
+from RattleDenotation.Operations use for_frame, for_tables, call
+from RattleDenotation.Tables use builds_tables
+from RattleDenotation.Context use Context
+from RattleDenotation.Denotation use prologue, reserving, run_function,
+    context_of, goes_on, check_result, denotation
+from RattleTrees.Proofs.Tree use pure-bind
+from A64Execution.Complete use Completes, just, request, invoke, may_end
+from native.Bool use eqb
+from std.Bool use cond
+from RattleLanguage.Syntax use int, u8
+from RattleLanguage.Types use Declarations, scalar
+from RattleLanguage.Target use Target, bits64, little_endian
+from RattleDenotation.Program use no_foreign_code
+from RattleDenotation.Denotation use can_start
+from A64Execution.Enter use Ready, run
+from A64Execution.Source use preserve
+from A64Check.Correct use Agrees, Returns, Parses, body, byte
+from A64Check.Exit use valid, program, Exits
+from A64.Machine use Bank
+
+-- Plain, closed MIR over the little-endian 64-bit data layout. Static
+-- or foreign state cannot be smuggled in as a hypothesis.
+abbrev pub target : Target
+target = record {
+    pointer_size = bits64; pointer_align = 8; int_max_align = 16;
+    are_powers = (3, 4, refl, refl); endianness = little_endian;
+    max_atomic_size = 8; has_fetch = λ _ _. false; page_size = 16384;
+    has_system_calls = true; has_mapping = true; has_threads = true; has_thread_locals = true;
+}
+
+abbrev pub declarations : ℕ → Declarations
+declarations depth = record {
+    target = target; limits = record { max_type_depth = depth };
+    types = λ _. none; impls = λ _. none; any_trait = 0; thread_locals = λ _. none;
+}
+
+abbrev pub context : ℕ → Context
+context depth = record { declarations = declarations depth; environment = [] }
+
+abbrev pub blank : Placement target
+blank = record {
+    of_static = λ _. 0; of_nans = λ _. 0;
+    of_function = λ _ _. (0, omega);
+    of_table = λ _ _. (0, omega);
+}
+
+abbrev pub alone : ℕ → ℕ → Function → Program
+alone depth id f = record {
+    declarations = declarations depth; functions = λ k. cond (eqb k id) (some f) none; statics = [];
+    system_calls = λ _. none; foreign = no_foreign_code;
+}
+
+abbrev pub main : ℕ → Callee
+main id = record { id = id; generic_args = [] }
+
+abbrev pub plain : ℕ → Function → Type 0
+plain d f = (f.generics.parameter_count ≡ 0) × (f.generics.terms ≡ []) ×
+    (f.result ≡ int u8) × (can_start (context d) f ≡ true)
+
+pub same : (k : ℕ) → eqb k k ≡ true
+same k = grind_qf
+
+pub ready : (d id : ℕ) (f : Function) → plain d f →
+    Ready (alone d id f) f (main id) [] (scalar (int u8)) (context d)
+ready d id f h = (rw (same id) refl, rw (h.0, h.1) refl, rw h.3 refl, rw h.2 refl)
+
+abbrev pub Refines : ℕ → ℕ → List ℕ → Bank → ℕ → ℕ → Type 0
+Refines d id bytes file size fuel =
+    (v : ℕ) × Exits (program file size) fuel v ×
+        MayEnd (alone d id (body bytes)) (call (main id) [] (scalar (int u8))) (returned (byte v)) []
+
+pub theorem : (d id : ℕ) (bytes : List ℕ) (file : Bank) (size fuel : ℕ) →
+    Agrees bytes file size fuel → plain d (body bytes) → Refines d id bytes file size fuel
+theorem d id bytes file size fuel agreement closed =
+    preserve bytes file size fuel (alone d id (body bytes)) (main id) (scalar (int u8))
+        (context d) [] blank agreement (ready d id (body bytes) closed) refl

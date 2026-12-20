@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Proved source to checked ARM64 ELF. This route does not use the
+//! x86 IsBuiltFrom postcondition as a statement about ARM64.
+
+ghost { from Rattle.antt.specs.Panics use AnttMayPanic };
+
+mod certificate;
+mod dispatch;
+mod hashes;
+
+pub use dispatch::checked;
+mod libraries;
+
+use crate::ids::Ids;
+use crate::proved;
+use antt::{File, Location};
+use base::{ItemPath, Span};
+use cli::arguments::Arguments;
+use cli::disk;
+use pool::Pool;
+use prover::Verdict;
+use runtime::RuntimeConfig;
+
+#[unconfined]
+fn validate(arguments: &Arguments<'_>, source: &str) -> Result<(), String>
+    panics_only_if { AnttMayPanic }
+{
+    let mut project = libraries::fresh(arguments)?;
+    let name = ItemPath::root("A64Candidate");
+    let location = Location::new(0, Span::new(0, source.len() as u32));
+    project.add_files(name, vec![File::new("Lib.antt", source, location)]);
+    let cache = format!("{}.arm64.cache", arguments.output);
+    match project.check_last(&cache, arguments.threads.unwrap_or(1)) {
+        Ok(axioms) if axioms.is_empty() => Ok(()),
+        Ok(_) => Err(String::from("error: the ARM64 machine verdict requires no axioms")),
+        Err(errors) => {
+            let detail = match errors.first() {
+                Some(error) => format!("{error:?}"),
+                None => String::from("no accepted theorem"),
+            };
+            Err(format!(
+                "error: ARM64 machine certificate failed; no executable written. {detail}"
+            ))
+        }
+    }
+}
+
+#[unconfined]
+pub fn write(
+    arguments: &Arguments<'_>,
+    verdict: &Verdict,
+    ids: Ids,
+    sizes: RuntimeConfig,
+    pool: &Pool,
+) -> Result<(), String>
+    panics_only_if { AnttMayPanic }
+{
+    if !verdict.assembly().is_empty() {
+        return Err(String::from("error: the ARM64 verdict cannot certify inline assembly"));
+    }
+    if !verdict.axioms().is_empty() {
+        return Err(String::from("error: the ARM64 verdict requires a proof without axioms"));
+    }
+    let candidate = backend::arm64_candidate(
+        verdict.crates(),
+        verdict.main(),
+        verdict.limits(),
+        sizes,
+        pool,
+    );
+    let bytes = proved::worded(arguments, candidate)?;
+    ids.with_own()?;
+    let Some(source) = certificate::source(
+        verdict.crates(), &bytes.to_vec(), verdict.main().to_bits(), verdict.limits().max_type_depth() as u64,
+    ) else {
+        return Err(String::from("error: unsupported ARM64 ELF or packed MIR format"));
+    };
+    if let Ok(mode) = std::env::var("RATTLE_ARM64_EMIT_CERTIFICATE") && mode == "1" {
+        disk::write(&format!("{}.certificate.antt", arguments.output), source.as_bytes())?;
+    }
+    validate(arguments, &source)?;
+    disk::note("ARM64 translation checked against linked MIR MayEnd for /app and the six startup replies")?;
+    disk::write_executable(arguments.output, &bytes)
+}

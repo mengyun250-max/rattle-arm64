@@ -45,6 +45,23 @@ pub use steps::{
 };
 use units::Units;
 
+/// Generate a translation-validation candidate directly from the approved
+/// unit slices. No MIR rewrites, external object, assembly body or copy hint
+/// is an input to this baseline path. The ARM64 verdict checks its bytes.
+pub fn arm64_candidate(
+    crates: &[Unit],
+    main: ItemId,
+    limits: CompilationConfig,
+    runtime: RuntimeConfig,
+    pool: &Pool,
+) -> Result<Rope, BuildError> {
+    let parts = lanes::parts_of(crates);
+    let context = lanes::context::of_units(crates, limits, pool);
+    let mut backends: Vec<generate::Optimizing> = Vec::new();
+    let pieces = lanes::whole_program(&parts, &[], &context, &mut backends, pool)?;
+    codegen::arm64_candidate(pieces, crates, main, limits, runtime, pool)
+}
+
 #[derive(Clone, Copy)]
 pub struct Program<'a> {
     pub crates: &'a [Unit],

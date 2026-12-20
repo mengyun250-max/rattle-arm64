@@ -25,6 +25,28 @@ use pool::Pool;
 use runtime::{Calls, RuntimeConfig};
 use std::collections::HashSet;
 
+/// The checked ARM64 driver validates the resulting ELF against this
+/// verdict's MIR. Keep the existing x86 runtime and link theorem separate.
+/// This path has neither assembly definitions nor optimizer copies.
+#[never_panics]
+pub fn arm64_candidate(
+    pieces: Vec<Piece>,
+    crates: &[crate::Unit],
+    main: ItemId,
+    limits: CompilationConfig,
+    config: RuntimeConfig,
+    pool: &Pool,
+) -> Result<link::Rope, BuildError> {
+    let (origins, joined) = join_whole(pieces, limits)?;
+    let declared = entry_point(origins.as_slice(), main)?;
+    let sides = crate::compare::at_once::covered(crates, main, origins.as_slice(), pool)?;
+    used::check(&sides, &[])?;
+    let mut batches = Vec::new();
+    add_in_batches(joined, &mut batches);
+    let object = Object::from_batches(batches, Vec::new());
+    crate::program::link_calling(vec![object], declared, limits, config, pool)
+}
+
 /// Fails unless the pieces were compiled with these limits. This doesn't check that they fit together,
 /// which [`crate::executable_for`] does.
 #[never_panics]
