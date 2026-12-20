@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Modified for the ARMv8-A Android/Linux port.
 
 //! What a build does with each crate.
 
@@ -149,7 +150,11 @@ pub fn new_session(
 #[never_panics]
 fn encoded_target() -> BuildTarget {
     if Session::can_encode(BuildTarget::Arm64Macos) {
-        BuildTarget::Arm64Macos
+        match std::env::consts::OS {
+            "android" => BuildTarget::Arm64Android,
+            "linux" => BuildTarget::Arm64Linux,
+            _ => BuildTarget::Arm64Macos,
+        }
     } else {
         BuildTarget::X64Linux
     }

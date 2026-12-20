@@ -20,6 +20,10 @@
 //! - Variadic arguments all go on the stack, each in its own slot of a multiple of 8 bytes, aligned to 8
 //!   or to 16. A struct over 16 bytes is still copied, but an aggregate of floats isn't.
 //!
+//! ELF uses AAPCS64. It rounds a 16-aligned argument's next general
+//! register to an even number, allocates stack arguments in multiples
+//! of eight bytes and applies the usual register rules to varargs.
+//!
 //! It knows nothing of types, so that a test can run it on the table's rows alone.
 
 pub const WORD_REGISTERS: u8 = 8;

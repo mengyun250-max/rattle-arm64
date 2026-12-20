@@ -1,7 +1,8 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Modified for the ARMv8-A Android/Linux port.
 
-//! Turns x86-64-shaped instructions and labels into A64 code for aarch64-macos. It has the crate name
+//! Turns x86-64-shaped instructions and labels into A64 code for Android, Linux and macOS. It has the crate name
 //! and the public API of x86/assembler, so that the backend above it is the same and a build chooses
 //! one of the two crates. Each x86 instruction becomes the A64 words that do what it does, with x86's
 //! registers on A64 ones (`encode.rt`) and x86's flags kept in NZCV (`flags.rt`).
@@ -16,6 +17,7 @@ mod encode;
 mod flags;
 mod instruction;
 mod machine;
+mod target;
 
 pub use assembler::{Assembler, Label, TooLarge, Unbound};
 pub use instruction::{
@@ -23,6 +25,6 @@ pub use instruction::{
     RelativeOp, Rounding, ShiftOp, Source, Width, Xmm,
 };
 
-/// The target whose code this crate writes, as `BuildTarget::name` spells it, so that a driver can
-/// refuse another.
-pub const TARGET: &str = "aarch64-macos";
+/// The default A64 target of this build. The same instruction encoder can
+/// produce all three platforms. The selected target determines the ABI.
+pub use target::TARGET;
