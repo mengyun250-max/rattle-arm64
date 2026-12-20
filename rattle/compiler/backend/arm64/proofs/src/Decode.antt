@@ -3,7 +3,7 @@
 -- stop execution. Operands come from the fetched word, never a disassembler.
 from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, bit_and
 from native.Bool use eqb, ltb
-from std.Bool use Bool, true, false, cond, not, ◌&&◌
+from std.Bool use Bool, true, false, cond, not, ◌&&◌, ◌||◌
 from A64.Relocation use page_field
 use A64.LogicalMask as Mask
 
@@ -21,6 +21,7 @@ pub data Inst : Type 0 where
     MoveK : ℕ → ℕ → ℕ → Inst
     MoveR : Bool → ℕ → ℕ → Inst                 -- ORR {X,W}d, ZR, Rm
     Offset : Bool → ℕ → ℕ → ℕ → Inst            -- SUB/ADD Xd|SP, Xn|SP, imm
+    ArithI : Bool → Bool → Bool → ℕ → ℕ → ℕ → Inst  -- X/W, sub, flags, Rd, Rn|SP, imm
     RegOp : Bool → Bool → ℕ → ℕ → ℕ → Inst     -- sub, S, Rd, Rn, Rm, no shift
     AddScaled : ℕ → ℕ → ℕ → Inst               -- ADD Xd,Xn,Xm,LSL #3
     CarryOp : Bool → Bool → ℕ → ℕ → ℕ → Inst   -- SBC/ADC, S, Rd, Rn, Rm
@@ -51,6 +52,8 @@ pub data Inst : Type 0 where
     TestLow : ℕ → Inst                          -- TST Wn,#1
     RoundMask : ℕ → ℕ → Inst                    -- AND Xd,Xn,#0x7fffffffff0
     LoadByte : ℕ → ℕ → ℕ → Inst                 -- LDRB Wt,[Xn,#imm12]
+    Narrow : ℕ → ℕ → ℕ → ℕ → Bool → ℕ → Inst  -- log2 size, opc, Rt, Rn, scaled, immediate
+    NarrowReg : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bool → Inst
     CmpWord : Bool → ℕ → ℕ → Inst               -- CMP/CMN Wn,#imm12
     SubWord : ℕ → ℕ → ℕ → Inst                  -- SUB Wd,Wn,#imm12
     Mul : ℕ → ℕ → ℕ → Inst                      -- MUL Xd,Xn,Xm
@@ -174,6 +177,28 @@ logical w =
     let f = w / 1024 % 8192 in
     cond (Mask.valid f && not (eqb (rd w) 31)) (OrImm (rd w) (rn w) (Mask.value f)) Bad
 
+-- Integer transfers in 8, 16 and 32 bits, including zero/sign extension.
+-- Opc=3 with size=2 and all vector/prefetch forms are reserved here.
+abbrev pub sized : ℕ → Inst
+sized w =
+    let sz = w / 1073741824 in
+    let op = w / 4194304 % 4 in
+    let d = rd w in
+    let n = rn w in
+    let ok = not (eqb sz 2 && eqb op 3) in
+    let unscaled = not (set w 21) && eqb (w / 1024 % 4) 0 in
+    let indexed = set w 21 && set w 14 && eqb (w / 1024 % 4) 2 in
+    cond (not ok) Bad (
+    cond (set w 24) (Narrow sz op d n true (w / 1024 % 4096)) (
+    cond unscaled (Narrow sz op d n false (w / 4096 % 512)) (
+    cond indexed (NarrowReg sz op d n (rm w) (w / 8192 % 8) (set w 12)) (other w))))
+
+abbrev pub access : ℕ → Inst
+access w =
+    let b = w / 16777216 in
+    cond (eqb b 0x38 || eqb b 0x39 || eqb b 0x78 || eqb b 0x79 || eqb b 0xb8 || eqb b 0xb9)
+        (sized w) (other w)
+
 -- Keep the immediate forms used for linking and syscall numbers in
 -- arithmetic fields so their decodes can be proved for symbolic operands.
 abbrev pub immediate : ℕ → Inst
@@ -186,7 +211,13 @@ immediate w =
     cond (eqb head 0x1a2) (Offset true (rd w) (rn w) imm) (
     cond (set w 31 && eqb (w / 16777216 % 32) 16) (Page (rd w) (page_field w)) (
     cond (eqb head 0x164) (logical w) (
-    other w))))))
+    cond (eqb head 0x162 && not (eqb (rd w) 31)) (ArithI true false true (rd w) (rn w) imm) (
+    cond (eqb head 0x1e2 && not (eqb (rd w) 31)) (ArithI true true true (rd w) (rn w) imm) (
+    cond (eqb head 0x062) (ArithI false false true (rd w) (rn w) imm) (
+    cond (eqb head 0x0e2) (ArithI false true true (rd w) (rn w) imm) (
+    cond (eqb head 0x022) (ArithI false false false (rd w) (rn w) imm) (
+    cond (eqb head 0x0a2) (ArithI false true false (rd w) (rn w) imm) (
+    access w))))))))))))
 
 abbrev pub control : ℕ → Inst
 control w =

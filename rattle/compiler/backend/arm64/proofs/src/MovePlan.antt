@@ -62,8 +62,8 @@ append b d i j v p hd hi hj good m s at =
             ∙ ap (λ y. Next (assign t d (keep y i (place j)))) done.7 in
     let pc : u.pc ≡ wrap (s.pc + 4 * (count p + 1)) = omega done.2 in
     let keep_reg : (r : ℕ) → r ≢ d → u.r r ≡ s.r r =
-            λ r away. (let out : u.r r ≡ t.r r = grind_qf in out ∙ done.6 r away) in
-    let more : eqb (count p + 1) 0 ≡ false = grind_qf in
-    let reg : read u.r d ≡ x = grind_qf in
+            λ r away. (let out : u.r r ≡ t.r r = grind_qf only (away) in out ∙ done.6 r away) in
+    let more : eqb (count p + 1) 0 ≡ false = grind_qf only (hd) in
+    let reg : read u.r d ≡ x = grind_qf only (hd) in
     (u, chain m (count p) 1 s t _ done.1 last, pc, done.3, done.4, done.5, keep_reg,
      rw more reg)

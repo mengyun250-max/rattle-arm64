@@ -1,0 +1,76 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌
+from std.Bool use Bool, true, false
+from std.List use List
+from std.Option use some
+from std.Path use refl, ◌≡◌, ◌∙◌
+from native.List use get_elem?
+from RattleLanguage.Syntax use Ty, int, constant
+from RattleDenotation.Context use Context
+from RattleDenotation.Expressions use Locals, update
+from RattleDenotation.Denotation use run_statement, normally
+from RattleTrees.Tree use pure
+from A64Semantics.Integer use ty, cap
+from RattleLanguage.Syntax use Operand
+from std.Logic use ◌≢◌
+from A64.Machine use State, Map, step, Next
+from A64.MovePlan use At
+from A64.Immediate use wrote
+from A64.Word use wrap, little
+from A64Lower.Registers use Reg, Rsp, number, free, view, ordinary
+from A64Lower.ImmediateFlags use code
+from A64Lower.ArithImm use amount
+from A64Lower.FlagStep use post, sum, small, one
+from A64Semantics.Binary use integer, result
+from A64Semantics.Statement use action, source, literal, Safe
+
+-- AddWithCarry agrees with the MIR's modular arithmetic, including the
+-- borrow path. The flag bit changes neither the result nor this argument.
+pub answer : (wide subtract : Bool) (x y : ℕ) → x < cap wide → y < cap wide →
+    sum wide subtract x y ≡ result wide subtract x y
+answer true false x y hx hy = omega
+answer true true x y hx hy = omega
+answer false false x y hx hy = omega
+answer false true x y hx hy = omega
+
+abbrev pub Effect : State → State → ℕ → ℕ → Type 0
+Effect s t d value =
+    (t.r d ≡ value) × (t.r 18 ≡ s.r 18) × (t.sp ≡ s.sp) × (t.mem ≡ s.mem) ×
+    (t.pc ≡ wrap (s.pc + 4)) × ((q : ℕ) → q ≢ d → t.r q ≡ s.r q)
+
+pub effect : (s : State) (wide sub flags : Bool) (d x y : ℕ) →
+    d < 31 → d ≢ 18 → x < cap wide → y < cap wide →
+    Effect s (post s wide sub flags d x y) d (result wide sub x y)
+effect s wide sub flags d x y hd android hx hy =
+    (wrote s d (sum wide sub x y) hd ∙ answer wide sub x y hx hy,
+     grind_qf only (android), refl, refl, refl, λ q away. grind_qf only (away))
+
+abbrev pub immediate : Bool → ℕ → Operand
+immediate wide i = constant (int (ty wide)) (amount i)
+
+pub immediate_fits : (wide : Bool) (i : ℕ) → i < 8192 → amount i < cap wide
+immediate_fits true i hi = omega (small i hi)
+immediate_fits false i hi = omega (small i hi)
+
+-- A real MIR assign and the A64 step at the current PC. Register choice
+-- may reuse the input, or an arbitrary distinct allocated register.
+pub paired : (ctx : Context) (types : List Ty) (locals : Locals)
+    (precise wide subtract flags : Bool) (target a i : ℕ) (d n : Reg)
+    (m : Map) (s : State) → d ≢ Rsp → n ≢ Rsp → i < 8192 →
+    let x = view s n in let y = amount i in let v = result wide subtract x y in
+    x < cap wide → Safe precise wide subtract x y →
+    get_elem? types target ≡ some (int (ty wide)) → locals a ≡ some (integer wide x) →
+    At m s.pc (little (code wide subtract flags (number d) (number n) i)) →
+    (run_statement ctx types (source precise wide subtract target a (immediate wide i)) locals ≡
+        pure (normally (update locals target (integer wide v)))) ×
+    ((t : State) × (step m s ≡ Next t) × Effect s t (number d) v)
+paired ctx types locals precise wide subtract flags target a i d n m s hd hn hi hx safe dst lhs at =
+    let x = view s n in
+    let y = amount i in
+    let hy = immediate_fits wide i hi in
+    let actual = action ctx types locals precise wide subtract target a (immediate wide i) x y hx hy
+        dst lhs (literal ctx locals wide y hy) safe in
+    let register = ordinary d hd in
+    (actual, (post s wide subtract flags (number d) x y,
+        one m s wide subtract flags (number d) (number n) i register (free n).0 hi at,
+        effect s wide subtract flags (number d) x y register (free d).3 hx hy))

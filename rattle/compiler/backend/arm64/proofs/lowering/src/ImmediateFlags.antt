@@ -1,0 +1,118 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, bit_and, bit_or, ◌%◌, ◌<◌, ◌≤◌
+from native.Bits use bit_laws
+from native.Bool use eqb, ltb, leb
+from std.Bool use Bool, true, false, cond, not, ◌&&◌, ◌||◌
+from std.Logic use ◌≢◌, ◌⊎◌, inl, inr
+from std.Path use refl, ap, sym, ◌≡◌, ◌∙◌
+from A64.Word use W, wrap, fetch32, little, signed_add
+from A64.Decode use decode, Inst, ArithI, Offset, set, rd, rn
+from A64Lower.ArithImm use arith, amount, recover as earlier
+
+-- All eight sf/op/S combinations of encode::data::arith_imm. Destination
+-- 31 selects the SP or the compare alias and is handled separately.
+abbrev pub upper : Bool → Bool → Bool → ℕ
+upper wide sub flags = cond wide 0x80000000 0 + cond sub 0x40000000 0 +
+    cond flags 0x20000000 0 + 0x11000000
+
+abbrev pub code : Bool → Bool → Bool → ℕ → ℕ → ℕ → ℕ
+code wide sub flags d n i = upper wide sub flags + i * 1024 + n * 32 + d
+
+abbrev pub selected : Bool → Bool → Bool → ℕ → ℕ → ℕ → Inst
+selected true sub false d n i = Offset sub d n (amount i)
+selected wide sub flags d n i = ArithI wide sub flags d n (amount i)
+
+pub fields : (wide sub flags : Bool) (d n i : ℕ) → d < 32 → n < 32 → i < 8192 →
+    bit_or (bit_or (bit_or (upper wide sub flags)
+        (bit_and i 8191 * 1024)) (bit_and n 31 * 32)) (bit_and d 31) ≡ code wide sub flags d n i
+fields false false false d n i hd hn hi = grind bit_laws
+fields false false true d n i hd hn hi = grind bit_laws
+fields false true false d n i hd hn hi = grind bit_laws
+fields false true true d n i hd hn hi = grind bit_laws
+fields true false false d n i hd hn hi = grind bit_laws
+fields true false true d n i hd hn hi = grind bit_laws
+fields true true false d n i hd hn hi = grind bit_laws
+fields true true true d n i hd hn hi = grind bit_laws
+
+pub recover : (wide sub flags : Bool) (d n i : ℕ) → d < 31 → n < 32 → i < 8192 →
+    decode (little (code wide sub flags d n i)) ≡ selected wide sub flags d n i
+recover false false false d n i hd hn hi =
+    let w = code false false false d n i in
+    let sf : set w 31 ≡ false = grind_qf in
+    let ok : ltb w 4294967296 ≡ true = grind_qf in
+    let major : w / 67108864 ≡ 4 = omega in
+    let byte : w / 16777216 ≡ 17 = omega in
+    let head : w / 8388608 ≡ 34 = omega in
+    let dest : rd w ≡ d = omega in
+    let src : rn w ≡ n = omega in
+    let normal : eqb d 31 ≡ false = grind_qf in
+    let imm : w / 1024 % 4096 ≡ i % 4096 = omega in
+    let unit : ◌≡◌ {A = ℕ} (cond (set w 22) 4096 1) (cond (ltb i 4096) 1 4096) = grind_qf in
+    rw (fetch32 w (omega), ok, major, byte, head, sf, dest, src, imm, unit) refl
+recover false false true d n i hd hn hi =
+    let w = code false false true d n i in
+    let sf : set w 31 ≡ false = grind_qf in
+    let ok : ltb w 4294967296 ≡ true = grind_qf in
+    let major : w / 67108864 ≡ 12 = omega in
+    let byte : w / 16777216 ≡ 49 = omega in
+    let head : w / 8388608 ≡ 98 = omega in
+    let dest : rd w ≡ d = omega in
+    let src : rn w ≡ n = omega in
+    let normal : eqb d 31 ≡ false = grind_qf in
+    let imm : w / 1024 % 4096 ≡ i % 4096 = omega in
+    let unit : ◌≡◌ {A = ℕ} (cond (set w 22) 4096 1) (cond (ltb i 4096) 1 4096) = grind_qf in
+    rw (fetch32 w (omega), ok, major, byte, head, sf, dest, src, imm, unit) refl
+recover false true false d n i hd hn hi =
+    let w = code false true false d n i in
+    let sf : set w 31 ≡ false = grind_qf in
+    let ok : ltb w 4294967296 ≡ true = grind_qf in
+    let major : w / 67108864 ≡ 20 = omega in
+    let byte : w / 16777216 ≡ 81 = omega in
+    let head : w / 8388608 ≡ 162 = omega in
+    let dest : rd w ≡ d = omega in
+    let src : rn w ≡ n = omega in
+    let normal : eqb d 31 ≡ false = grind_qf in
+    let imm : w / 1024 % 4096 ≡ i % 4096 = omega in
+    let unit : ◌≡◌ {A = ℕ} (cond (set w 22) 4096 1) (cond (ltb i 4096) 1 4096) = grind_qf in
+    rw (fetch32 w (omega), ok, major, byte, head, sf, dest, src, imm, unit) refl
+recover false true true d n i hd hn hi =
+    let w = code false true true d n i in
+    let sf : set w 31 ≡ false = grind_qf in
+    let ok : ltb w 4294967296 ≡ true = grind_qf in
+    let major : w / 67108864 ≡ 28 = omega in
+    let byte : w / 16777216 ≡ 113 = omega in
+    let head : w / 8388608 ≡ 226 = omega in
+    let dest : rd w ≡ d = omega in
+    let src : rn w ≡ n = omega in
+    let normal : eqb d 31 ≡ false = grind_qf in
+    let imm : w / 1024 % 4096 ≡ i % 4096 = omega in
+    let unit : ◌≡◌ {A = ℕ} (cond (set w 22) 4096 1) (cond (ltb i 4096) 1 4096) = grind_qf in
+    rw (fetch32 w (omega), ok, major, byte, head, sf, dest, src, imm, unit) refl
+recover true false false d n i hd hn hi = earlier false d n i (omega) hn hi
+recover true false true d n i hd hn hi =
+    let w = code true false true d n i in
+    let sf : set w 31 ≡ true = grind_qf in
+    let ok : ltb w 4294967296 ≡ true = grind_qf in
+    let major : w / 67108864 ≡ 44 = omega in
+    let byte : w / 16777216 ≡ 177 = omega in
+    let head : w / 8388608 ≡ 354 = omega in
+    let dest : rd w ≡ d = omega in
+    let src : rn w ≡ n = omega in
+    let normal : eqb d 31 ≡ false = grind_qf in
+    let imm : w / 1024 % 4096 ≡ i % 4096 = omega in
+    let unit : ◌≡◌ {A = ℕ} (cond (set w 22) 4096 1) (cond (ltb i 4096) 1 4096) = grind_qf in
+    rw (fetch32 w (omega), ok, major, byte, head, sf, dest, src, imm, unit, normal) refl
+recover true true false d n i hd hn hi = earlier true d n i (omega) hn hi
+recover true true true d n i hd hn hi =
+    let w = code true true true d n i in
+    let sf : set w 31 ≡ true = grind_qf in
+    let ok : ltb w 4294967296 ≡ true = grind_qf in
+    let major : w / 67108864 ≡ 60 = omega in
+    let byte : w / 16777216 ≡ 241 = omega in
+    let head : w / 8388608 ≡ 482 = omega in
+    let dest : rd w ≡ d = omega in
+    let src : rn w ≡ n = omega in
+    let normal : eqb d 31 ≡ false = grind_qf in
+    let imm : w / 1024 % 4096 ≡ i % 4096 = omega in
+    let unit : ◌≡◌ {A = ℕ} (cond (set w 22) 4096 1) (cond (ltb i 4096) 1 4096) = grind_qf in
+    rw (fetch32 w (omega), ok, major, byte, head, sf, dest, src, imm, unit, normal) refl

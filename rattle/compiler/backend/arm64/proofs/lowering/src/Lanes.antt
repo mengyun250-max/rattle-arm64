@@ -1,0 +1,73 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌^◌, ◌+◌, ◌-◌, ◌*◌, ◌/◌, bit_and, bit_or, ◌%◌, ◌<◌, ◌≤◌
+from native.Bits use bit_laws
+from native.Bool use eqb, ltb, leb
+from std.Bool use Bool, true, false, cond, not, ◌&&◌, ◌||◌
+from std.Logic use ◌≢◌, ◌⊎◌, inl, inr
+from std.Path use refl, ap, sym, ◌≡◌, ◌∙◌
+from A64.Word use W, wrap, fetch32, little, signed_add
+from A64.Byte use eight, lane
+from A64.Machine use pick, deposit, unit8, extend_to
+
+-- Bit interval [log2 unit, log2 unit + log2 modulus) of an aligned
+-- 64-bit cell. A single fact covers all source values, even oversized.
+abbrev pub Field : ℕ → ℕ → ℕ → ℕ → Type 0
+Field old value unit modulus =
+    let changed = deposit old value unit modulus in
+    (changed < W) × (pick changed unit modulus ≡ value % modulus) ×
+    (changed % unit ≡ old % unit) ×
+    (changed / (unit * modulus) ≡ old / (unit * modulus))
+
+pub half : (old value a : ℕ) → old < W → a % 2 ≡ 0 → Field old value (unit8 a) 65536
+half old value a limit aligned =
+    let where_at : (a % 8 ≡ 0) ⊎ ((a % 8 ≡ 2) ⊎ ((a % 8 ≡ 4) ⊎ (a % 8 ≡ 6))) = omega in
+    elim where_at [
+        inl k ↦ rw k (omega, omega, omega, omega)
+      | inr h ↦ elim h [
+          inl k ↦ rw k (omega, omega, omega, omega)
+        | inr hh ↦ elim hh [
+            inl k ↦ rw k (omega, omega, omega, omega)
+          | inr k ↦ rw k (omega, omega, omega, omega) ] ] ]
+
+pub word : (old value a : ℕ) → old < W → a % 4 ≡ 0 → Field old value (unit8 a) 4294967296
+word old value a limit aligned =
+    let where_at : (a % 8 ≡ 0) ⊎ (a % 8 ≡ 4) = omega in
+    elim where_at [
+        inl k ↦ rw k (omega, omega, omega, omega)
+      | inr k ↦ rw k (omega, omega, omega, omega) ]
+
+pub double : (old value a : ℕ) → old < W → a % 8 ≡ 0 → Field old value (unit8 a) W
+double old value a limit aligned = rw aligned (omega, omega, omega, omega)
+
+pub field : (old value a sz : ℕ) → old < W → sz < 4 → a % (2 ^ sz) ≡ 0 →
+    Field old value (unit8 a) (256 ^ (2 ^ sz))
+field old value a sz limit size =
+    let cases : (sz ≡ 0) ⊎ ((sz ≡ 1) ⊎ ((sz ≡ 2) ⊎ (sz ≡ 3))) = omega in
+    elim cases [
+        inl k ↦ rw k (λ _. lane old value a limit)
+      | inr h ↦ elim h [
+          inl k ↦ rw k (half old value a limit)
+        | inr hh ↦ elim hh [
+            inl k ↦ rw k (word old value a limit)
+          | inr k ↦ rw k (double old value a limit) ] ] ]
+
+abbrev pub Signed : ℕ → ℕ → ℕ → Type 0
+Signed cap modulus x =
+    let y = extend_to cap modulus x in
+    (y < cap) × (y % modulus ≡ x) ×
+    (x < modulus / 2 → y ≡ x) × (modulus / 2 ≤ x → y + modulus ≡ cap + x)
+
+pub signed8to64 : (x : ℕ) → x < 2 ^ 8 → Signed (2 ^ 64) (2 ^ 8) x
+signed8to64 x h = grind_qf
+
+pub signed16to64 : (x : ℕ) → x < 2 ^ 16 → Signed (2 ^ 64) (2 ^ 16) x
+signed16to64 x h = grind_qf
+
+pub signed32to64 : (x : ℕ) → x < 2 ^ 32 → Signed (2 ^ 64) (2 ^ 32) x
+signed32to64 x h = grind_qf
+
+pub signed8to32 : (x : ℕ) → x < 2 ^ 8 → Signed (2 ^ 32) (2 ^ 8) x
+signed8to32 x h = grind_qf
+
+pub signed16to32 : (x : ℕ) → x < 2 ^ 16 → Signed (2 ^ 32) (2 ^ 16) x
+signed16to32 x h = grind_qf

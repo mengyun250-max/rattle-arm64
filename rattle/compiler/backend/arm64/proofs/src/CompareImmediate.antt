@@ -36,5 +36,6 @@ cmp_imm r k reg small =
     let g9 : matches w 0xfffffc00 0x12001c00 ≡ false = grind bit_laws in
     let g10 : matches w 0xfffffc00 0x52030000 ≡ false = grind bit_laws in
     let g11 : matches w 0xff80001f 0xf100001f ≡ true = grind bit_laws in
-    rw (fetch32 w (omega), ok, major, byte, head, top, g0, g1, g2, g3, g4, g5,
+    let zero_dst : w % 32 ≡ 31 = omega in
+    rw (fetch32 w (omega), ok, major, byte, head, top, zero_dst, g0, g1, g2, g3, g4, g5,
         g6, g7, g8, g9, g10, g11, rn, imm, shift, scale) refl

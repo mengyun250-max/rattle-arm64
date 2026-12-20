@@ -1,0 +1,62 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌%◌, ◌<◌, ◌≤◌
+from std.Bool use Bool, true, false, cond
+from std.Option use some
+from std.Path use refl, ◌≡◌
+from native.Bool use leb
+from RattleIntegers.Integer use pos
+from RattleLanguage.Syntax use BinaryOp, Mode, strict, wrapping, add, sub, int
+use RattleLanguage.Value as V
+from RattleLanguage.Operators use binary_value
+from RattleDenotation.Context use Context, has_type
+from A64Semantics.Integer use ty, cap, minus, plus_value, minus_value, valid
+
+abbrev pub integer : Bool → ℕ → V.Value
+integer wide x = V.int (ty wide) (pos x)
+
+abbrev pub op : Bool → Mode → BinaryOp
+op minus mode = cond minus (sub mode) (add mode)
+
+abbrev pub result : Bool → Bool → ℕ → ℕ → ℕ
+result wide subtract x y =
+    cond subtract ((x + cap wide - y) % cap wide) ((x + y) % cap wide)
+
+pub bounded : (wide subtract : Bool) (x y : ℕ) → result wide subtract x y < cap wide
+bounded true true x y = omega
+bounded true false x y = omega
+bounded false true x y = omega
+bounded false false x y = omega
+
+pub typed : (ctx : Context) (wide : Bool) (x : ℕ) → x < cap wide →
+    has_type ctx (integer wide x) (int (ty wide)) ≡ true
+typed ctx true x h = grind_qf
+typed ctx false x h = grind_qf
+
+pub wraps : (wide subtract : Bool) (x y : ℕ) → x < cap wide → y < cap wide →
+    binary_value (op subtract wrapping) (integer wide x) (integer wide y) ≡
+        some (integer wide (result wide subtract x y))
+wraps wide true x y hx hy = minus_value wide x y hx hy
+wraps wide false x y hx hy = plus_value wide x y
+
+abbrev pub Fits : Bool → Bool → ℕ → ℕ → Type 0
+Fits wide true x y = y ≤ x
+Fits wide false x y = x + y < cap wide
+
+pub exact : (wide subtract : Bool) (x y : ℕ) → x < cap wide → y < cap wide →
+    Fits wide subtract x y →
+    binary_value (op subtract strict) (integer wide x) (integer wide y) ≡
+        some (integer wide (result wide subtract x y))
+exact true false x y hx hy ok =
+    let same : result true false x y ≡ x + y = omega in
+    rw (same, valid true (x + y) ok) refl
+exact true true x y hx hy ok =
+    let same : result true true x y ≡ x - y = omega in
+    let posdiff : leb y x ≡ true = grind_qf in
+    rw (same, minus x y, posdiff, valid true (x - y) (omega)) refl
+exact false false x y hx hy ok =
+    let same : result false false x y ≡ x + y = omega in
+    rw (same, valid false (x + y) ok) refl
+exact false true x y hx hy ok =
+    let same : result false true x y ≡ x - y = omega in
+    let posdiff : leb y x ≡ true = grind_qf in
+    rw (same, minus x y, posdiff, valid false (x - y) (omega)) refl

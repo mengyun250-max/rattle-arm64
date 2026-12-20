@@ -1,0 +1,74 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from std.List use List
+from std.Path use refl, ap, ◌≡◌, ◌∙◌
+from RattleLanguage.Syntax use Ty
+from RattleDenotation.Context use Context
+from RattleDenotation.Expressions use Locals
+from RattleDenotation.Denotation use run_statement, normally
+from RattleTrees.Tree use pure
+from A64.Machine use Bank, Map, State, step, Next
+from A64.MovePlan use At
+from A64Lower.Homes use Kind, footprint
+from A64Lower.Registers use Reg, number, view
+from A64Lower.Reload use avoids
+from A64Lower.ArithImm use amount
+from A64Semantics.Integer use cap
+from A64Semantics.Binary use integer, result, bounded
+from A64Semantics.Statement use action
+from A64Semantics.Immediate use immediate, effect, immediate_fits
+from A64Lower.Registers use free
+from A64Semantics.Homes use Widths, Represents, load, save
+from A64Semantics.Instruction use Operation, legal, instr, input, answer, ready, statement, next,
+    stored
+from A64Lower.FlagStep use one, post
+from A64Semantics.Immediate use Effect
+from A64Semantics.Statement use literal
+
+-- Separate the MIR and machine parts at the shared, pre-store value.
+pub source_step : (ctx : Context) (types : List Ty) (widths : Widths)
+    (fp : ℕ) (xs : List Kind) (p : Operation) (locals : Locals) (memory : Bank) →
+    legal widths xs p types → ready widths xs p fp locals memory →
+    Represents widths fp xs locals memory →
+    run_statement ctx types (statement widths xs p) locals ≡
+        pure (normally (next widths xs p fp locals memory))
+source_step ctx types widths fp xs p locals memory valid prepared rel =
+    let current = load widths fp xs locals memory p.src rel valid.0.0 prepared.0 in
+    let width = widths p.src in
+    let small = immediate_fits width p.imm valid.4 in
+    action ctx types locals p.precise width p.subtract p.dst p.src (immediate width p.imm)
+        (input widths xs p fp memory) (amount p.imm) current.0 small valid.6 current.1
+        (literal ctx locals width (amount p.imm) small) prepared.1
+
+pub related : (types : List Ty) (widths : Widths) (fp : ℕ) (xs : List Kind) (p : Operation)
+    (locals : Locals) (memory : Bank) → legal widths xs p types → footprint xs ≤ fp →
+    Represents widths fp xs locals memory →
+    Represents widths fp xs (next widths xs p fp locals memory) (stored widths xs p fp memory)
+related types widths fp xs p locals memory valid capacity rel =
+    let x = answer widths xs p fp memory in
+    let fits : x < cap (widths p.dst) =
+        rw valid.5 (bounded (widths p.src) p.subtract (input widths xs p fp memory) (amount p.imm)) in
+    let stored_data = save widths fp xs locals memory p.dst x rel capacity valid.1.0 fits in
+    let same : integer (widths p.src) x ≡ integer (widths p.dst) x = rw valid.5 refl in
+    rw same stored_data
+
+pub named : (s : State) (r : Reg) → number r < 31 → view s r ≡ s.r (number r)
+named s r h = grind_qf
+
+pub issue : (m : Map) (s : State) (types : List Ty) (widths : Widths) (xs : List Kind)
+    (p : Operation) (x : ℕ) → legal widths xs p types →
+    x < cap (widths p.src) → view s p.reg ≡ x → At m s.pc (instr widths xs p) →
+    let v = result (widths p.src) p.subtract x (amount p.imm) in
+    (t : State) × (step m s ≡ Next t) × Effect s t (number p.reg) v × (view t p.reg ≡ v)
+issue m s types widths xs p x valid bounded_x loaded at =
+    let w = widths p.src in
+    let d = number p.reg in
+    let i = p.imm in
+    let reg = (avoids p.reg valid.2).0 in
+    let t = post s w p.subtract p.flags d x (amount i) in
+    let issued = one m s w p.subtract p.flags d d i reg (omega reg) valid.4 at in
+    let issued' : step m s ≡ Next t =
+        issued ∙ ap (λ a. Next (post s w p.subtract p.flags d a (amount i))) loaded in
+    let changed = effect s w p.subtract p.flags d x (amount i) reg
+        (free p.reg).3 bounded_x (immediate_fits w i valid.4) in
+    (t, issued', changed, named t p.reg reg ∙ changed.0)

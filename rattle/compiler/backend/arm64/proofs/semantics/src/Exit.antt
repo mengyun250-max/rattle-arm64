@@ -1,0 +1,58 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌
+from std.Bool use true
+from std.List use List
+from std.Logic use ◌≢◌
+from std.Path use ap, ◌≡◌, ◌∙◌
+from A64.Word use wrap
+from A64.Machine use Map, State, run, chain, Next
+from A64.MovePlan use count, Placed
+from A64Lower.Homes use Kind
+from A64Lower.Registers use Rax, number
+from A64Lower.Spill use In, Fits, plan
+from A64Lower.Reload use Dest, reload
+from A64Lower.Slots use addr
+from A64Lower.Registers use R15
+from A64Lower.FramePair use Header, Saved
+from A64Lower.StoreFile use Above, header
+from A64Lower.CloseFrame use Tail, leave, returned
+
+from A64.MovePlan use Code
+abbrev pub ResultCode : List Kind → ℕ → ℕ → Code
+ResultCode xs i f = plan xs i 0 true Rax f
+
+abbrev pub EndAt : Map → ℕ → List Kind → ℕ → ℕ → Type 0
+EndAt m pc xs i f =
+    let p = ResultCode xs i f in
+    Placed m pc p × Tail m (wrap (pc + 4 * count p))
+
+pub general : Dest Rax
+general =
+    ((λ eq. let impossible : 6 ≡ 31 = ap number eq in omega),
+     (λ eq. let impossible : 6 ≡ 29 = ap number eq in omega))
+
+pub keeps_limit : Rax ≢ R15
+keeps_limit eq = let impossible : 6 ≡ 27 = ap number eq in omega
+
+abbrev pub Exit : State → State → ℕ → Type 0
+Exit initial t x =
+    (t.pc ≡ initial.r 30) × (t.sp ≡ initial.sp) × (t.r 29 ≡ initial.r 29) ×
+    (t.r 30 ≡ initial.r 30) × (t.r 18 ≡ initial.r 18) × (t.r 27 ≡ initial.r 27) × (t.r 6 ≡ x)
+
+pub finish : (m : Map) (initial s : State) (fp n : ℕ) (xs : List Kind) (i f : ℕ) →
+    Header m fp → initial.sp ≡ fp + 16 → In m s fp n xs → Saved initial s fp →
+    s.r 18 ≡ initial.r 18 → s.r 27 ≡ initial.r 27 → Fits xs i 0 f →
+    EndAt m s.pc xs i f →
+    (t : State) × (run m (count (ResultCode xs i f) + 3) s ≡ Next t) ×
+        Exit initial t (s.mem (addr fp xs i 0))
+finish m initial s fp n xs i f head sp state kept platform limit slot tail =
+    let a = reload m s fp n xs i 0 Rax f state slot general tail.0 in
+    let u = a.0 in
+    let untouched : Above fp s u = λ k high. ap (λ b. b k) a.3 in
+    let frame = header fp initial s u kept untouched in
+    let b = leave m initial u fp head sp a.2.1 frame (rw a.1.1 tail.1) in
+    let end = returned initial u fp in
+    let restored = b.8 18 (omega) (omega) ∙ a.1.2.0 ∙ platform in
+    let guard = b.8 27 (omega) (omega) ∙ a.5 R15 keeps_limit ∙ limit in
+    (end, chain m (count (ResultCode xs i f)) 3 s u _ a.1.0 b.0,
+        (b.1, b.2, b.3, b.4, restored, guard, b.5 ∙ a.4))

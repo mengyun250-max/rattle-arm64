@@ -1,0 +1,90 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌<◌
+from native.List use get_elem?
+from std.Bool use Bool, true, false
+from std.List use List
+from std.Logic use ◌≢◌
+from std.Option use some
+from std.Path use ◌≡◌
+from RattleLanguage.Syntax use int, Ty, Statement
+from RattleDenotation.Expressions use Locals, update
+from A64.Word use wrap, little
+from A64.Machine use Bank, Map
+from A64.MovePlan use count, At, Placed, Code
+from A64Lower.Homes use Kind
+from A64Lower.Registers use Reg, number
+from A64Lower.Spill use Fits, plan
+from A64Lower.Reload use Dest
+from A64Lower.Slots use addr, store
+from A64Lower.ArithImm use amount
+from A64Lower.ImmediateFlags use code
+from A64Semantics.Integer use ty
+from A64Semantics.Binary use integer, result
+from A64Semantics.Statement use Safe, source
+from A64Semantics.Immediate use immediate
+from A64Lower.Registers use R15
+from A64Semantics.Homes use Widths, Live
+
+-- A register-to-stack operation of the baseline backend. The same
+-- register can be used repeatedly. Input and output may share a home.
+pub record Operation : Type 0 where
+    pub dst : ℕ
+    pub src : ℕ
+    pub reg : Reg
+    pub imm : ℕ
+    pub precise : Bool
+    pub subtract : Bool
+    pub flags : Bool
+    pub read_mask : ℕ
+    pub write_mask : ℕ
+
+mod _ (widths : Widths) (xs : List Kind) (p : Operation) where
+    abbrev pub legal : List Ty → Type 0
+    legal types =
+        Fits xs p.src 0 p.read_mask × Fits xs p.dst 0 p.write_mask × Dest p.reg ×
+        (p.reg ≢ R15) × (p.imm < 8192) × (widths p.dst ≡ widths p.src) ×
+        (get_elem? types p.dst ≡ some (int (ty (widths p.src))))
+
+    abbrev pub before : Code
+    before = plan xs p.src 0 true p.reg p.read_mask
+
+    abbrev pub after : Code
+    after = plan xs p.dst 0 false p.reg p.write_mask
+
+    abbrev pub instr : ℕ
+    instr = little (code (widths p.src) p.subtract p.flags (number p.reg) (number p.reg) p.imm)
+
+    abbrev pub enter_at : ℕ → ℕ
+    enter_at pc = wrap (pc + 4 * count before)
+
+    abbrev pub write_at : ℕ → ℕ
+    write_at pc = wrap (enter_at pc + 4)
+
+    abbrev pub length : ℕ
+    length = count before + 1 + count after
+
+    abbrev pub places : Map → ℕ → Type 0
+    places m pc =
+        Placed m pc before × At m (enter_at pc) instr × Placed m (write_at pc) after
+
+    abbrev pub input : ℕ → Bank → ℕ
+    input fp memory = memory (addr fp xs p.src 0)
+
+    abbrev pub answer : ℕ → Bank → ℕ
+    answer fp memory =
+        result (widths p.src) p.subtract (input fp memory) (amount p.imm)
+
+    abbrev pub ready : ℕ → Locals → Bank → Type 0
+    ready fp locals memory =
+        Live locals p.src ×
+        Safe p.precise (widths p.src) p.subtract (input fp memory) (amount p.imm)
+
+    abbrev pub statement : Statement
+    statement = source p.precise (widths p.src) p.subtract p.dst p.src
+        (immediate (widths p.src) p.imm)
+
+    abbrev pub next : ℕ → Locals → Bank → Locals
+    next fp locals memory = update locals p.dst (integer (widths p.src) (answer fp memory))
+
+    abbrev pub stored : ℕ → Bank → Bank
+    stored fp memory = store memory fp xs p.dst 0 (answer fp memory)

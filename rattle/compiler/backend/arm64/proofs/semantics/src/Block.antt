@@ -1,0 +1,74 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌
+from native.Bool use eqb
+from std.Bool use false
+from std.List use List, [], ◌∷◌
+from std.Path use refl, ◌≡◌, ◌∙◌
+from RattleLanguage.Syntax use Ty
+from RattleDenotation.Context use Context
+from RattleDenotation.Expressions use Locals
+from RattleDenotation.Denotation use run_statement, normally
+from RattleTrees.Tree use pure
+from A64.Word use wrap
+from A64.Machine use Bank, Map
+from A64Lower.Homes use Kind
+from A64Lower.Slots use addr
+from A64Semantics.Homes use Widths
+from A64Semantics.Instruction use Operation, legal, length, places, ready, statement, next,
+    stored
+from A64.Word use W
+from A64Lower.Slots use interval, Room
+from RattleLanguage.Syntax use Body, skip, ◌⨾◌
+from RattleDenotation.Denotation use run_body
+from RattleTrees.Proofs.Tree use pure-bind
+
+-- The same plan determines a MIR body and the placed machine words.
+-- The certificate asks only for liveness, operand and placement checks,
+-- never for a precomputed MIR execution or a machine result.
+mod _ (widths : Widths) (xs : List Kind) where
+    abbrev pub body : List Operation → Body
+    body [] = skip
+    body (p ∷ ps) = statement widths xs p ⨾ body ps
+
+    abbrev pub count_all : List Operation → ℕ
+    count_all [] = 0
+    count_all (p ∷ ps) = length widths xs p + count_all ps
+
+    abbrev pub layout : Map → ℕ → List Operation → Type 0
+    layout m pc [] = pc < W
+    layout m pc (p ∷ ps) = places widths xs p m pc ×
+        layout m (wrap (pc + 4 * length widths xs p)) ps
+
+    abbrev pub safe : List Ty → ℕ → Locals → Bank → List Operation → Type 0
+    safe types fp locals memory [] = Unit {0}
+    safe types fp locals memory (p ∷ ps) =
+        legal widths xs p types × ready widths xs p fp locals memory ×
+        safe types fp (next widths xs p fp locals memory) (stored widths xs p fp memory) ps
+
+    abbrev pub values : ℕ → Locals → Bank → List Operation → Locals
+    values fp locals memory [] = locals
+    values fp locals memory (p ∷ ps) =
+        values fp (next widths xs p fp locals memory) (stored widths xs p fp memory) ps
+
+    abbrev pub final : ℕ → Bank → List Operation → Bank
+    final fp memory [] = memory
+    final fp memory (p ∷ ps) = final fp (stored widths xs p fp memory) ps
+
+pub survives : (widths : Widths) (xs : List Kind) (m : Map) (fp n : ℕ)
+    (types : List Ty) (locals : Locals) (memory : Bank) (ps : List Operation) →
+    Room m fp n xs → safe widths xs types fp locals memory ps →
+    (a : ℕ) → fp - 16 ≤ a → final widths xs fp memory ps a ≡ memory a
+survives widths xs m fp n types locals memory [] room ok a high = refl
+survives widths xs m fp n types locals memory (p ∷ ps) room ok a high =
+    let head = stored widths xs p fp memory in
+    let high_address : addr fp xs p.dst 0 + 8 ≤ fp - 16 =
+        (interval m fp n xs p.dst 0 8 room ok.0.1.0.1).1 in
+    let outside : eqb (addr fp xs p.dst 0) a ≡ false = grind_qf only (high_address, high) in
+    let first : head a ≡ memory a = rw outside refl in
+    survives widths xs m fp n types (next widths xs p fp locals memory) head ps room ok.2 a high ∙ first
+
+pub beginning : (ctx : Context) (types : List Ty) (widths : Widths) (xs : List Kind)
+    (p : Operation) (ps : List Operation) (locals changed : Locals) →
+    run_statement ctx types (statement widths xs p) locals ≡ pure (normally changed) →
+    run_body ctx types (body widths xs (p ∷ ps)) locals ≡ run_body ctx types (body widths xs ps) changed
+beginning ctx types widths xs p ps locals changed first = rw first (simp (pure-bind))

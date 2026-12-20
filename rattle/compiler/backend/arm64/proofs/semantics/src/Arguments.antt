@@ -1,0 +1,75 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌
+from native.Bool use eqb
+from std.Bool use false
+from std.List use List
+from std.Logic use ◌⊎◌, inl, inr
+from std.Path use refl, ◌≡◌, ◌∙◌
+from A64.Word use wrap
+from A64.Machine use Bank, Map, State
+from A64Lower.Homes use Kind, footprint
+from A64Lower.Spill use In, Fits
+from A64Lower.Slots use addr, store, hit, miss
+from A64Semantics.Statement use source
+from A64Semantics.Cycle use Goes
+from A64.Word use W
+from A64Lower.Slots use interval
+from A64Lower.Slots use Room
+from A64Semantics.Receive use enter_at_slot, nargs_cost, SameArgs, one
+from A64Semantics.Simulation use add_steps
+
+-- Prefix of the integer argument sequence. The logical argument
+-- number, the physical register and the slot index coincide here.
+abbrev pub cost : List Kind → ℕ → ℕ
+cost xs zero = 0
+cost xs (suc i) = cost xs i + nargs_cost xs i
+
+abbrev pub placed : Map → ℕ → List Kind → ℕ → Type 0
+placed m pc xs zero = pc < W
+placed m pc xs (suc i) = placed m pc xs i ×
+    enter_at_slot m (wrap (pc + 4 * cost xs i)) xs i
+
+abbrev pub enough : List Kind → ℕ → Type 0
+enough xs k = (i : ℕ) → i < k → Fits xs i 0 8192
+
+abbrev pub initialized : Bank → ℕ → List Kind → Bank → ℕ → Bank
+initialized source fp xs mem zero = mem
+initialized source fp xs mem (suc i) =
+    store (initialized source fp xs mem i) fp xs i 0 (source i)
+
+pub receive : (m : Map) (s : State) (fp n : ℕ) (xs : List Kind) (k : ℕ) →
+    In m s fp n xs → k ≤ 6 → enough xs k → placed m s.pc xs k →
+    (t : State) × Goes m s t fp n xs (cost xs k) ×
+        (t.mem ≡ initialized s.r fp xs s.mem k) × SameArgs s t
+receive m s fp n xs zero state small fits pc =
+    (s, (refl, omega, state, (refl, refl, refl)), refl, λ j bound. refl)
+receive m s fp n xs (suc i) state small fits at =
+    let part = receive m s fp n xs i state (omega) (λ j h. fits j (omega)) at.0 in
+    let a = part.0 in
+    let final = one m a fp n xs i part.1.2 (omega) (fits i (omega)) (rw part.1.1 at.1) in
+    let b = final.0 in
+    let both = add_steps m s a b fp n xs (cost xs i) (nargs_cost xs i) part.1 final.1 in
+    let entry : a.r i ≡ s.r i = part.3 i (omega) in
+    (b, both, final.2 ∙ (rw (part.2, entry) refl),
+        λ j bound. final.3 j bound ∙ part.3 j bound)
+
+pub got : (regs : Bank) (fp : ℕ) (xs : List Kind) (mem : Bank) (k i : ℕ) →
+    footprint xs ≤ fp → enough xs k → i < k →
+    initialized regs fp xs mem k (addr fp xs i 0) ≡ regs i
+got regs fp xs mem zero i fits room h = omega
+got regs fp xs mem (suc j) i fits room h =
+    let earlier = initialized regs fp xs mem j in
+    let cases : (i ≡ j) ⊎ (i < j) = omega in
+    elim cases [
+        inl same ↦ rw same (hit earlier fp xs j 0 (regs j))
+      | inr lt ↦ miss earlier fp xs j i 0 0 (regs j) fits (room j (omega)).0 (room i h).0
+            (inl (omega)) ∙ got regs fp xs mem j i fits (λ a b. room a (omega)) lt ]
+
+pub above : (regs : Bank) (fp : ℕ) (xs : List Kind) (mem : Bank) (k a : ℕ)
+    (m : Map) (n : ℕ) → Room m fp n xs → enough xs k → fp - 16 ≤ a →
+    initialized regs fp xs mem k a ≡ mem a
+above regs fp xs mem zero a m n room fits high = refl
+above regs fp xs mem (suc i) a m n room fits high =
+    let ends = (interval m fp n xs i 0 8 room (fits i (omega)).0.1).1 in
+    let out : eqb (addr fp xs i 0) a ≡ false = grind_qf only (ends, high) in
+    rw out (above regs fp xs mem i a m n room (λ j h. fits j (omega)) high)

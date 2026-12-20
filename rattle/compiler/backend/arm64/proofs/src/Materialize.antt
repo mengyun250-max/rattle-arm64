@@ -36,7 +36,7 @@ logical_move d x f rd small mask m s at =
     let run : step m s ≡ Next (assign s d x) =
             ap (execute m s) code ∙ constant m s d f rd small (mask small).0
             ∙ ap (λ v. Next (assign s d v)) (mask small).1 in
-    (assign s d x, run, wrote s d x rd, refl, refl, refl, refl, λ r other. grind_qf)
+    (assign s d x, run, wrote s d x rd, refl, refl, refl, refl, λ r other. grind_qf only (other))
 
 pub materialize : (d x f : ℕ) → d < 31 → x < W → Mask f x → Places d x (emit d x f)
 materialize d x f rd ok mask = decide (fast d x f) refl

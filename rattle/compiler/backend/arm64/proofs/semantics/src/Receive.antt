@@ -1,0 +1,45 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌<◌
+from std.Bool use false
+from std.List use List
+from std.Path use sym, ◌≡◌, ◌∙◌
+from A64.Word use wrap
+from A64.Machine use Map, State, chain
+from A64.MovePlan use count, At, Placed
+from A64Lower.Homes use Kind
+from A64Lower.Registers use Rax
+from A64Lower.Spill use In, Fits, spill, plan
+from A64Lower.Slots use store
+from A64Lower.Registers use R15
+from A64Semantics.Cycle use Goes, Stable
+from A64Semantics.Exit use general
+from A64Semantics.Argument use mov, move, named, copied, register
+
+abbrev pub enter_at_slot : Map → ℕ → List Kind → ℕ → Type 0
+enter_at_slot m pc xs i =
+    At m pc (mov i) × Placed m (wrap (pc + 4)) (plan xs i 0 false Rax 8192)
+
+abbrev pub nargs_cost : List Kind → ℕ → ℕ
+nargs_cost xs i = 1 + count (plan xs i 0 false Rax 8192)
+
+abbrev pub SameArgs : State → State → Type 0
+SameArgs s t = (j : ℕ) → j < 6 → t.r j ≡ s.r j
+
+pub one : (m : Map) (s : State) (fp n : ℕ) (xs : List Kind) (i : ℕ) →
+    In m s fp n xs → i < 6 → Fits xs i 0 8192 → enter_at_slot m s.pc xs i →
+    (t : State) × Goes m s t fp n xs (nargs_cost xs i) ×
+        (t.mem ≡ store s.mem fp xs i 0 (s.r i)) × SameArgs s t
+one m s fp n xs i state small fits at =
+    let a = move m s i small at.0 in
+    let u = copied s i in
+    let current : In m u fp n xs = (state.0, state.1, state.2) in
+    let b = spill m u fp n xs i 0 Rax 8192 current fits general.0 at.1 in
+    let t = b.0 in
+    let count_st = count (plan xs i 0 false Rax 8192) in
+    let done = chain m 1 count_st s u _ a b.1.0 in
+    let loc : t.pc ≡ wrap (s.pc + 4 * (1 + count_st)) = omega b.1.1 in
+    let held : Stable s t = (b.1.2.0, b.4 R15, b.1.2.1) in
+    let arg : SameArgs s t =
+        λ j h. sym (named t j h) ∙ b.4 (register j) ∙ named u j h ∙
+            (let old : u.r j ≡ s.r j = grind_qf only (h) in old) in
+    (t, (done, loc, b.2, held), b.3, arg)

@@ -42,6 +42,45 @@ python3 tests/arm64_elf/machine.py --case checked --elf "$out/contract-exe" \
 改动证明库后从 `rattle/` 重新运行
 `bash bootstrap/arm64-proof-hashes.sh > compiler/cli/rattle/src/arm64/hashes.rt` 后再构建编译器。
 
+## 从 MIR 函数到返回指令
+
+[A64Semantics.Function.function](semantics/src/Function.antt) 把原版
+`RattleDenotation.Denotation.run_function` 与 `A64.Machine.run` 关联起来。
+定理量化源函数、上下文、栈帧、初始状态、形参、寄存器、内存映射与任意长度的操作列表。
+在合法布局上，给定输入必须能从寄存器读出，所有读取都要有定义，严格算术满足范围要求。
+结论给出实际的步数、机器终态、返回的数值和同一结果的 MIR 表达式。
+退出时 SP、FP、LR、x18 与 x27 保持，PC 到达原返回地址。
+[Entry](semantics/src/Entry.antt) 处理栈检查成功路径和至多 6 个寄存器参数。
+[Simulation](semantics/src/Simulation.antt) 按列表归纳，支持源、目标共用栈槽和反复使用同一寄存器。
+[Instruction](semantics/src/Instruction.antt) 的这组操作是 u32/u64 与可编码立即数的加减，
+允许严格和环绕模式以及更新或保留标志位，最后返回一个有效的局部变量。
+证明需要给出实际指令布局、可用栈空间及有效源类型，不能从任意源程序直接推断这些条件。
+
+[LaneStep](lowering/src/LaneStep.antt) 和 [Lanes](lowering/src/Lanes.antt)
+证明对齐的 1、2、4、8 字节访问的写回、读取、其他字节保持与有符号扩展。
+`A64.Machine` 在同一 64 位存储字内合并窄写入，拒绝未建模的未对齐访问。
+这些单步性质可独立使用，`Function.function` 目前用整字栈槽。
+
+在 `rattle/` 运行以下命令。使用完整 SDK 的默认逻辑库，或在 `opts` 中补充 `--logic`、`--logic-hashes` 和 `--checked-logic`。
+
+```sh
+python3 tests/arm64_elf/machine.py --case semantics --negative
+out=$(mktemp -d)
+opts=(--target aarch64-android --threads 1)
+fixture=tests/arm64_elf/increment
+rattle build --crate-name arm64_plus "${opts[@]}" --output "$out/inc" \
+    --antt "Lib.antt=$fixture/proofs/Lib.antt" "arm64_plus=$fixture/main.rt"
+rattle verdict --mir --crate-name arm64_plus "${opts[@]}" --output "$out/inc.mir" "$out/inc.typed"
+python3 tests/arm64_elf/machine.py --case increment --elf "$out/inc" \
+    --checked-mir "$out/inc.mir" --negative --report "$out/inputs.json"
+```
+
+第二个测试从原版 MIR 与 ELF 的 `arm64_plus::plus` 符号分别读出字节，
+用 [Instance](../../../../tests/arm64_elf/increment/Instance.antt.in) 检查各项前提。
+在给定的栈与装载位置，对任意上下文、任意 `x < 1000` 证明函数返回 `x + 2`。
+还分别篡改指令选择、MIR 常数和 ELF 立即数，要求在对应定理处拒绝。
+整程序构建仍使用上节的机器证书，不会用这一个函数的实例证明代替其他程序的检查。
+
 ## 基线寄存器分配与栈帧
 
 在 `rattle/` 下用 `python3 tests/arm64_elf/machine.py --case lowering --negative --report /tmp/lowering.json`

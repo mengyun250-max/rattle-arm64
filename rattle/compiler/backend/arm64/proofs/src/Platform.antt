@@ -7,11 +7,11 @@ from std.Bool use Bool, true, false, not, ◌&&◌
 from std.Path use ap, refl, ◌∙◌, ◌≡◌
 from A64.Decode use decode, Inst,
     Bad, Nop, Direct, Conditional, CompareZero, TestBit, Indirect,
-    Return, Page, MoveZ, MoveK, MoveR, Offset, RegOp,
+    Return, Page, MoveZ, MoveK, MoveR, Offset, ArithI, RegOp,
     AddScaled, CarryOp, CondCmp, SelectX, CmpImm, Select01, InsertByte,
     ExtractByte, MaskByte, PairSP, SaveSP, Unscaled, Scaled, ReadFlags,
     FlipBit29, WriteFlags, MoveN, OrImm, OrRight, SumFlags, Indexed, RegOffset,
-    BytePost, StorePost, Left3, Increment, TestLow, RoundMask, LoadByte,
+    BytePost, StorePost, Left3, Increment, TestLow, RoundMask, LoadByte, Narrow, NarrowReg,
     CmpWord, SubWord, Mul, ExtendAdd, WideAdd, Supervisor, Breakpoint
 from A64.Machine use Map, State, Result, Next, Svc, Brk, Fault, Bank, execute, fetch, step
 from A64.Frame use Entry, space, fetch_at
@@ -36,6 +36,7 @@ avoids (MoveZ d i u) = free d
 avoids (MoveK d i u) = free d
 avoids (MoveR x d m) = free d && free m
 avoids (Offset sub d n i) = free d && free n
+avoids (ArithI wide sub flags d n i) = free d && free n
 avoids (RegOp sub f d n m) = free d && free n && free m
 avoids (AddScaled d n m) = free d && free n && free m
 avoids (CarryOp sub f d n m) = free d && free n && free m
@@ -66,6 +67,8 @@ avoids (Increment d n m c) = free d && free n && free m
 avoids (TestLow n) = free n
 avoids (RoundMask d n) = free d && free n
 avoids (LoadByte d n i) = free d && free n
+avoids (Narrow sz op d n scale i) = free d && free n
+avoids (NarrowReg sz op d n m how scale) = free d && free n && free m
 avoids (CmpWord sub n i) = free n
 avoids (SubWord d n i) = free d && free n
 avoids (Mul d n m) = free d && free n && free m
@@ -120,6 +123,7 @@ preserve map s (MoveZ d i u) ok = grind_qf
 preserve map s (MoveK d i u) ok = grind_qf
 preserve map s (MoveR x d m) ok = grind_qf
 preserve map s (Offset sub d n i) ok = grind_qf
+preserve map s (ArithI wide sub flags d n i) ok = grind_qf
 preserve map s (RegOp sub f d n m) ok = grind_qf
 preserve map s (AddScaled d n m) ok = grind_qf
 preserve map s (CarryOp sub f d n m) ok = grind_qf
@@ -150,6 +154,8 @@ preserve map s (Increment d n m c) ok = grind_qf
 preserve map s (TestLow n) ok = refl
 preserve map s (RoundMask d n) ok = grind_qf
 preserve map s (LoadByte d n i) ok = grind_qf
+preserve map s (Narrow sz op d n scale i) ok = grind_qf
+preserve map s (NarrowReg sz op d n m how scale) ok = grind_qf
 preserve map s (CmpWord sub n i) ok = refl
 preserve map s (SubWord d n i) ok = grind_qf
 preserve map s (Mul d n m) ok = grind_qf

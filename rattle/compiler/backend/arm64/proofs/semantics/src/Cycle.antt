@@ -1,0 +1,71 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌<◌
+from std.List use List
+from std.Logic use ◌≢◌
+from std.Path use refl, ap, sym, ◌≡◌, ◌∙◌
+from RattleLanguage.Syntax use Ty
+from A64.Word use wrap
+from A64.Machine use Map, State, run, chain, Next
+from A64.MovePlan use count
+from A64Lower.Homes use Kind
+from A64Lower.Registers use number, view
+from A64Lower.Spill use In, spill
+from A64Lower.Reload use reload
+from A64Semantics.Integer use cap
+from A64Lower.Registers use R15, Rbp
+from A64Lower.Displace use there
+from A64Semantics.Homes use Widths
+from A64Semantics.Instruction use Operation, legal, before, after, write_at, length, places,
+    input, answer, stored
+from A64Semantics.Issue use issue
+from A64Lower.Registers use injective, free
+
+abbrev pub Stable : State → State → Type 0
+Stable s t = (t.r 18 ≡ s.r 18) × (t.r 27 ≡ s.r 27) × (t.r 30 ≡ s.r 30)
+
+pub trans : (s t u : State) → Stable s t → Stable t u → Stable s u
+trans s t u a b = (b.0 ∙ a.0, b.1 ∙ a.1, b.2 ∙ a.2)
+
+abbrev pub Goes : Map → State → State → ℕ → ℕ → List Kind → ℕ → Type 0
+Goes m s t fp n xs k =
+    (run m k s ≡ Next t) × (t.pc ≡ wrap (s.pc + 4 * k)) × In m t fp n xs × Stable s t
+
+pub advance : (a b c d k l : ℕ) →
+    b ≡ wrap (a + 4 * k) → c ≡ wrap (b + 4) → d ≡ wrap (c + 4 * l) →
+    d ≡ wrap (a + 4 * (k + 1 + l))
+advance a b c d k l ab bc cd = omega
+
+pub execute : (m : Map) (s : State) (types : List Ty) (widths : Widths)
+    (fp n : ℕ) (xs : List Kind) (p : Operation) →
+    legal widths xs p types → In m s fp n xs →
+    input widths xs p fp s.mem < cap (widths p.src) →
+    places widths xs p m s.pc →
+    (t : State) × Goes m s t fp n xs (length widths xs p) ×
+        (t.mem ≡ stored widths xs p fp s.mem) ×
+        (view t p.reg ≡ answer widths xs p fp s.mem)
+execute m s types widths fp n xs p valid state small at =
+    let r = p.reg in
+    let lo = count (before widths xs p) in
+    let hi = count (after widths xs p) in
+    let a = reload m s fp n xs p.src 0 r p.read_mask state valid.0 valid.2 at.0 in
+    let u = a.0 in
+    let x = input widths xs p fp s.mem in
+    let b = issue m u types widths xs p x valid small a.4 (there m _ _ _ a.1.1 at.1) in
+    let v = b.0 in
+    let different : 29 ≢ number r = λ e. valid.2.1 (injective r Rbp (sym e)) in
+    let untaken : 27 ≢ number r = λ e. valid.3 (injective r R15 (sym e)) in
+    let middle : In m v fp n xs = (state.0, b.2.5 29 different ∙ a.2.1, b.2.2 ∙ a.2.2) in
+    let pc : v.pc ≡ write_at widths xs p s.pc = b.2.4 ∙ ap (λ j. wrap (j + 4)) a.1.1 in
+    let c = spill m v fp n xs p.dst 0 r p.write_mask middle valid.1 valid.2.0 (rw pc at.2) in
+    let t = c.0 in
+    let first = chain m lo 1 s u _ a.1.0 b.1 in
+    let whole = chain m (lo + 1) hi s v _ first c.1.0 in
+    let next_pc = advance s.pc u.pc v.pc t.pc lo hi a.1.1 b.2.4 c.1.1 in
+    let guard : v.r 27 ≡ s.r 27 = b.2.5 27 untaken ∙ a.5 R15 valid.3 in
+    let link = b.2.5 30 (omega (free r).4) ∙ a.1.2.1 in
+    let safe : Stable s t =
+        (c.1.2.0 ∙ b.2.1 ∙ a.1.2.0, c.4 R15 ∙ guard, c.1.2.1 ∙ link) in
+    let mem = b.2.3 ∙ a.3 in
+    let eq : t.mem ≡ stored widths xs p fp s.mem =
+        c.3 ∙ (rw (mem, b.3) refl) in
+    (t, (whole, next_pc, c.2, safe), eq, c.4 r ∙ b.3)

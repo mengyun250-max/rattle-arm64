@@ -1,0 +1,82 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌*◌, ◌<◌, ◌≤◌
+from native.List use get_elem?
+from std.Bool use true
+from std.List use List
+from std.Option use some
+from std.Path use refl, ap, ◌≡◌, ◌∙◌
+from RattleLanguage.Value use Value
+from A64.Word use wrap
+from A64.Machine use Bank, Map, State, run, chain, Next
+from A64.MovePlan use At
+from A64Lower.Homes use Kind, footprint
+from A64Lower.Spill use In
+from A64Semantics.Integer use cap
+from A64Semantics.Binary use integer
+from A64Semantics.Homes use Widths, Represents
+from A64Lower.FramePair use Header, Saved, saved
+from A64Lower.StoreFile use Above, header
+from A64Lower.Slots use Room
+from A64Semantics.Receive use SameArgs
+from A64Semantics.Arguments use cost, placed, enough, initialized, receive, got, above
+from A64Lower.OpenFrame use Gate, entry, after, enter
+from A64Lower.AddOffset use extended
+from A64Lower.Prepare use Prefix
+from A64Lower.StackFunction use BodyPC
+from A64.Materialize use Mask
+use native.List as L
+
+abbrev pub Supplied : Bank → Widths → List Value → Type 0
+Supplied regs widths args =
+    (i : ℕ) (v : Value) → get_elem? args i ≡ some v →
+    (i < L.length args) × (regs i < cap (widths i)) × (v ≡ integer (widths i) (regs i))
+
+pub explains : (fp : ℕ) (xs : List Kind) (widths : Widths) (args : List Value) (mem regs : Bank) →
+    footprint xs ≤ fp → enough xs (L.length args) → Supplied regs widths args →
+    Represents widths fp xs (get_elem? args) (initialized regs fp xs mem (L.length args))
+explains fp xs widths args mem regs room fits inputs i word v live =
+    let h = inputs i v live in
+    rw (got regs fp xs mem (L.length args) i room fits h.0) (h.1, h.2)
+
+pub first_six : (s u : State) (fp : ℕ) (xs : List Kind) (mem : Bank) (k : ℕ) →
+    k ≤ 6 → SameArgs s u → initialized u.r fp xs mem k ≡ initialized s.r fp xs mem k
+first_six s u fp xs mem zero k same = refl
+first_six s u fp xs mem (suc i) k same =
+    rw (first_six s u fp xs mem i (omega) same, same i (omega)) refl
+
+abbrev pub inputs : State → ℕ → List Kind → List Value → Bank
+inputs s fp xs args = initialized s.r fp xs (saved s fp) (L.length args)
+
+abbrev pub Start : Map → State → ℕ → ℕ → ℕ → List Kind → ℕ → Type 0
+Start m s fp n f xs k =
+    Header m fp × (s.sp ≡ fp + 16) × Room m fp n xs × (s.r 27 + n ≤ fp) ×
+    Mask f (extended true n) × Prefix m s.pc n f × Gate m (after s.pc n f) ×
+    At m (wrap (after s.pc n f + 12)) 0x910000df ×
+    (k ≤ 6) × enough xs k × placed m (BodyPC s.pc n f) xs k
+
+abbrev pub begins : ℕ → ℕ → ℕ → List Kind → ℕ → ℕ
+begins pc n f xs k = wrap (BodyPC pc n f + 4 * cost xs k)
+
+pub prologue : (m : Map) (s : State) (fp n f : ℕ) (xs : List Kind)
+    (widths : Widths) (args : List Value) →
+    Start m s fp n f xs (L.length args) → Supplied s.r widths args →
+    (u : State) × (run m (entry n f + cost xs (L.length args)) s ≡ Next u) ×
+        (u.pc ≡ begins s.pc n f xs (L.length args)) × In m u fp n xs × Saved s u fp ×
+        (u.r 18 ≡ s.r 18) × (u.r 27 ≡ s.r 27) ×
+        (u.mem ≡ inputs s fp xs args) × Represents widths fp xs (get_elem? args) u.mem
+prologue m s fp n f xs widths args h supplied =
+    let k = L.length args in
+    let a = enter m s fp n f xs h.0 h.1 h.2 h.3 h.4 h.5 h.6 h.7 in
+    let t = a.0 in
+    let b = receive m t fp n xs k a.2 h.8 h.9 (rw a.6 h.10) in
+    let u = b.0 in
+    let done = chain m (entry n f) (cost xs k) s t _ a.1 b.1.0 in
+    let unchanged : SameArgs s t = λ j lt. a.4 j (omega) (omega) (omega) in
+    let memory : u.mem ≡ inputs s fp xs args =
+        b.2 ∙ first_six s t fp xs t.mem k h.8 unchanged ∙ ap (λ old. initialized s.r fp xs old k) a.5 in
+    let high : Above fp t u =
+        λ j higher. ap (λ bank. bank j) b.2 ∙ above t.r fp xs t.mem k j m n h.2 h.9 higher in
+    let rel = explains fp xs widths args (saved s fp) s.r (omega (h.2.2, h.2.4)) h.9 supplied in
+    (u, done, b.1.1 ∙ ap (λ addr. wrap (addr + 4 * cost xs k)) a.6, b.1.2,
+     header fp s t u a.3 high, b.1.3.0 ∙ a.4 18 (omega) (omega) (omega),
+     b.1.3.1 ∙ a.4 27 (omega) (omega) (omega), memory, rw memory rel)

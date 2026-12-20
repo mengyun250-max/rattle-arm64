@@ -1,0 +1,56 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌^◌, ◌+◌, ◌-◌, ◌*◌, ◌/◌, bit_and, bit_or, ◌%◌, ◌<◌, ◌≤◌
+from native.Bits use bit_laws
+from native.Bool use eqb, ltb, leb
+from std.Bool use Bool, true, false, cond, not, ◌&&◌, ◌||◌
+from std.Logic use ◌≢◌, ◌⊎◌, inl, inr
+from std.Path use refl, ap, sym, ◌≡◌, ◌∙◌
+from A64.Word use W, wrap, fetch32, little, signed_add
+from A64.Machine use Map, State, Next, step, execute, assign, base_reg, width
+from A64.MovePlan use At, fetch_at
+from A64.Flags use arithmetic, add_word
+from A64.Word use H
+from A64Lower.ImmediateFlags use recover, code
+from A64Lower.ArithImm use amount
+
+abbrev pub half : Bool → ℕ
+half wide = cond wide H 2147483648
+
+abbrev pub operand : Bool → Bool → ℕ → ℕ
+operand wide sub v = cond sub (half wide + half wide - 1 - v) v
+
+abbrev pub sum : Bool → Bool → ℕ → ℕ → ℕ
+sum wide sub x y = add_word (half wide) (width wide x) (operand wide sub y) sub
+
+abbrev pub post : State → Bool → Bool → Bool → ℕ → ℕ → ℕ → State
+post s wide sub flags d x y =
+    let next = assign s d (sum wide sub x y) in
+    let f = arithmetic (half wide) (width wide x) (operand wide sub y) sub in
+    record next { nzcv = cond flags f s.nzcv }
+
+pub small : (i : ℕ) → i < 8192 → amount i < 16777216
+small i hi = grind_qf
+
+pub one : (m : Map) (s : State) (wide sub flags : Bool) (d n i : ℕ) →
+    d < 31 → n < 32 → i < 8192 → At m s.pc (little (code wide sub flags d n i)) →
+    step m s ≡ Next (post s wide sub flags d (base_reg s n) (amount i))
+one m s true false false d n i hd hn hi at =
+    let code_at = fetch_at m _ _ at ∙ recover true false false d n i hd hn hi in
+    let normal : eqb d 31 ≡ false = grind_qf in
+    let x = base_reg s n in
+    let v : wrap (x + amount i) ≡ sum true false x (amount i) = omega in
+    ap (execute m s) code_at ∙ (rw (normal, v) refl)
+one m s true true false d n i hd hn hi at =
+    let code_at = fetch_at m _ _ at ∙ recover true true false d n i hd hn hi in
+    let normal : eqb d 31 ≡ false = grind_qf in
+    let x = base_reg s n in
+    let v : wrap (x + W - amount i) ≡ sum true true x (amount i) = omega (small i hi) in
+    ap (execute m s) code_at ∙ (rw (normal, v) refl)
+one m s true sub true d n i hd hn hi at =
+    ap (execute m s) (fetch_at m _ _ at ∙ recover true sub true d n i hd hn hi)
+one m s false sub true d n i hd hn hi at =
+    ap (execute m s) (fetch_at m _ _ at ∙ recover false sub true d n i hd hn hi)
+one m s false sub false d n i hd hn hi at =
+    let code_at = fetch_at m _ _ at ∙ recover false sub false d n i hd hn hi in
+    let normal : eqb d 31 ≡ false = grind_qf in
+    ap (execute m s) code_at ∙ (rw normal refl)

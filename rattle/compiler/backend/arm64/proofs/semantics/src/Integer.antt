@@ -1,0 +1,65 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Arithmetic on unsigned Rattle values and the bit patterns read by A64.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌%◌, ◌<◌, ◌≤◌
+from native.Bool use leb
+from std.Bool use Bool, true, false, cond
+from std.Logic use ◌⊎◌, inl, inr
+from std.Option use some
+from std.Path use refl, ◌≡◌
+from RattleIntegers.Integer use pos, negsuc, ℤ, difference, modulo, ◌-ℤ◌
+from RattleLanguage.Syntax use IntTy, u64, u32, add, sub, wrapping
+from RattleLanguage.Value use int, from_bits, fits
+from RattleLanguage.Operators use binary_value, wrap
+from A64.Word use W
+
+abbrev pub cap : Bool → ℕ
+cap wide = cond wide W 4294967296
+
+abbrev pub ty : Bool → IntTy
+ty wide = cond wide u64 u32
+
+pub valid : (wide : Bool) (x : ℕ) → x < cap wide → fits (ty wide) (pos x) ≡ true
+valid true x ok = grind_qf
+valid false x ok = grind_qf
+
+pub unsigned : (wide : Bool) (x : ℕ) → x < cap wide → from_bits (ty wide) x ≡ pos x
+unsigned wide x ok = rw (valid wide x ok) refl
+
+pub wrap64 : (x : ℤ) → wrap u64 x ≡ pos (modulo x W)
+wrap64 (pos n) = unsigned true (modulo (pos n) W) (omega)
+wrap64 (negsuc n) = unsigned true (modulo (negsuc n) W) (omega)
+
+pub wrap32 : (x : ℤ) → wrap u32 x ≡ pos (modulo x 4294967296)
+wrap32 (pos n) = unsigned false (modulo (pos n) 4294967296) (omega)
+wrap32 (negsuc n) = unsigned false (modulo (negsuc n) 4294967296) (omega)
+
+pub minus : (a b : ℕ) → pos a -ℤ pos b ≡ difference a b
+minus a zero = grind_qf
+minus a (suc b) = refl
+
+pub minus_bits : (wide : Bool) (x y : ℕ) → x < cap wide → y < cap wide →
+    modulo (difference x y) (cap wide) ≡ (x + cap wide - y) % cap wide
+minus_bits true x y hx hy =
+    let cases : (y ≤ x) ⊎ (x < y) = omega in
+    elim cases [
+        inl h ↦ rw (let yes : leb y x ≡ true = grind_qf in yes) (omega)
+      | inr h ↦ rw (let no : leb y x ≡ false = grind_qf in no) (omega) ]
+minus_bits false x y hx hy =
+    let cases : (y ≤ x) ⊎ (x < y) = omega in
+    elim cases [
+        inl h ↦ rw (let yes : leb y x ≡ true = grind_qf in yes) (omega)
+      | inr h ↦ rw (let no : leb y x ≡ false = grind_qf in no) (omega) ]
+
+pub plus_value : (wide : Bool) (x y : ℕ) →
+    binary_value (add wrapping) (int (ty wide) (pos x)) (int (ty wide) (pos y)) ≡
+        some (int (ty wide) (pos ((x + y) % cap wide)))
+plus_value true x y = rw (wrap64 (pos (x + y))) refl
+plus_value false x y = rw (wrap32 (pos (x + y))) refl
+
+pub minus_value : (wide : Bool) (x y : ℕ) → x < cap wide → y < cap wide →
+    binary_value (sub wrapping) (int (ty wide) (pos x)) (int (ty wide) (pos y)) ≡
+        some (int (ty wide) (pos ((x + cap wide - y) % cap wide)))
+minus_value true x y hx hy =
+    rw (minus x y, wrap64 (difference x y), minus_bits true x y hx hy) refl
+minus_value false x y hx hy =
+    rw (minus x y, wrap32 (difference x y), minus_bits false x y hx hy) refl

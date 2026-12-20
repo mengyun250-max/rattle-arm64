@@ -1,0 +1,81 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌<◌
+from native.List use get_elem?
+from std.Bool use Bool, true
+from std.List use List
+from std.Path use ap, ◌≡◌, ◌∙◌
+from RattleLanguage.Syntax use int
+from RattleLanguage.Value use Value
+from RattleDenotation.Context use Context
+from RattleTrees.Tree use pure
+from A64.Word use wrap
+from A64.Machine use Bank, Map, State, run, chain, Next
+from A64.MovePlan use count
+from A64Lower.Homes use Kind
+from A64Lower.Spill use In, Fits
+from A64Lower.Slots use addr
+from A64Semantics.Integer use cap, ty
+from A64Semantics.Binary use integer
+from A64Semantics.Homes use Widths, Represents, Live, load
+from A64Semantics.Instruction use Operation
+from A64Semantics.Block use count_all, layout, safe, values, final, survives
+from RattleLanguage.Syntax use Function, local_types
+from RattleDenotation.Context use have_types
+from RattleDenotation.Denotation use run_function
+from A64Semantics.Returning use returning_body, meaning
+from A64Semantics.Simulation use simulate
+from A64Lower.FramePair use Header, Saved
+from A64Lower.StoreFile use Above, header
+from A64Semantics.Exit use EndAt, ResultCode, Exit, finish
+
+abbrev pub Cost : Widths → List Kind → List Operation → ℕ → ℕ → ℕ
+Cost widths xs ps i f = count_all widths xs ps + (count (ResultCode xs i f) + 3)
+
+abbrev pub Valid : Context → Function → List Value → Widths → List Kind → List Operation →
+    ℕ → Bank → ℕ → ℕ → Type 0
+Valid ctx fn args widths xs ps fp memory i f =
+    let locals = get_elem? args in
+    (have_types ctx args fn.parameters ≡ true) × (fn.result ≡ int (ty (widths i))) ×
+    (fn.body ≡ returning_body widths xs ps i) ×
+    safe widths xs (local_types fn) fp locals memory ps × Fits xs i 0 f ×
+    Live (values widths xs fp locals memory ps) i
+
+abbrev pub PlacedBody : Map → ℕ → Widths → List Kind → List Operation → ℕ → ℕ → Type 0
+PlacedBody m pc widths xs ps i f =
+    layout widths xs m pc ps × EndAt m (wrap (pc + 4 * count_all widths xs ps)) xs i f
+
+abbrev pub Refines : Context → Function → List Value → Bool → Map → State → State → ℕ → ℕ → Type 0
+Refines ctx fn args wide m initial s k computed =
+    (t : State) × (run m k s ≡ Next t) × Exit initial t computed ×
+        (t.r 6 < cap wide) × (run_function ctx fn args ≡ pure (integer wide (t.r 6)))
+
+pub preserve : (ctx : Context) (fn : Function) (args : List Value)
+    (m : Map) (initial s : State) (widths : Widths) (xs : List Kind)
+    (fp n : ℕ) (ps : List Operation) (i f : ℕ) →
+    Header m fp → initial.sp ≡ fp + 16 → In m s fp n xs → Saved initial s fp →
+    s.r 18 ≡ initial.r 18 → s.r 27 ≡ initial.r 27 →
+    Represents widths fp xs (get_elem? args) s.mem →
+    Valid ctx fn args widths xs ps fp s.mem i f → PlacedBody m s.pc widths xs ps i f →
+    Refines ctx fn args (widths i) m initial s (Cost widths xs ps i f)
+        (final widths xs fp s.mem ps (addr fp xs i 0))
+preserve ctx fn args m initial s widths xs fp n ps i f head sp state frame platform limit rel valid at =
+    let types = local_types fn in
+    let locals = get_elem? args in
+    let a = simulate ctx types widths xs m s fp n locals ps state rel at.0 valid.3 in
+    let t = a.1.0 in
+    let unchanged : Above fp s t =
+        λ j high. ap (λ mem. mem j) a.1.2 ∙ survives widths xs m fp n types locals s.mem ps
+            state.0 valid.3 j high in
+    let kept = header fp initial s t frame unchanged in
+    let out = values widths xs fp locals s.mem ps in
+    let loaded = load widths fp xs out t.mem i a.1.3 valid.4.0 valid.5 in
+    let exit = finish m initial t fp n xs i f head sp a.1.1.2 kept
+        (a.1.1.3.0 ∙ platform) (a.1.1.3.1 ∙ limit) valid.4 (rw a.1.1.1 at.1) in
+    let x = t.mem (addr fp xs i 0) in
+    let proved = meaning ctx fn args widths xs m fp n s.mem ps i x
+        state.0 rel valid.3 valid.0 valid.1 valid.2 loaded.0 loaded.1 in
+    let c = chain m (count_all widths xs ps) (count (ResultCode xs i f) + 3) s t _
+        a.1.1.0 exit.1 in
+    let last = ap (λ mem. mem (addr fp xs i 0)) a.1.2 in
+    (exit.0, c, (exit.2.0, exit.2.1, exit.2.2, exit.2.3, exit.2.4, exit.2.5, exit.2.6 ∙ last),
+     rw exit.2.6 loaded.0, rw exit.2.6 proved)

@@ -1,0 +1,63 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌<◌
+from native.List use get_elem?
+from std.Bool use true
+from std.List use List, [], ◌∷◌
+from std.Option use some
+from std.Path use ◌≡◌
+from RattleLanguage.Syntax use int, Ty
+from RattleLanguage.Value use Value
+from RattleDenotation.Context use Context
+from RattleDenotation.Expressions use Locals
+from RattleTrees.Tree use pure
+from A64.Machine use Bank, Map
+from A64Lower.Homes use Kind
+from A64Semantics.Integer use cap, ty
+from A64Semantics.Binary use integer
+from A64Semantics.Homes use Widths, Represents
+from A64Semantics.Instruction use Operation, statement, next, stored
+from A64Semantics.Issue use related, source_step
+from RattleLanguage.Syntax use Body, skip, ◌⨾◌
+from RattleDenotation.Denotation use run_body
+from RattleTrees.Proofs.Tree use pure-bind
+from A64Semantics.Block use safe, values
+from A64Lower.Slots use Room
+from RattleLanguage.Syntax use Function, copy, return, local_types
+from RattleDenotation.Context use have_types
+from RattleDenotation.Denotation use run_function, returning
+from A64Semantics.Binary use typed
+
+abbrev pub returning_body : Widths → List Kind → List Operation → ℕ → Body
+returning_body widths xs [] i = return (copy i) ⨾ skip
+returning_body widths xs (p ∷ ps) i = statement widths xs p ⨾ returning_body widths xs ps i
+
+pub computes : (ctx : Context) (types : List Ty) (widths : Widths) (xs : List Kind)
+    (m : Map) (fp n : ℕ) (locals : Locals) (mem : Bank) (ps : List Operation) (i : ℕ) (v : Value) →
+    Room m fp n xs → Represents widths fp xs locals mem →
+    safe widths xs types fp locals mem ps → values widths xs fp locals mem ps i ≡ some v →
+    run_body ctx types (returning_body widths xs ps i) locals ≡ pure (returning v)
+computes ctx types widths xs m fp n locals mem [] i v room rel ok found =
+    rw found (simp (pure-bind))
+computes ctx types widths xs m fp n locals mem (p ∷ ps) i v room rel ok found =
+    let left = source_step ctx types widths fp xs p locals mem ok.0 ok.1 rel in
+    let binding = related types widths fp xs p locals mem ok.0 (omega (room.2, room.4)) rel in
+    let right = computes ctx types widths xs m fp n (next widths xs p fp locals mem)
+        (stored widths xs p fp mem) ps i v room binding ok.2 found in
+    rw left (simp (pure-bind, right))
+
+pub meaning : (ctx : Context) (fn : Function) (args : List Value) (widths : Widths)
+    (xs : List Kind) (m : Map) (fp n : ℕ) (mem : Bank)
+    (ps : List Operation) (i x : ℕ) →
+    Room m fp n xs → Represents widths fp xs (get_elem? args) mem →
+    safe widths xs (local_types fn) fp (get_elem? args) mem ps →
+    have_types ctx args fn.parameters ≡ true → fn.result ≡ int (ty (widths i)) →
+    fn.body ≡ returning_body widths xs ps i →
+    x < cap (widths i) →
+    values widths xs fp (get_elem? args) mem ps i ≡ some (integer (widths i) x) →
+    run_function ctx fn args ≡ pure (integer (widths i) x)
+meaning ctx fn args widths xs m fp n mem ps i x room rel ok ht result_ty source_code hx found =
+    let v = integer (widths i) x in
+    let done = computes ctx (local_types fn) widths xs m fp n (get_elem? args) mem ps i v
+        room rel ok found in
+    let valid = typed ctx (widths i) x hx in
+    rw (ht, source_code) (simp (pure-bind, done, result_ty, valid))

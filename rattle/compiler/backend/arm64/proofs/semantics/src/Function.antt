@@ -1,0 +1,42 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌
+from std.List use List
+from std.Path use sym
+from RattleLanguage.Value use Value
+from RattleDenotation.Context use Context
+from A64.Machine use Map, State, chain
+from A64Lower.Homes use Kind
+from A64Lower.Slots use addr
+from A64Semantics.Homes use Widths
+from A64Semantics.Instruction use Operation
+from A64Semantics.Block use layout, final
+from RattleLanguage.Syntax use Function
+from A64Semantics.Arguments use cost
+from A64Semantics.Body use Cost, Valid, PlacedBody, Refines, preserve
+from A64Lower.OpenFrame use entry
+use native.List as L
+from A64Semantics.Entry use prologue, begins, inputs, Start, Supplied
+
+-- Simulation from the first frame instruction through RET. Both the
+-- source function and memory map are variables. No caller supplies a
+-- return value, instruction trace, bound on block length, or fuel.
+abbrev pub budget : ℕ → ℕ → Widths → List Kind → ℕ → List Operation → ℕ → ℕ → ℕ
+budget n f widths xs k ps i mask = entry n f + cost xs k + Cost widths xs ps i mask
+
+pub function : (ctx : Context) (fn : Function) (args : List Value)
+    (m : Map) (s : State) (widths : Widths) (xs : List Kind)
+    (fp n f : ℕ) (ps : List Operation) (i mask : ℕ) →
+    let k = L.length args in
+    Start m s fp n f xs k → Supplied s.r widths args →
+    Valid ctx fn args widths xs ps fp (inputs s fp xs args) i mask →
+    PlacedBody m (begins s.pc n f xs k) widths xs ps i mask →
+    Refines ctx fn args (widths i) m s s (budget n f widths xs k ps i mask)
+        (final widths xs fp (inputs s fp xs args) ps (addr fp xs i 0))
+function ctx fn args m s widths xs fp n f ps i mask start supplied valid layout =
+    let k = L.length args in
+    let a = prologue m s fp n f xs widths args start supplied in
+    let t = a.0 in
+    let b = preserve ctx fn args m s t widths xs fp n ps i mask start.0 start.1 a.3 a.4 a.5 a.6
+        a.8 (rw a.7 valid) (rw a.2 layout) in
+    let done = chain m (entry n f + cost xs k) (Cost widths xs ps i mask) s t _ a.1 b.1 in
+    (b.0, done, rw (sym a.7) b.2, b.3, b.4)

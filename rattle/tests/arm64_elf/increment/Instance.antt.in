@@ -1,0 +1,128 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌+◌
+from native.Bool use eqb
+from std.Bool use true, false, cond
+from std.List use List, [], ◌∷◌
+from std.Path use refl, ap, sym, ◌≡◌, ◌∙◌
+from std.Logic use ◌≢◌
+from std.Option use some-injective
+from Rattle.mir.specs.Bodies use body_of
+from Rattle.mir.specs.Internal.Nesting use nested
+from Rattle.mir.specs.Internal.Parser use ◌>>=◌
+use Rattle.mir.specs.Internal.Parser as P
+use Rattle.mir.specs.Internal.Grammar as G
+use RattleLanguage.Syntax as S
+from RattleLanguage.Value use Value
+from RattleDenotation.Context use Context
+from A64Check.Correct use body
+from A64.Machine use State, Map, Bank
+from A64Lower.Homes use Kind, Scalar, Unit as Z
+from A64Lower.Registers use Rax, R15, number
+from A64Lower.Slots use addr
+from A64Semantics.Block use final
+from A64Lower.Spill use Fits
+from A64Semantics.Homes use Widths
+from A64Semantics.Instruction use Operation
+from A64Semantics.Entry use Start, Supplied, inputs, begins
+from A64Semantics.Body use PlacedBody, Valid, Refines
+from A64Semantics.Exit use general
+from A64Semantics.Function use budget, function
+from A64Semantics.Binary use integer, typed
+from A64Semantics.Returning use returning_body
+
+-- One formal input family, not a run on the constant in main. Substitute only
+-- validated integers from the verdict MIR and the file-backed function symbol.
+abbrev bytes : List ℕ
+bytes = @MIR@
+
+abbrev widths : Widths
+widths _ = true
+
+abbrev xs : List Kind
+xs = [ Scalar, Scalar, Scalar, Scalar, Scalar, Scalar, Z, Scalar, Scalar, Scalar ]
+
+abbrev ops : List Operation
+ops = [ record {
+    dst = 1; src = 0; reg = Rax; imm = 2; precise = true; subtract = false;
+    flags = true; read_mask = 8192; write_mask = 8192;
+} ]
+
+abbrev fn : S.Function
+fn = record {
+    generics = record { parameter_count = 0; terms = [] };
+    parameters = [ S.int S.u64 ]; result = S.int S.u64;
+    variables = [ S.int S.u64, S.non_null, S.non_null, S.usize, S.int S.u32,
+        S.unit, S.raw_pointer, S.non_null, S.non_null ];
+    body = returning_body widths xs ops 1;
+}
+
+pub exact : ((G.function.run bytes).1 ≡ []) × (body bytes ≡ fn)
+unfolding body_of nested G.int_ty G.format G.ty G.term G.mode G.rounding G.unary_op
+    G.binary_op G.wide_op G.bulk_op G.ordering G.intrinsic G.operand G.projection G.place
+    G.generic_arg G.function_ref G.rvalue G.mask G.vector_op G.abort_kind G.arm G.statement
+    G.constant G.generics G.entry G.function G.repr G.type_definition G.method
+    G.impl_constant G.impl G.thread_local G.static G.declaration P.return ◌>>=◌
+    P.take_bytes P.byte P.four_bytes P.u32 P.u64 P.counted_bytes P.one_of P.u128 P.i64
+    P.option P.pair P.raw P.items P.list
+exact = (refl, refl)
+
+abbrev image : Bank
+image a = @WORDS@
+
+abbrev m : Map
+m = record {
+    image = image; base = 0xc000; low = 0x30000; high = 0x41000;
+    extra = λ _ _. false;
+}
+
+abbrev s : ℕ → State
+s x = record {
+    pc = 0xc000; sp = 0x40000; r = λ i. cond (eqb i 0) x (cond (eqb i 27) 0x30000 (cond (eqb i 30) 0xc074 i));
+    nzcv = record { n = false; z = false; c = false; v = false };
+    mem = λ _. 0;
+}
+
+pub first : (i : ℕ) → i < 1 → Fits xs i 0 8192
+first i h =
+    let e : i ≡ 0 = omega in
+    rw e ((refl, omega), λ z. grind_qf)
+
+pub start : (x : ℕ) → Start m (s x) 0x3fff0 96 8192 xs 1
+start x =
+    ((refl, omega, omega, omega), refl, (refl, refl, omega, omega, omega, omega, omega),
+     omega, (λ z. grind_qf),
+     ((refl, omega, omega, refl), (refl, omega, omega, refl), (omega, (refl, omega, omega, refl))),
+     ((refl, omega, omega, refl), (refl, omega, omega, refl)), (refl, omega, omega, refl),
+     omega, first, (omega, ((refl, omega, omega, refl), (omega, (refl, omega, omega, refl)))))
+
+pub place : PlacedBody m (begins 0xc000 96 8192 xs 1) widths xs ops 1 8192
+place =
+    ((((omega, (refl, omega, omega, refl)), (refl, omega, omega, refl), (omega, (refl, omega, omega, refl))), omega),
+     ((omega, (refl, omega, omega, refl)), ((refl, omega, omega, refl), (refl, omega, omega, refl), (refl, omega, omega, refl))))
+
+abbrev args : ℕ → List Value
+args x = [ integer true x ]
+
+pub supplied : (x : ℕ) → x < 1000 → Supplied (s x).r widths (args x)
+supplied x h zero v found = (omega, omega, sym (some-injective _ _ found))
+supplied x h (suc i) v found = grind_qf
+
+pub valid : (ctx : Context) (x : ℕ) → x < 1000 →
+    Valid ctx fn (args x) widths xs ops 0x3fff0 (inputs (s x) 0x3fff0 xs (args x)) 1 8192
+valid ctx x h =
+    let ht = typed ctx true x (omega) in
+    let diff : Rax ≢ R15 = λ e.
+        let impossible : 6 ≡ 27 = ap number e in omega in
+    ((rw ht refl), refl, refl,
+     ((first 0 (omega), ((refl, omega), λ z. grind_qf), general, diff, omega, refl, refl),
+      (((integer true x), refl), omega), tt),
+     ((refl, omega), λ z. grind_qf), (_, refl))
+
+pub all_inputs : (ctx : Context) (x : ℕ) → x < 1000 →
+    Refines ctx (body bytes) (args x) true m (s x) (s x) (budget 96 8192 widths xs 1 ops 1 8192) (x + 2)
+all_inputs ctx x h =
+    let sum : final widths xs 0x3fff0 (inputs (s x) 0x3fff0 xs (args x)) ops
+            (addr 0x3fff0 xs 1 0) ≡ x + 2 = omega in
+    let a = function ctx (body bytes) (args x) m (s x) widths xs 0x3fff0 96 8192 ops 1 8192
+        (start x) (supplied x h) (rw exact.1 (valid ctx x h)) place in
+    (a.0, a.1, (a.2.0, a.2.1, a.2.2, a.2.3, a.2.4, a.2.5, a.2.6 ∙ sum), a.3, a.4)

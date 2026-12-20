@@ -1,0 +1,55 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌^◌, ◌+◌, ◌-◌, ◌*◌, ◌/◌, bit_and, bit_or, ◌%◌, ◌<◌, ◌≤◌
+from native.Bits use bit_laws
+from native.Bool use eqb, ltb, leb
+from std.Bool use Bool, true, false, cond, not, ◌&&◌, ◌||◌
+from std.Logic use ◌≢◌, ◌⊎◌, inl, inr
+from std.Path use refl, ap, sym, ◌≡◌, ◌∙◌
+from A64.Word use W, wrap, fetch32, little, signed_add
+from A64.Machine use Map, State, Result, Bank, Next, Fault, put, read, assign, narrow,
+    unit8, pick, deposit, allowed, aligned_sp, forward, unpack_lane, base_reg
+from A64.Immediate use wrote
+from A64Lower.Lanes use field
+
+abbrev pub cell : ℕ → ℕ
+cell a = a / 8 * 8
+
+abbrev pub mod_at : ℕ → ℕ
+mod_at sz = 256 ^ (2 ^ sz)
+
+abbrev pub update : Bank → ℕ → ℕ → ℕ → Bank
+update mem a sz x = put mem (cell a) (deposit (mem (cell a)) x (unit8 a) (mod_at sz))
+
+abbrev pub store : State → ℕ → ℕ → ℕ → State
+store s sz d a = record (forward s) { mem = update s.mem a sz (read s.r d) }
+
+pub same : (mem : Bank) (x a sz : ℕ) → mem (cell a) < W → sz < 4 → a % (2 ^ sz) ≡ 0 →
+    pick (update mem a sz x (cell a)) (unit8 a) (mod_at sz) ≡ x % mod_at sz
+same mem x a sz limit size aligned =
+    let here : eqb (cell a) (cell a) ≡ true = grind_qf in
+    rw here (field (mem (cell a)) x a sz limit size aligned).1
+
+pub different : (mem : Bank) (x a b sz : ℕ) → b ≢ cell a → update mem a sz x b ≡ mem b
+different mem x a b sz ne = grind_qf only (ne)
+
+pub roundtrip : (map : Map) (s : State) (sz d n dst a op : ℕ) →
+    sz < 3 → dst < 31 → op ≢ 0 → aligned_sp s n ≡ true →
+    s.mem (cell a) < W → a % (2 ^ sz) ≡ 0 →
+    allowed map false (cell a) ≡ true → allowed map true (cell a) ≡ true →
+    let saved = store s sz d a in
+    let result = unpack_lane op (mod_at sz) (read s.r d % mod_at sz) in
+    (narrow map s sz 0 d n a ≡ Next saved) ×
+    (narrow map saved sz op dst n a ≡ Next (assign saved dst result)) ×
+    ((assign saved dst result).r dst ≡ result) ×
+    (base_reg saved n ≡ base_reg s n) × (saved.sp ≡ s.sp) ×
+    ((b : ℕ) → b ≢ cell a → saved.mem b ≡ s.mem b)
+roundtrip map s sz d n dst a op hs hd hop hsp bound aligned writable readable =
+    let ok : eqb (a % (2 ^ sz)) 0 ≡ true = rw aligned refl in
+    let readback = same s.mem (read s.r d) a sz bound (omega) aligned in
+    let load : eqb op 0 ≡ false = grind_qf only (hop) in
+    (rw (hsp, ok, writable) refl, rw (load, hsp, ok, readable, readback) refl,
+     wrote (store s sz d a) dst (unpack_lane op (mod_at sz) (read s.r d % mod_at sz)) hd, refl, refl, λ b ne. different s.mem (read s.r d) a b sz ne)
+
+pub denied : (map : Map) (s : State) (sz op d n a : ℕ) →
+    allowed map (not (eqb op 0)) (cell a) ≡ false → narrow map s sz op d n a ≡ Fault
+denied map s sz op d n a h = rw h (grind_qf)

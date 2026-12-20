@@ -8,6 +8,8 @@ A64 指令编码、汇编器和构建调度参考了 [punnerud/rattle 的 arm64-
 
 当前完整编译器提供[按程序检查 ARM64 机器码的路径](../compiler/backend/arm64/proofs/README.md#从验证后的-mir-直接构建)。
 `build` 可以接收带证明的单个源码模块或 `typing` 产生的 `.typed` 文件。机器码检查未通过时返回失败。
+[整数函数的归纳证明](../compiler/backend/arm64/proofs/README.md#从-mir-函数到返回指令)
+覆盖指定的栈帧协议和任意长度的立即数加减序列，可用 `--case semantics` 和 `--case increment` 单独复查。
 下文关于拒绝 `verdict` 写可执行文件的记录仅适用于早期版本。
 
 ## 直接使用

@@ -1,0 +1,59 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌*◌, ◌<◌
+from std.Bool use true
+from std.Logic use ◌⊎◌, inl, inr
+from std.Path use refl, ap, ◌≡◌, ◌∙◌
+from A64.Word use little
+from A64.Machine use Map, State, step, Next
+from A64.MovePlan use At
+from A64Lower.Registers use Reg, number, view
+from A64Lower.Registers use Rdi, Rsi, Rdx, Rcx, R8, R9
+from A64.Machine use assign
+use A64.Machine as M
+from A64.Decode use MoveR, decode
+from A64.MovePlan use fetch_at
+
+-- Baseline call/slots.rt and the A64 assembler agree on these registers.
+abbrev pub register : ℕ → Reg
+register zero = Rdi
+register (suc zero) = Rsi
+register (suc (suc zero)) = Rdx
+register (suc (suc (suc zero))) = Rcx
+register (suc (suc (suc (suc zero)))) = R8
+register _ = R9
+
+pub physical : (i : ℕ) → i < 6 → number (register i) ≡ i
+physical i h =
+    let cases : (i ≡ 0) ⊎ ((i ≡ 1) ⊎ ((i ≡ 2) ⊎ ((i ≡ 3) ⊎ ((i ≡ 4) ⊎ (i ≡ 5))))) = omega in
+    elim cases [
+        inl e ↦ rw e refl | inr a ↦ elim a [
+        inl e ↦ rw e refl | inr b ↦ elim b [
+        inl e ↦ rw e refl | inr c ↦ elim c [
+        inl e ↦ rw e refl | inr d ↦ elim d [
+        inl e ↦ rw e refl | inr e ↦ rw e refl ] ] ] ] ]
+
+abbrev pub mov : ℕ → ℕ
+mov i = little (0xaa0003e6 + i * 65536)
+
+pub recover : (i : ℕ) → i < 6 → decode (mov i) ≡ MoveR true 6 i
+recover i h =
+    let cases : (i ≡ 0) ⊎ ((i ≡ 1) ⊎ ((i ≡ 2) ⊎ ((i ≡ 3) ⊎ ((i ≡ 4) ⊎ (i ≡ 5))))) = omega in
+    elim cases [
+        inl e ↦ rw e refl | inr a ↦ elim a [
+        inl e ↦ rw e refl | inr b ↦ elim b [
+        inl e ↦ rw e refl | inr c ↦ elim c [
+        inl e ↦ rw e refl | inr d ↦ elim d [
+        inl e ↦ rw e refl | inr e ↦ rw e refl ] ] ] ] ]
+
+abbrev pub copied : State → ℕ → State
+copied s i = assign s 6 (s.r i)
+
+pub move : (m : Map) (s : State) (i : ℕ) → i < 6 → At m s.pc (mov i) →
+    step m s ≡ Next (copied s i)
+move m s i small at =
+    let done = fetch_at m _ _ at ∙ recover i small in
+    let reads : M.read s.r i ≡ s.r i = grind_qf in
+    ap (M.execute m s) done ∙ (rw reads refl)
+
+pub named : (s : State) (i : ℕ) → i < 6 → view s (register i) ≡ s.r i
+named s i h = rw (physical i h) (grind_qf only (h))

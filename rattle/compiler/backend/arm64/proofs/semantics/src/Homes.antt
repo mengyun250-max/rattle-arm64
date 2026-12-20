@@ -1,0 +1,58 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from native.Bool use eqb
+from std.Bool use Bool, true, false
+from std.List use List
+from std.Logic use ◌≢◌, ◌⊎◌, inl, inr
+from std.Option use some, some-injective
+from std.Path use refl, ap, sym, ◌≡◌, ◌∙◌
+from RattleLanguage.Value use Value
+from RattleDenotation.Expressions use Locals, update
+from A64.Machine use Bank
+from A64Lower.Homes use Kind, footprint
+from A64Lower.Slots use WordAt, addr, store, hit, miss
+from A64Semantics.Integer use cap
+from A64Semantics.Binary use integer
+
+-- Uninitialized MIR locals impose no condition on the old stack bits.
+-- Each initialized home may have a different integer width.
+abbrev pub Widths : Type 0
+Widths = ℕ → Bool
+
+abbrev pub Represents : Widths → ℕ → List Kind → Locals → Bank → Type 0
+Represents widths fp xs locals memory =
+    (i : ℕ) → WordAt xs i 0 → (v : Value) → locals i ≡ some v →
+    let x = memory (addr fp xs i 0) in
+    (x < cap (widths i)) × (v ≡ integer (widths i) x)
+
+abbrev pub Live : Locals → ℕ → Type 0
+Live locals i = (v : Value) × (locals i ≡ some v)
+
+pub load : (widths : Widths) (fp : ℕ) (xs : List Kind) (locals : Locals) (memory : Bank)
+    (i : ℕ) → Represents widths fp xs locals memory → WordAt xs i 0 → Live locals i →
+    let x = memory (addr fp xs i 0) in
+    (x < cap (widths i)) × (locals i ≡ some (integer (widths i) x))
+load widths fp xs locals memory i rel slot init =
+    let taken = rel i slot init.0 init.1 in
+    (taken.0, init.1 ∙ ap some taken.1)
+
+pub save : (widths : Widths) (fp : ℕ) (xs : List Kind) (locals : Locals) (memory : Bank)
+    (i x : ℕ) → Represents widths fp xs locals memory → footprint xs ≤ fp →
+    WordAt xs i 0 → x < cap (widths i) →
+    Represents widths fp xs (update locals i (integer (widths i) x)) (store memory fp xs i 0 x)
+save widths fp xs locals memory i x rel fits slot relevant j dst v current =
+    let cases : (i ≡ j) ⊎ (i ≢ j) = omega in
+    elim cases [
+        inl same ↦
+            let yes : eqb j i ≡ true = grind_qf only (same) in
+            let changed : update locals i (integer (widths i) x) j ≡ some (integer (widths i) x) =
+                    rw yes refl in
+            let val = sym changed ∙ current in
+            let right = sym (some-injective _ _ val) in
+            rw (sym same, hit memory fp xs i 0 x) (relevant, right)
+      | inr away ↦
+            let no : eqb j i ≡ false = grind_qf only (away) in
+            let stayed : update locals i (integer (widths i) x) j ≡ locals j = rw no refl in
+            let old = sym stayed ∙ current in
+            rw (miss memory fp xs i j 0 0 x fits slot dst (inl away)) (rel j dst v old)
+    ]

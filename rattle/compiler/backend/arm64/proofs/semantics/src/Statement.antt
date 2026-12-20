@@ -1,0 +1,78 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌<◌
+from std.Bool use Bool, true, false, cond
+from std.List use List
+from std.Option use some
+from std.Path use refl, ◌≡◌
+from native.Bool use ltb
+from native.List use get_elem?
+from RattleLanguage.Syntax use Ty, Mode, Statement, Rvalue, strict, wrapping, int, assign, binary,
+    copy, constant
+from RattleLanguage.Operators use binary_value
+from RattleDenotation.Context use Context, gives
+from RattleDenotation.Expressions use Locals, evaluate, update
+from RattleDenotation.Denotation use run_statement, normally
+from RattleTrees.Tree use pure
+from RattleTrees.Proofs.Tree use pure-bind
+from A64Semantics.Integer use ty, cap, valid
+from RattleLanguage.Syntax use Operand
+from RattleDenotation.Expressions use read
+from A64Semantics.Integer use unsigned
+from A64Semantics.Binary use integer, op, result, bounded, typed, wraps, Fits, exact
+
+abbrev pub mode : Bool → Mode
+mode precise = cond precise strict wrapping
+
+abbrev pub Safe : Bool → Bool → Bool → ℕ → ℕ → Type 0
+Safe true wide subtract x y = Fits wide subtract x y
+Safe false wide subtract x y = Unit {0}
+
+abbrev pub rhs : Bool → Bool → Bool → ℕ → Operand → Rvalue
+rhs precise wide subtract a arg =
+    binary (op subtract (mode precise)) (int (ty wide)) (copy a) arg
+
+abbrev pub source : Bool → Bool → Bool → ℕ → ℕ → Operand → Statement
+source precise wide subtract target a arg = assign target (rhs precise wide subtract a arg)
+
+pub literal : (ctx : Context) (locals : Locals) (wide : Bool) (x : ℕ) → x < cap wide →
+    read ctx locals (constant (int (ty wide)) x) ≡ some (integer wide x)
+literal ctx locals true x ok =
+    let small : ltb x (cap true) ≡ true = grind_qf in
+    rw (small, unsigned true x ok, typed ctx true x ok) refl
+literal ctx locals false x ok =
+    let small : ltb x (cap false) ≡ true = grind_qf in
+    rw (small, unsigned false x ok, typed ctx false x ok) refl
+
+pub value : (precise wide subtract : Bool) (x y : ℕ) → x < cap wide → y < cap wide →
+    Safe precise wide subtract x y →
+    binary_value (op subtract (mode precise)) (integer wide x) (integer wide y) ≡
+        some (integer wide (result wide subtract x y))
+value true wide subtract x y hx hy valid = exact wide subtract x y hx hy valid
+value false wide subtract x y hx hy valid = wraps wide subtract x y hx hy
+
+pub evaluate_rhs : (ctx : Context) (locals : Locals) (precise wide subtract : Bool)
+    (a : ℕ) (arg : Operand) (x y : ℕ) → x < cap wide → y < cap wide →
+    locals a ≡ some (integer wide x) → read ctx locals arg ≡ some (integer wide y) →
+    Safe precise wide subtract x y →
+    evaluate ctx locals (rhs precise wide subtract a arg) ≡
+        gives (integer wide (result wide subtract x y))
+evaluate_rhs ctx locals false wide false a arg x y hx hy left right safe =
+    rw (left, typed ctx wide x hx, right, value false wide false x y hx hy safe) refl
+evaluate_rhs ctx locals false wide true a arg x y hx hy left right safe =
+    rw (left, typed ctx wide x hx, right, value false wide true x y hx hy safe) refl
+evaluate_rhs ctx locals true wide false a arg x y hx hy left right safe =
+    rw (left, typed ctx wide x hx, right, value true wide false x y hx hy safe) refl
+evaluate_rhs ctx locals true wide true a arg x y hx hy left right safe =
+    rw (left, typed ctx wide x hx, right, value true wide true x y hx hy safe) refl
+
+pub action : (ctx : Context) (types : List Ty) (locals : Locals)
+    (precise wide subtract : Bool) (target a : ℕ) (arg : Operand) (x y : ℕ) →
+    x < cap wide → y < cap wide → get_elem? types target ≡ some (int (ty wide)) →
+    locals a ≡ some (integer wide x) → read ctx locals arg ≡ some (integer wide y) →
+    Safe precise wide subtract x y →
+    run_statement ctx types (source precise wide subtract target a arg) locals ≡
+        pure (normally (update locals target (integer wide (result wide subtract x y))))
+action ctx types locals precise wide subtract target a arg x y hx hy dst left right safe =
+    let done = evaluate_rhs ctx locals precise wide subtract a arg x y hx hy left right safe in
+    let ok = typed ctx wide (result wide subtract x y) (bounded wide subtract x y) in
+    rw done (simp (pure-bind, dst, ok))

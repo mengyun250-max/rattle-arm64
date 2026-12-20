@@ -1,0 +1,60 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌
+from std.List use List, [], ◌∷◌
+from std.Path use refl, ap, sym, ◌≡◌, ◌∙◌
+from RattleLanguage.Syntax use Ty
+from RattleDenotation.Context use Context
+from RattleDenotation.Expressions use Locals
+from RattleDenotation.Denotation use normally
+from RattleTrees.Tree use pure
+from A64.Machine use Map, State, chain
+from A64Lower.Homes use Kind
+from A64Lower.Spill use In
+from A64Semantics.Homes use Widths, Represents, load
+from A64Semantics.Instruction use Operation, length, next
+from A64Semantics.Cycle use Goes, execute, trans
+from A64Semantics.Issue use related, source_step
+from RattleDenotation.Denotation use run_body
+from A64Semantics.Block use body, count_all, layout, safe, values, final, beginning
+
+-- Number of operations is unrestricted. Rattle's own run_body, not
+-- a second source evaluator, is on the left of the preservation claim.
+abbrev pub Simulation : Context → List Ty → Widths → List Kind → Map → State → ℕ → ℕ →
+    Locals → List Operation → Type 0
+Simulation ctx types widths xs m s fp n locals ps =
+    let out = values widths xs fp locals s.mem ps in
+    (run_body ctx types (body widths xs ps) locals ≡ pure (normally out)) ×
+    ((t : State) × Goes m s t fp n xs (count_all widths xs ps) ×
+        (t.mem ≡ final widths xs fp s.mem ps) × Represents widths fp xs out t.mem)
+
+pub add_steps : (m : Map) (s t u : State) (fp n : ℕ) (xs : List Kind) (a b : ℕ) →
+    Goes m s t fp n xs a → Goes m t u fp n xs b → Goes m s u fp n xs (a + b)
+add_steps m s t u fp n xs a b first last =
+    (chain m a b s t _ first.0 last.0, omega (first.1, last.1), last.2, trans s t u first.3 last.3)
+
+pub simulate : (ctx : Context) (types : List Ty) (widths : Widths) (xs : List Kind)
+    (m : Map) (s : State) (fp n : ℕ) (locals : Locals) (ps : List Operation) →
+    In m s fp n xs → Represents widths fp xs locals s.mem →
+    layout widths xs m s.pc ps → safe widths xs types fp locals s.mem ps →
+    Simulation ctx types widths xs m s fp n locals ps
+simulate ctx types widths xs m s fp n locals [] state rel pc valid =
+    (refl, (s, (refl, omega, state, (refl, refl, refl)), refl, rel))
+simulate ctx types widths xs m s fp n locals (p ∷ ps) state rel placed valid =
+    let first = source_step ctx types widths fp xs p locals s.mem valid.0 valid.1 rel in
+    let current = load widths fp xs locals s.mem p.src rel valid.0.0.0 valid.1.0 in
+    let start = execute m s types widths fp n xs p valid.0 state current.0 placed.0 in
+    let t = start.0 in
+    let updated = next widths xs p fp locals s.mem in
+    let kept = related types widths fp xs p locals s.mem valid.0
+        (omega (state.0.2, state.0.4)) rel in
+    let more = simulate ctx types widths xs m t fp n updated ps start.1.2
+        (rw start.2 kept) (rw start.1.1 placed.1) (rw start.2 valid.2) in
+    let end = more.1.0 in
+    let vl = values widths xs fp updated t.mem ps in
+    let join = add_steps m s t end fp n xs (length widths xs p) (count_all widths xs ps)
+        start.1 more.1.1 in
+    let done = beginning ctx types widths xs p ps locals updated first ∙ more.0 in
+    let edit = ap (λ memory. values widths xs fp updated memory ps) start.2 in
+    let mem = ap (λ memory. final widths xs fp memory ps) start.2 in
+    (done ∙ ap (λ l. pure (normally l)) edit,
+     (end, join, more.1.2 ∙ mem, rw (sym edit) more.1.3))
