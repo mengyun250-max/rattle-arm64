@@ -143,3 +143,24 @@ from the reference compiler on demand. Unsupported or unavailable
 definitions can still prevent code generation. Library static objects and
 external definitions are unsupported. The full standard library and
 compiler bootstrap remain open work.
+
+## ELF writer in Rattle
+
+The bootstrap driver can pass relocated sections to a second implementation
+written in Rattle. Use a trusted native Linux AArch64 executable. The driver
+writes into a private staging directory and replaces the destination only
+after a successful exit and a basic executable header check.
+
+    cc=target/release/rattle-aarch64
+    "$cc" --unproved bootstrap/elf.rt -o /tmp/rattle-elf
+    "$cc" --unproved --elf-writer /tmp/rattle-elf examples/bytes.rt -o /tmp/bytes
+    /tmp/bytes
+    bash tests/bootstrap-elf.sh
+
+The writer reads 8 bytes (ASCII RA64ELF followed by byte 1), three
+little-endian 64-bit byte counts, then code, read-only data and writable
+data. It computes all ELF file and program headers, padding, section
+headers and names, streaming the payload in 2048-byte chunks. The test
+checks byte identity when producing the writer itself and a program
+that needs all three segments. The AnTT front end, instruction selection
+and address fixups still run in the host tools. Full self-hosting is open.

@@ -116,9 +116,9 @@ impl Assembler {
     }
     #[cfg(test)]
     pub fn finish(self) -> Result<Vec<u8>, String> {
-        self.link(&[], &Layouts::default())
+        Ok(self.link(&[], &Layouts::default())?.image())
     }
-    pub fn link(mut self, items: &[Static], layouts: &Layouts) -> Result<Vec<u8>, String> {
+    pub fn link(mut self, items: &[Static], layouts: &Layouts) -> Result<crate::Sections, String> {
         let data = Data::place(items, layouts, elf::data_base(self.code.len()))?;
         for (pc, i, r) in self.addresses {
             let addr = *data.addresses.get(i).ok_or("unresolved static address")?;
@@ -137,7 +137,10 @@ impl Assembler {
             }
             self.code[pc] |= ((offset as u32) & ((1 << bits) - 1)) << shift;
         }
-        Ok(elf::image(&self.code, &data.sections[0], &data.sections[1]))
+        Ok(crate::Sections {
+            code: self.code,
+            data: data.sections,
+        })
     }
 }
 

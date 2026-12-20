@@ -690,7 +690,7 @@ impl Lower<'_> {
     }
 }
 
-pub fn compile(p: &Program) -> Res<Vec<u8>> {
+pub fn compile(p: &Program) -> Res<crate::Sections> {
     let mut a = Assembler::default();
     let labels: BTreeMap<_, _> = p.functions.keys().map(|&id| (id, a.label())).collect();
     if p.inputs {

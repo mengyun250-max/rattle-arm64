@@ -4,14 +4,14 @@
 mod source;
 use std::{
     env, fs,
-    io::{self, Write},
+    io::{self, Read, Write},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
-    process::{Command, ExitCode},
+    process::{Command, ExitCode, Stdio},
 };
 
 const USAGE: &str =
-    "rattle-aarch64 --unproved [--modules] [--core-index DIR] [--crate NAME=ROOT.rt[,DEP...]] INPUT.rt -o OUTPUT
+    "rattle-aarch64 --unproved [--modules] [--core-index DIR] [--elf-writer PATH] [--crate NAME=ROOT.rt[,DEP...]] INPUT.rt -o OUTPUT
 rattle-aarch64 --unproved --emit-wire INPUT.rt
 
 Experimental Linux AArch64 target for trusted programs. No ARM proof.
@@ -147,7 +147,7 @@ fn frontend(query: String, index: Option<&Path>) -> Res<Vec<u64>> {
 }
 
 // Only replace the destination after both compilation and writing succeed.
-fn install(output: &Path, image: &[u8]) -> Res<()> {
+fn install(output: &Path, sections: &rattle_aarch64::Sections, writer: Option<&Path>) -> Res<()> {
     let dir = output.parent().ok_or("missing output path")?;
     let stage = Scratch::create(dir)?;
     let path = stage.0.join("image");
@@ -157,8 +157,32 @@ fn install(output: &Path, image: &[u8]) -> Res<()> {
         .mode(0o755)
         .open(&path)
         .map_err(|e| e.to_string())?;
-    file.write_all(image).map_err(|e| e.to_string())?;
-    drop(file);
+    if let Some(exe) = writer {
+        let mut child = Command::new(exe)
+            .stdin(Stdio::piped())
+            .stdout(file)
+            .spawn()
+            .map_err(|e| format!("execute ELF writer {}: {e}", exe.display()))?;
+        let sent = sections.send(child.stdin.take().unwrap());
+        let status = child
+            .wait()
+            .map_err(|e| format!("wait for ELF writer: {e}"))?;
+        if !status.success() {
+            return Err(format!("ELF writer returned {status}"));
+        }
+        sent.map_err(|e| format!("send code to ELF writer: {e}"))?;
+        let mut head = [0u8; 20];
+        fs::File::open(&path)
+            .and_then(|mut f| f.read_exact(&mut head))
+            .map_err(|e| format!("read ELF writer output: {e}"))?;
+        if &head[..7] != b"\x7fELF\x02\x01\x01" || head[16..20] != [2, 0, 183, 0] {
+            return Err("expected a Linux AArch64 executable from the ELF writer".into());
+        }
+    } else {
+        file.write_all(&sections.image())
+            .map_err(|e| e.to_string())?;
+        drop(file);
+    }
     fs::rename(path, output).map_err(|e| format!("{}: {e}", output.display()))
 }
 
@@ -167,6 +191,7 @@ fn run() -> Res<()> {
     let (mut input, mut output) = (None, None);
     let mut modules = false;
     let mut index = None;
+    let mut writer = None;
     let mut crates = Vec::new();
     let mut args = env::args_os().skip(1);
     while let Some(a) = args.next() {
@@ -183,6 +208,9 @@ fn run() -> Res<()> {
                 return Ok(());
             }
             Some("--modules") => modules = true,
+            Some("--elf-writer") if writer.is_none() => {
+                writer = Some(PathBuf::from(args.next().ok_or("missing ELF writer path")?));
+            }
             Some("--core-index") if index.is_none() => {
                 index = Some(PathBuf::from(
                     args.next().ok_or("missing core index directory")?,
@@ -208,14 +236,14 @@ fn run() -> Res<()> {
         return Err(format!("this target requires explicit --unproved\n{USAGE}"));
     }
     let input = input.ok_or(USAGE)?;
-    if dump == output.is_some() {
+    if dump == output.is_some() || (dump && writer.is_some()) {
         return Err(USAGE.into());
     }
     let query = source::query(&input, modules, &crates, output.as_deref(), index.is_some())?;
     let words = frontend(query, index.as_deref())?;
     if let Some(path) = output {
-        let image = rattle_aarch64::compile_words(&words)?;
-        install(&path, &image)?;
+        let sections = rattle_aarch64::compile_sections(&words)?;
+        install(&path, &sections, writer.as_deref())?;
     } else {
         println!(
             "{}",

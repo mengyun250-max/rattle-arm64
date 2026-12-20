@@ -1,0 +1,168 @@
+// SPDX-License-Identifier: Apache-2.0
+// Native AArch64 image writer. Input is a versioned header, then text, rodata
+// and data with relocations already applied. No allocator or dynamic loader.
+use core::linux::{read, write};
+use core::process::{addr, with_addr};
+
+const BASE: usize = 4194304;
+const PAGE: usize = 65536;
+const START: usize = 320;
+
+fn receive(p: *mut u8, bytes: usize) -> bool {
+    let mut at = 0usize;
+    while at < bytes {
+        let n = unsafe { read(0, with_addr(p, addr(p) + at), bytes - at) };
+        if n > 0 {
+            at += n as usize;
+        } else if n != -4 {
+            return false;
+        }
+    }
+    true
+}
+
+fn send(p: *const u8, bytes: usize) -> bool {
+    let mut at = 0usize;
+    while at < bytes {
+        let n = unsafe { write(1, with_addr(p, addr(p) + at), bytes - at) };
+        if n > 0 {
+            at += n as usize;
+        } else if n != -4 {
+            return false;
+        }
+    }
+    true
+}
+
+fn stream(bytes: usize, padding: bool) -> bool {
+    let mut buffer = [0u8; 2048];
+    let p = &mut buffer as *mut [u8; 2048] as *mut u8;
+    let mut left = bytes;
+    while left > 0 {
+        let n = if left < 2048 { left } else { 2048 };
+        if !padding && !receive(p, n) { return false; }
+        if !send(p, n) { return false; }
+        left -= n;
+    }
+    true
+}
+
+fn put(buf: &mut [u8; 320], offset: usize, count: usize, value: usize) {
+    let mut v = value;
+    let mut i = 0usize;
+    while i < count {
+        buf[offset + i] = (v % 256) as u8;
+        v /= 256;
+        i += 1;
+    }
+}
+
+fn segment(buf: &mut [u8; 320], i: usize, flags: usize, offset: usize, size: usize) {
+    let at = 64 + i * 56;
+    put(buf, at, 4, 1);
+    put(buf, at + 4, 4, flags);
+    put(buf, at + 8, 8, offset);
+    put(buf, at + 16, 8, BASE + offset);
+    put(buf, at + 24, 8, BASE + offset);
+    put(buf, at + 32, 8, size);
+    put(buf, at + 40, 8, size);
+    put(buf, at + 48, 8, PAGE);
+}
+
+struct Image {
+    code: usize,
+    ro: usize,
+    rw: usize,
+    ro_start: usize,
+    rw_start: usize,
+    end: usize,
+    sections: usize,
+}
+
+fn header(f: &Image) -> bool {
+    let mut buf = [0u8; 320];
+    put(&mut buf, 0, 8, 0x00010102464c457f);
+    put(&mut buf, 16, 2, 2);
+    put(&mut buf, 18, 2, 183);
+    put(&mut buf, 20, 4, 1);
+    put(&mut buf, 24, 8, BASE + START);
+    put(&mut buf, 32, 8, 64);
+    put(&mut buf, 40, 8, f.sections);
+    put(&mut buf, 52, 2, 64);
+    put(&mut buf, 54, 2, 56);
+    put(&mut buf, 58, 2, 64);
+    put(&mut buf, 60, 2, 5);
+    put(&mut buf, 62, 2, 4);
+    segment(&mut buf, 0, 5, 0, START + f.code);
+    let mut i = 1usize;
+    if f.ro > 0 {
+        segment(&mut buf, i, 4, f.ro_start, f.ro);
+        i += 1;
+    }
+    if f.rw > 0 {
+        segment(&mut buf, i, 6, f.rw_start, f.rw);
+        i += 1;
+    }
+    put(&mut buf, 56, 2, i + 1);
+    put(&mut buf, 64 + i * 56, 4, 0x6474e551);
+    put(&mut buf, 68 + i * 56, 4, 6);
+    put(&mut buf, 112 + i * 56, 8, 16);
+    send(&buf as *const [u8; 320] as *const u8, START)
+}
+
+fn section(buf: &mut [u8; 320], i: usize, name: usize, kind: usize, flags: usize,
+           offset: usize, size: usize, align: usize) {
+    let at = i * 64;
+    put(buf, at, 4, name);
+    put(buf, at + 4, 4, kind);
+    put(buf, at + 8, 8, flags);
+    if flags != 0 { put(buf, at + 16, 8, BASE + offset); }
+    put(buf, at + 24, 8, offset);
+    put(buf, at + 32, 8, size);
+    put(buf, at + 48, 8, align);
+}
+
+fn footer(f: &Image) -> bool {
+    let names = b"\0.text\0.rodata\0.data\0.shstrtab\0";
+    if !send(names as *const [u8; 31] as *const u8, 31) { return false; }
+    if !stream(f.sections - f.end - 31, true) { return false; }
+    let mut buf = [0u8; 320];
+    let ro = if f.ro > 0 { f.ro_start } else { 0 };
+    let rw = if f.rw > 0 { f.rw_start } else { 0 };
+    section(&mut buf, 1, 1, 1, 6, START, f.code, 4);
+    section(&mut buf, 2, 7, 1, 2, ro, f.ro, 16);
+    section(&mut buf, 3, 15, 1, 3, rw, f.rw, 16);
+    section(&mut buf, 4, 21, 3, 0, f.end, 31, 1);
+    send(&buf as *const [u8; 320] as *const u8, 320)
+}
+
+fn aligned(x: usize, n: usize) -> usize {
+    (x + n - 1) / n * n
+}
+
+fn main() -> u8 {
+    let mut input = [0usize; 4];
+    if !receive(&mut input as *mut [usize; 4] as *mut u8, 32) { return 1; }
+    if input[0] != 0x01464c4534364152 { return 2; }
+    let code = input[1];
+    let ro = input[2];
+    let rw = input[3];
+    if code == 0 || code % 4 != 0 || code > 1073741824 || ro > 67108864 || rw > 67108864 {
+        return 3;
+    }
+    let ro_start = aligned(START + code, PAGE);
+    let rw_start = aligned(ro_start + ro, PAGE);
+    let mut end = START + code;
+    if ro > 0 { end = ro_start + ro; }
+    if rw > 0 { end = rw_start + rw; }
+    let f = Image { code, ro, rw, ro_start, rw_start, end, sections: aligned(end + 31, 8) };
+    if !header(&f) || !stream(code, false) { return 4; }
+    let mut written = START + code;
+    if ro > 0 {
+        if !stream(ro_start - written, true) || !stream(ro, false) { return 5; }
+        written = ro_start + ro;
+    }
+    if rw > 0 && (!stream(rw_start - written, true) || !stream(rw, false)) { return 6; }
+    if !footer(&f) { return 7; }
+    0
+}

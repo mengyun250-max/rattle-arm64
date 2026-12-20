@@ -4,9 +4,9 @@
 -- The index is a trusted AnTT module produced by the reference naming stages.
 from RattleDenotation.Program use Program
 from RattleLanguage.Types use Declarations
-from RattleReference.Names.Items use Items, item
+from RattleReference.Names.Items use Items, attribute, item
 from RattleReference.Prelude use
-    Option, [], accepted, none, owner_id, refused, some, suc, zero, ℕ, if◌then◌else◌, ◌<◌, ◌^◌
+    Option, [], accepted, is_some, none, owner_id, refused, some, suc, zero, ℕ, if◌then◌else◌, ◌<◌, ◌^◌
 from RattleReference.Program.Definitions use define
 from RattleReference.Program.Linking use link
 
@@ -19,10 +19,12 @@ abbrev part : Items → ℕ → Program
 part items id =
     let root = owner 4 id in
     let definitions = if root < items.count then
-        elim (define items (item items root) tt) [
+        (let it = item items root in
+        if is_some (attribute it "refused") then [] else
+        elim (define items it tt) [
           | accepted result ↦ result.0
           | refused _ ↦ []
-        ] else [] in
+        ]) else [] in
     link (λ _. none) (record { items = items; definitions = definitions })
 
 abbrev fallback : {A : Type 0} → (ℕ → Option A) → Items → (Program → ℕ → Option A) → ℕ → Option A
