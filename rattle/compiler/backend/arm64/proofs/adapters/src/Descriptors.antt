@@ -1,16 +1,16 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- Integer decisions in linux_compat, including its early error return.
-from Prim.Native.Nat use ℕ, ◌-◌, ◌%◌, ◌<◌
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌%◌, ◌<◌
 from native.Bool use eqb, ltb, leb
 from std.Bool use Bool, true, false, cond, not, ◌&&◌
 from std.Path use refl, ap, ◌≡◌, ◌∙◌
 from A64.Word use W, H
 from A64.Flags use holds, cmp, arithmetic
 from A64.Machine use State, Bank
-from A64Adapters.Motion use cmpw, entry
+from A64Adapters.Motion use cmpw, entry, run, base
 from A64Adapters.Connect use Linked, join
 use A64Adapters.Slots as S
-from A64Adapters.Branch use Plan, Kernel, Local, Follows, Runs, always
+from A64Adapters.Branch use Plan, Kernel, Local, Follows, Runs, always, state, decision
 
 abbrev pub distinct : ℕ → ℕ → Bool
 distinct x y = not (eqb (x % 4294967296) (y % 4294967296))
@@ -28,37 +28,63 @@ lt_one x = grind_qf
 pub negative : (x : ℕ) → x < W → holds (cmp x 0) 11 ≡ leb H x
 negative x ok = grind_qf
 
-abbrev pub create : Bank → Plan
-create r = cond (bad (r 0)) (Local 26 (W - 22))
+abbrev pub count_case : Bool → Plan
+count_case b = cond b (Local 26 (W - 22))
     (Kernel 29 0x6e4 20 (0, 0, 0, 0, 0, 0) 3 (λ raw. raw))
+
+abbrev pub create : Bank → Plan
+create r = count_case (bad (r 0))
 
 pub epoll_create : Follows 213 always create
 epoll_create s lr _ = split (bad (s.r 0)) refl
   where
-    split : (b : Bool) → bad (s.r 0) ≡ b → Runs (entry s 213 lr) (create s.r)
+    t : State
+    t = entry s 213 lr
+
+    pc : Bool → ℕ
+    pc b = cond b (base + 0xb08) (base + 0x6c8)
+
+    split : (b : Bool) → bad (s.r 0) ≡ b → Runs t (count_case b)
     split true eq =
-        rw (eq, lt_one (s.r 0) ∙ eq) (refl, refl, refl, refl, refl, refl)
+        decision t (count_case true) 5 pc (state t (run 21 t))
+            (holds (arithmetic 2147483648 (s.r 0 % 4294967296) 4294967294 true) 11) true refl
+            (lt_one (s.r 0) ∙ eq) (refl, refl, refl, refl, refl, refl)
     split false eq =
-        rw (eq, lt_one (s.r 0) ∙ eq)
+        decision t (count_case false) 8 pc (state t (run 21 t))
+            (holds (arithmetic 2147483648 (s.r 0 % 4294967296) 4294967294 true) 11) false refl
+            (lt_one (s.r 0) ∙ eq)
             (refl, refl, refl, refl, refl, refl, refl, refl,
                 λ raw mem f ok. (refl, refl, refl, refl, refl, refl))
 
-abbrev pub duplicate : Bank → Plan
-duplicate r = cond (distinct (r 0) (r 1))
+abbrev pub dup_case : Bank → Bool → Plan
+dup_case r b = cond b
     (Kernel 31 0xb34 24 (r 0, r 1, 0, 0, 0, 0) 3 (λ raw. raw))
     (Kernel 31 0xac 25 (r 0, 1, 0, 0, 0, 0) 7
         (λ raw. cond (leb H raw) raw (r 1 % 4294967296)))
 
+abbrev pub duplicate : Bank → Plan
+duplicate r = dup_case r (distinct (r 0) (r 1))
+
 pub dup2 : Follows 33 always duplicate
 dup2 s lr _ = split (distinct (s.r 0) (s.r 1)) refl
   where
-    split : (b : Bool) → distinct (s.r 0) (s.r 1) ≡ b → Runs (entry s 33 lr) (duplicate s.r)
+    t : State
+    t = entry s 33 lr
+
+    pc : Bool → ℕ
+    pc b = cond b (base + 0xb18) (base + 0x90)
+
+    split : (b : Bool) → distinct (s.r 0) (s.r 1) ≡ b → Runs t (dup_case s.r b)
     split true eq =
-        rw (eq, ne32 (s.r 0) (s.r 1) ∙ eq)
+        decision t (dup_case s.r true) 8 pc (state t (run 23 t))
+            (holds (cmpw (s.r 0) (s.r 1)) 1) true refl
+            (ne32 (s.r 0) (s.r 1) ∙ eq)
             (refl, refl, refl, refl, refl, refl, refl, refl,
                 λ raw mem f ok. (refl, refl, refl, refl, refl, refl))
     split false eq =
-        rw (eq, ne32 (s.r 0) (s.r 1) ∙ eq)
+        decision t (dup_case s.r false) 8 pc (state t (run 23 t))
+            (holds (cmpw (s.r 0) (s.r 1)) 1) false refl
+            (ne32 (s.r 0) (s.r 1) ∙ eq)
             (refl, refl, refl, refl, refl, refl, refl, refl,
                 λ raw mem f ok. (refl, refl, refl,
                     ap (λ c. cond c raw (s.r 1 % 4294967296)) (negative raw ok), refl, refl))
