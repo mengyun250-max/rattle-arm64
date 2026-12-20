@@ -64,6 +64,9 @@ pub enum Expr {
     Construct(Ty, Vec<Arg>),
     Extract(usize, Arg),
     Static(usize),
+    Inputs,
+    Addr(Arg),
+    WithAddr(Arg, Arg),
     Io(u64, Arg, Arg, Arg),
 }
 #[derive(Debug)]
@@ -91,12 +94,13 @@ pub struct Function {
 #[derive(Debug)]
 pub struct Program {
     pub main: u64,
+    pub inputs: bool,
     pub layouts: Layouts,
     pub statics: Vec<Static>,
     pub functions: BTreeMap<u64, Function>,
 }
 
-struct Reader<'a>(&'a [u64], Layouts);
+struct Reader<'a>(&'a [u64], Layouts, bool);
 impl Reader<'_> {
     fn n(&mut self) -> Res<u64> {
         let (&n, rest) = self.0.split_first().ok_or("truncated MIR")?;
@@ -211,6 +215,12 @@ impl Reader<'_> {
             ),
             17 => Expr::Extract(self.idx()?, self.arg()?),
             18 => Expr::Static(self.idx()?),
+            19 => {
+                self.2 = true;
+                Expr::Inputs
+            }
+            20 => Expr::Addr(self.arg()?),
+            21 => Expr::WithAddr(self.arg()?, self.arg()?),
             t => return Err(format!("unsupported MIR rvalue {t}")),
         })
     }
@@ -260,7 +270,7 @@ impl Reader<'_> {
 }
 
 pub fn decode(words: &[u64]) -> Res<Program> {
-    let mut s = Reader(words, Layouts::default());
+    let mut s = Reader(words, Layouts::default(), false);
     if s.n()? != 3 {
         return Err("unsupported MIR wire version".into());
     }
@@ -321,6 +331,7 @@ pub fn decode(words: &[u64]) -> Res<Program> {
         main,
         functions,
         layouts: s.1,
+        inputs: s.2,
         statics,
     })
 }

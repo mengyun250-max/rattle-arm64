@@ -56,6 +56,52 @@ impl Assembler {
             self.emit(mov | n << 21 | val << 5 | reg);
         }
     }
+    /// Translate Linux's entry stack into the six bounds used by
+    /// library/std/src/env.rt. X19 is reserved across all internal calls.
+    /// The last NUL is part of the last string. Either list may be empty.
+    pub fn load_inputs(&mut self) {
+        let pointers = self.label();
+        let strings = self.label();
+        let no_env = self.label();
+        let empty = self.label();
+        let scan = self.label();
+        let finish = self.label();
+        self.emit(0xf94003e9); // ldr x9,[sp] (argc)
+        self.emit(0x910023ea); // add x10,sp,#8 (argv)
+        self.emit(0x8b090d4b); // add x11,x10,x9,lsl #3
+        self.emit(0x9100216b); // add x11,x11,#8 (envp)
+        self.emit(0xaa0b03ec); // mov x12,x11
+        self.bind(pointers);
+        self.emit(0xf840858d); // ldr x13,[x12],#8
+        self.cbz(13, strings);
+        self.jump(pointers);
+        self.bind(strings);
+        self.emit(0xf940014e); // ldr x14,[x10] (first argument)
+        self.emit(0xf940016f); // ldr x15,[x11] (first environment string)
+        self.cbz(15, no_env);
+        self.emit(0xf85f018d); // ldur x13,[x12,#-16] (last environment string)
+        self.jump(scan);
+        self.bind(no_env);
+        self.cbz(14, empty);
+        self.emit(0xf85f016d); // ldur x13,[x11,#-16] (last argument)
+        self.bind(scan);
+        self.emit(0x384015a9); // ldrb w9,[x13],#1
+        self.cbz(9, finish);
+        self.jump(scan);
+        self.bind(empty);
+        self.emit(0xaa0a03ed); // mov x13,x10
+        self.bind(finish);
+        self.emit(0xf10001ff); // cmp x15,#0
+        self.emit(0x9a8f01af); // csel x15,x13,x15,eq
+        self.emit(0xf10001df); // cmp x14,#0
+        self.emit(0x9a8e01ee); // csel x14,x15,x14,eq
+        self.emit(0xd100c3ff); // sub sp,sp,#48
+        self.emit(0x910003f3); // mov x19,sp
+        self.emit(0xa9003fee); // stp x14,x15,[sp]
+        self.emit(0xa9012bed); // stp x13,x10,[sp,#16]
+        self.emit(0xa90233eb); // stp x11,x12,[sp,#32]
+    }
+
     pub fn start(&mut self, main: Label) {
         self.call(main);
         self.imm(8, 93); // Linux AArch64 exit(x0)

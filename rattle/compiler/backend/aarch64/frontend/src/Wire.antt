@@ -3,6 +3,7 @@
 -- A reserved tag causes the receiving backend to reject unsupported constructs.
 from Prim.Native.Nat use Ordering
 from Prim.Native.String use String, compare
+from Rattle.base.specs.Item use input_bounds_id
 use RattleLanguage.Syntax as M
 from RattleA64.Layout use Words, describe
 from RattleA64.Specialize use instance, index_of, reachable
@@ -113,7 +114,9 @@ mod _ (ty : M.Ty → Words) (env : Environment) (callee : M.FunctionRef → Opti
     | some (a_const n) ↦ [ 1, 1, 64, n ]
     | _ ↦ [ 999 ]
   ]
-  expr (M.static_pointer id) = elim (address id) [
+  expr (M.intrinsic M.addr [ ptr ]) = 20 ∷ arg ptr
+  expr (M.intrinsic M.with_addr [ ptr, n ]) = 21 ∷ (arg ptr ++ arg n)
+  expr (M.static_pointer id) = if id == input_bounds_id then [ 19 ] else elim (address id) [
     | some i ↦ [ 18, i ]
     | _ ↦ [ 999 ]
   ]

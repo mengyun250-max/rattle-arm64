@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: Apache-2.0
+fn main() -> u8 {
+    unsafe {
+        let table = core::process::inputs();
+        let args = (*table)[0];
+        let end = (*table)[1];
+        let len = core::process::addr(end) - core::process::addr(args);
+        let n = core::linux::write(1, args, len);
+        if n as usize == len { 0 } else { 1 }
+    }
+}

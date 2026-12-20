@@ -56,3 +56,9 @@ check bytes 0
 printf 'Rattle ARM64\n' | cmp - "$work/bytes.out"
 check globals 0
 printf 'Rattle\n' | cmp - "$work/globals.out"
+
+"$compiler" --unproved examples/args.rt -o "$work/args"
+printf '%s\0' "$work/args" harbor 海港 '' > "$work/expected"
+env -i timeout 5 "${runner[@]}" "$work/args" harbor 海港 '' > "$work/got"
+cmp "$work/got" "$work/expected"
+echo 'argv boundaries: OK'

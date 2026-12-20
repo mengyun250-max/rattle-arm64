@@ -220,6 +220,23 @@ impl Lower<'_> {
                 self.offset(off);
                 self.read_at(field)?;
             }
+            Expr::Inputs => {
+                if !dst.pointer() {
+                    return Err("expected pointer to input bounds".into());
+                }
+                self.a.emit(0xaa1303e9); // mov x9,x19
+            }
+            Expr::Addr(ptr) => {
+                Self::require(dst, Ty(64))?;
+                self.pointer(ptr, 9)?;
+            }
+            Expr::WithAddr(ptr, n) => {
+                if !dst.pointer() {
+                    return Err("expected destination pointer".into());
+                }
+                self.pointer(ptr, 10)?;
+                Self::require(self.arg(n, 9)?, Ty(64))?;
+            }
             Expr::Static(id) => {
                 if !dst.pointer() {
                     return Err("expected static pointer".into());
@@ -590,6 +607,9 @@ impl Lower<'_> {
 pub fn compile(p: &Program) -> Res<Vec<u8>> {
     let mut a = Assembler::default();
     let labels: BTreeMap<_, _> = p.functions.keys().map(|&id| (id, a.label())).collect();
+    if p.inputs {
+        a.load_inputs();
+    }
     a.start(labels[&p.main]);
     let trap = a.label();
     for (id, f) in &p.functions {
