@@ -43,6 +43,8 @@ printf 'Rattle ARM64\n' | "$work/echo"
 0.17 增加有符号和无符号字节向量比较。带编译器索引的发布包可运行
 `./bin/rattle-parse < 程序.rt`，通过原版 `syntax` 库检查声明和函数体，
 报错时给出行号和字节列。此工具只解析单个文件，不展开宏，也不检查类型或契约。
+0.18 增加 [Linux 线程、独立线程局部存储和计时](rattle/compiler/backend/aarch64/README.md#linux-threads)。
+两个后端都通过原版 [tied](rattle/tests/programs/tied/src/main.rt) 的双线程测试。
 这些检查尚未覆盖整个上游编译器。下方保留上游项目介绍。
 
 ---

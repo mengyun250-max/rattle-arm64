@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: Apache-2.0
+// Linux AArch64 timespec and timeval each contain two 64-bit words.
+use core::linux::{clock_getres, clock_gettime, clock_nanosleep, gettimeofday,
+                  nanosleep, sched_getaffinity};
+
+fn main() -> u8 {
+    let mut mask = [0u8; 1024];
+    let mut now = [0u64; 2];
+    let mut extra = [0u64; 2];
+    let mut request = [0u64; 2];
+    request[1] = 1000000;
+    unsafe {
+        let t = &raw mut now as *mut u8;
+        let spare = &raw mut extra as *mut u8;
+        let delay = &raw const request as *const u8;
+        if sched_getaffinity(0, 1024, &raw mut mask as *mut u8) <= 0 { return 1; }
+        if gettimeofday(t, spare) != 0 || now[0] == 0 || now[1] >= 1000000 { return 2; }
+        if clock_getres(1, t) != 0 || (now[0] == 0 && now[1] == 0) { return 3; }
+        if clock_gettime(1, t) != 0 || now[1] >= 1000000000 { return 4; }
+        let start = now[0] * 1000000000 + now[1];
+        if nanosleep(delay, spare) != 0 { return 5; }
+        if clock_nanosleep(1, 0, delay, spare) != 0 { return 6; }
+        if clock_gettime(1, t) != 0 { return 7; }
+        if now[0] * 1000000000 + now[1] < start + 2000000 { return 8; }
+    }
+    43
+}

@@ -431,7 +431,25 @@ impl Lower<'_> {
                 if !dst.pointer() {
                     return Err("expected static pointer".into());
                 }
-                self.a.static_address(id, 9);
+                let item = self
+                    .program
+                    .statics
+                    .get(id)
+                    .ok_or("unknown static pointer")?;
+                if let crate::data::Initial::Tls(off) = item.initial {
+                    self.a.imm(9, off);
+                    self.a.emit(0x8b090389); // add x9,x28,x9
+                } else {
+                    self.a.static_address(id, 9);
+                }
+            }
+            Expr::Spawn(entry, argument, stack) => {
+                Self::require(dst, Ty(1))?;
+                self.pointer(entry, 0)?;
+                self.pointer(argument, 1)?;
+                Self::require(self.arg(stack, 2)?, Ty(64))?;
+                self.a.imm(3, self.program.tls_size);
+                crate::threads::spawn(self.a);
             }
             Expr::Atomic(op, seq, t, p) => {
                 self.pointer(p, 10)?;
@@ -563,6 +581,13 @@ impl Lower<'_> {
                     42 => (50, &[32]),                            // fchdir
                     43 => (55, &[32, 32, 32]),                    // fchown
                     44 => (54, &[32, 364, 32, 32, 32, 64]),       // fchownat
+                    45 => (178, &[]),                             // gettid
+                    46 => (123, &[32, 32, 364]),                  // sched_getaffinity
+                    47 => (113, &[32, 364]),                      // clock_gettime
+                    48 => (114, &[32, 364]),                      // clock_getres
+                    49 => (101, &[364, 364]),                     // nanosleep
+                    50 => (115, &[32, 32, 364, 364]),             // clock_nanosleep
+                    51 => (169, &[364, 364]),                     // gettimeofday
                     _ => return Err(format!("unavailable Linux operation {call}")),
                 };
                 if params.len() != args.len() {
@@ -593,6 +618,9 @@ impl Lower<'_> {
                 self.a.imm(8, number);
                 self.a.emit(0xd4000001);
                 self.a.emit(0xaa0003e9);
+                if call == 15 {
+                    crate::threads::after_fork(self.a);
+                }
                 if call == 22 || call == 23 {
                     // Only indexed std expects the x86-64 layout. Load all
                     // overlapping fields before storing any of them.
@@ -1157,6 +1185,10 @@ pub fn compile(p: &Program) -> Res<crate::Object> {
     let labels: BTreeMap<_, _> = p.functions.keys().map(|&id| (id, a.label())).collect();
     if p.inputs {
         a.load_inputs();
+    }
+    if p.tls_size != 0 {
+        a.imm(1, p.tls_size);
+        crate::threads::initial_tls(&mut a);
     }
     a.start(labels[&p.main]);
     for (id, f) in &p.functions {

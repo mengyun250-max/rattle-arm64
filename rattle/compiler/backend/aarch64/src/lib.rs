@@ -11,6 +11,7 @@ mod layout;
 mod lower;
 mod mir;
 mod object;
+mod threads;
 pub use object::Object;
 
 /// Translate an encoded, trusted reference MIR program into a static ELF image.

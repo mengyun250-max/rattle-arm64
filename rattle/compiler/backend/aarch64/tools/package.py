@@ -143,7 +143,9 @@ if args.core_index:
                         "--crate bump=rattle/library/bump/src/lib.rt examples/indexed/vector.rt -o ./vector")
         optional.append('  ./vector; echo "$?"  # 56')
     if "std" in crates:
-        examples.extend(["stdout.rt", "platform.rt"])
+        examples.extend(["stdout.rt", "platform.rt", "thread_runtime.rt"])
+        tied = "rattle/tests/programs/tied/src/main.rt"
+        add(tied, root / tied)
         optional.append("  ./bin/rattle-aarch64 --unproved --core-index ./core-index --extern std "
                         "examples/indexed/stdout.rt -o ./stdout")
         optional.append('  ./stdout; echo "$?"  # Rattle std on ARM64 and 20')
@@ -246,7 +248,7 @@ for tree in ["rattle/antt/lib", "rattle/reference", "rattle/logic/semantics", "r
     include_tree(root/tree, tree, lambda f: f.suffix==".antt" or f.name=="antt-project.json")
 for rel in output("git","ls-files",cwd=backend).splitlines():
     file=backend/rel
-    if file.suffix in {".md",".lock",".toml",".rt",".rs",".antt",".sh",".py",".json"}:
+    if file.suffix in {".S",".md",".lock",".toml",".rt",".rs",".antt",".sh",".py",".json"}:
         add(file.relative_to(root),file,file.suffix in (".sh",".py"))
         if rel.startswith("examples/"):
             add(rel,file)

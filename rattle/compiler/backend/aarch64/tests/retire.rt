@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: Apache-2.0
+// Three children block on the same gate until tests/retire.py releases them.
+use core::linux::{read, wait, wake_all, write};
+use core::operations::{atomic_load, atomic_store, fetch_add, spawn};
+
+struct Gate {
+    started: u32,
+    release: u32,
+}
+
+unsafe fn pause_at_gate(gate: *mut Gate) {
+    unsafe {
+        let count = &raw mut (*gate).started;
+        let release = &raw mut (*gate).release;
+        fetch_add(count, 1);
+        wake_all(count);
+        while atomic_load(release) == 0 { wait(release, 0); }
+    }
+}
+
+fn handshake(signal: u8) -> bool {
+    let mut ack = 0u8;
+    unsafe { write(1, &signal, 1) == 1 && read(0, &mut ack, 1) == 1 && ack == signal }
+}
+
+fn main() -> u8 {
+    let mut gate = Gate { started: 0, release: 0 };
+    let p = &raw mut gate;
+    unsafe {
+        let mut i = 0;
+        while i < 3 {
+            if !spawn(pause_at_gate, p, 262144) { return 1; }
+            i += 1;
+        }
+        let count = &raw mut (*p).started;
+        loop {
+            let n = atomic_load(count);
+            if n == 3 { break; }
+            wait(count, n);
+        }
+        if !handshake(65) { return 2; }
+        let release = &raw mut (*p).release;
+        atomic_store(release, 1);
+        wake_all(release);
+        if !handshake(66) { return 3; }
+    }
+    45
+}

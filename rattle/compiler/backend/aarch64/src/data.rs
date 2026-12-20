@@ -9,6 +9,7 @@ use crate::{
 #[derive(Debug)]
 pub enum Initial {
     Zero,
+    Tls(u64),
     Bits(u128),
     Fields(usize, Vec<Initial>),
     Repeat(u32, Box<Initial>),
@@ -38,6 +39,10 @@ impl Data {
         let mut data = Self::default();
         let mut offsets = Vec::new();
         for item in items {
+            if matches!(item.initial, Initial::Tls(_)) {
+                offsets.push(0);
+                continue;
+            }
             let ty = item.ty.value()?;
             let seg = &mut data.sections[item.writable as usize];
             let off = seg.len().next_multiple_of(layouts.align(ty) as usize);
@@ -53,10 +58,18 @@ impl Data {
             (base + data.sections[0].len() as u64).next_multiple_of(crate::elf::PAGE),
         ];
         for (item, &off) in items.iter().zip(&offsets) {
+            // Zero marks a per-thread address, unavailable to static initializers.
             data.addresses
-                .push(bases[item.writable as usize] + off as u64);
+                .push(if matches!(item.initial, Initial::Tls(_)) {
+                    0
+                } else {
+                    bases[item.writable as usize] + off as u64
+                });
         }
         for (item, off) in items.iter().zip(offsets) {
+            if matches!(item.initial, Initial::Tls(_)) {
+                continue;
+            }
             let dest = &mut data.sections[item.writable as usize]
                 [off..off + layouts.size(item.ty) as usize];
             write(layouts, &data.addresses, code, item.ty, dest, &item.initial)?;
@@ -73,6 +86,7 @@ fn write(
     init: &Initial,
 ) -> Res<()> {
     match init {
+        Initial::Tls(_) => return Err("nested thread-local initializer".into()),
         Initial::Zero => dst.fill(0),
         Initial::Bits(x) => {
             if layouts.int128(ty).is_none() {
@@ -125,6 +139,9 @@ fn write(
                 return Err("expected static pointer destination".into());
             }
             let address = addresses.get(*i).ok_or("unresolved static reference")?;
+            if *address == 0 {
+                return Err("static initializer points into thread-local storage".into());
+            }
             dst.copy_from_slice(
                 &address
                     .checked_add(*extra as u64)

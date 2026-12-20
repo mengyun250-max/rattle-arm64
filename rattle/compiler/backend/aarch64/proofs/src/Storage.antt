@@ -1,0 +1,51 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Model of the aligned allocations in bootstrap/seed.rt and src/mir.rs,
+-- and the partition of the mapping in runtime/threads.S. A positive
+-- alignment a is represented by p = a - 1. Units are bytes.
+from std.Nat use
+    ℕ, zero, suc, ◌+◌, ◌*◌, ◌/◌, ◌%◌, ◌≤◌, ◌<◌, le_refl, le_trans,
+    mul-mod_left, div-mul-le_self, zero-lt-suc, lt-div-mul-add,
+    add-le-add_iff_right, le_of_suc-le-suc, add-lt-add_of_le_of_lt,
+    le-add_right, lt_of_lt_of_le
+from std.Path use ◌≡◌
+
+abbrev pub up : (n p : ℕ) → ℕ
+up n p = (n + p) / suc p * suc p
+
+pub aligned : (n p : ℕ) → up n p % suc p ≡ zero
+aligned n p = mul-mod_left ((n + p) / suc p) (suc p)
+
+pub padded : (n p : ℕ) → n ≤ up n p
+padded n p = (add-le-add_iff_right p {n = n} {m = up n p}).0
+    (le_of_suc-le-suc (lt-div-mul-add {a = n + p} (zero-lt-suc p)))
+
+pub overhead : (n p : ℕ) → up n p ≤ n + p
+overhead n p = div-mul-le_self (n + p) (suc p)
+
+-- Beginning at an arbitrary cursor, place a TLS slot of positive size
+-- (max 1 size in the implementation) and advance to its exclusive end.
+-- Every byte of the first slot is below every byte of the next.
+pub separate : (cursor pad size pad' i j : ℕ) → i < size →
+    up cursor pad + i < up (up cursor pad + size) pad' + j
+separate cursor pad size pad' i j small =
+    lt_of_lt_of_le (add-lt-add_of_le_of_lt (le_refl (up cursor pad)) small)
+        (le_trans (padded end pad') (le-add_right (up end pad') j))
+  where
+    end : ℕ
+    end = up cursor pad + size
+
+-- Child SP and TLS base are the same offset. Below that offset are
+-- a guard, requested stack space and an additional runtime reserve.
+abbrev pub boundary : (requested p : ℕ) → ℕ
+boundary requested p = up (requested + suc p + suc p) p
+
+pub stack_room : (requested p : ℕ) → requested + suc p + suc p ≤ boundary requested p
+stack_room requested p = padded (requested + suc p + suc p) p
+
+pub tls_inside : (requested p bytes i : ℕ) → i < bytes →
+    boundary requested p + i < boundary requested p + bytes
+tls_inside requested p bytes i ok = add-lt-add_of_le_of_lt (le_refl (boundary requested p)) ok
+
+pub stack_below_tls : (requested p i j : ℕ) → i < boundary requested p →
+    i < boundary requested p + j
+stack_below_tls requested p i j ok = lt_of_lt_of_le ok (le-add_right (boundary requested p) j)

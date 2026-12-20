@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: Apache-2.0
+// Drive a real Linux child and a two-way handoff. Parent and child have
+// different zero-initialized thread-local addresses and share only the job.
+use core::linux::{gettid, wait, wake_all};
+use core::operations::{addr, atomic_load, atomic_store, spawn};
+
+#[thread_local]
+static MARK: u64;
+
+struct Job {
+    phase: u32,
+    parent: usize,
+    id: isize,
+    value: u64,
+}
+
+unsafe fn worker(job: *mut Job) {
+    unsafe {
+        let local = &raw const MARK;
+        let phase = &raw mut (*job).phase;
+        let id = gettid();
+        let ok = addr(local) != (*job).parent && *local == 0 && id > 0 && id != (*job).id;
+        atomic_store(phase, 1);
+        wake_all(phase);
+        while atomic_load(phase) == 1 { wait(phase, 1); }
+        if ok { (*job).value += 7; }
+        atomic_store(phase, 3);
+        wake_all(phase);
+    }
+}
+
+fn main() -> u8 {
+    unsafe {
+        let mut job = Job { phase: 0, parent: addr(&raw const MARK), id: gettid(), value: 0 };
+        let p = &raw mut job;
+        if spawn(worker, p, 18446744073709551615) { return 1; }
+        if !spawn(worker, p, 0) { return 2; }
+        let phase = &raw mut (*p).phase;
+        while atomic_load(phase) == 0 { wait(phase, 0); }
+        (*p).value = 35;
+        atomic_store(phase, 2);
+        wake_all(phase);
+        while atomic_load(phase) == 2 { wait(phase, 2); }
+        if atomic_load(phase) != 3 { return 3; }
+        (*p).value as u8
+    }
+}

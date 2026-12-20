@@ -27,6 +27,7 @@ const NEXT_TYPE: usize = 10;
 const RO_SIZE: usize = 11;
 const RW_SIZE: usize = 12;
 const STATIC_COUNT: usize = 13;
+const TLS_SIZE: usize = 14;
 const MAX_ARGS: usize = 256;
 // Slots 0..8191 are reserved for functions. Internal branch labels
 // start at MAX_FUNCTIONS and are checked against PATCH - LABEL.
@@ -399,7 +400,9 @@ fn address(p: *mut u8, index: usize, offset: usize) -> usize {
     if index >= load(p, STATIC_COUNT) { fail(p, 63, index); }
     let info = OBJECTS + index * 3;
     if offset > size(p, load(p, info)) { fail(p, 64, offset); }
-    DATA_BASE + (load(p, info + 1) - RO) + offset
+    let at = load(p, info + 1);
+    if at >= SPACE { fail(p, 101, index); }
+    DATA_BASE + (at - RO) + offset
 }
 
 fn little(p: *mut u8, start: usize, n: usize, value: usize) {
@@ -480,12 +483,21 @@ fn objects(p: *mut u8) {
     while i < count {
         let writable = next(p);
         let t = ty(p);
-        let at = reserve_data(p, writable, t);
+        // Positions outside the compiler's mapping describe per-thread
+        // offsets, never bytes to initialize in the output's RW segment.
+        let at = if writable == 2 {
+            let offset = rounded(load(p, TLS_SIZE), alignment(p, t));
+            let n = size(p, t);
+            let end = offset + if n == 0 { 1usize } else { n };
+            if end > RW - RO || t == 500 || next(p) != 4 { fail(p, 102, i); }
+            put(p, TLS_SIZE, end);
+            SPACE + offset
+        } else { reserve_data(p, writable, t) };
         let info = OBJECTS + i * 3;
         put(p, info, t);
         put(p, info + 1, at);
         put(p, info + 2, load(p, CURSOR));
-        initial(p, t, at, 0, false);
+        if writable != 2 { initial(p, t, at, 0, false); }
         i += 1;
     }
 }
@@ -498,8 +510,10 @@ fn initialize_objects(p: *mut u8) {
     let mut j = 0usize;
     while j < count {
         let info = OBJECTS + j * 3;
-        put(p, CURSOR, load(p, info + 2));
-        initial(p, load(p, info), load(p, info + 1), 0, true);
+        if load(p, info + 1) < SPACE {
+            put(p, CURSOR, load(p, info + 2));
+            initial(p, load(p, info), load(p, info + 1), 0, true);
+        }
         j += 1;
     }
     put(p, CURSOR, resume);
@@ -1355,6 +1369,110 @@ fn atomic(p: *mut u8, op: usize) {
     if seq == 1 { emit(p, 0xd5033bbf); }
 }
 
+// BEGIN generated from runtime/threads.S
+fn after_fork(p: *mut u8) {
+    emit(p, 0xb5000069);
+    emit(p, 0xb400005b);
+    emit(p, 0xb900037f);
+}
+
+fn initial_tls(p: *mut u8) {
+    emit(p, 0xd2800000);
+    emit(p, 0xd2800062);
+    emit(p, 0xd2800443);
+    emit(p, 0x92800004);
+    emit(p, 0xd2800005);
+    emit(p, 0xd2801bc8);
+    emit(p, 0xd4000001);
+    emit(p, 0xb6f800a0);
+    emit(p, 0xd2800fe0);
+    emit(p, 0xd2800bc8);
+    emit(p, 0xd4000001);
+    emit(p, 0xd4200000);
+    emit(p, 0xaa0003fc);
+}
+
+fn spawn(p: *mut u8) {
+    emit(p, 0xaa0003e9);
+    emit(p, 0xaa0103ea);
+    emit(p, 0xd36ffc4b);
+    emit(p, 0xb500064b);
+    emit(p, 0xb5000042);
+    emit(p, 0xd2a01002);
+    emit(p, 0x9140c04d);
+    emit(p, 0xd10005ad);
+    emit(p, 0x9270bdad);
+    emit(p, 0x8b0301ae);
+    emit(p, 0xb500017b);
+    emit(p, 0xd2800000);
+    emit(p, 0xd2a00021);
+    emit(p, 0xd2800062);
+    emit(p, 0xd2800443);
+    emit(p, 0x92800004);
+    emit(p, 0xd2800005);
+    emit(p, 0xd2801bc8);
+    emit(p, 0xd4000001);
+    emit(p, 0xb7f80440);
+    emit(p, 0xaa0003fb);
+    emit(p, 0xd2800000);
+    emit(p, 0xaa0e03e1);
+    emit(p, 0xd2800002);
+    emit(p, 0xd2800443);
+    emit(p, 0x92800004);
+    emit(p, 0xd2800005);
+    emit(p, 0xd2801bc8);
+    emit(p, 0xd4000001);
+    emit(p, 0xb7f80300);
+    emit(p, 0xaa0003ef);
+    emit(p, 0x914041e0);
+    emit(p, 0xd14041c1);
+    emit(p, 0xd2800062);
+    emit(p, 0xd2801c48);
+    emit(p, 0xd4000001);
+    emit(p, 0xb50001a0);
+    emit(p, 0xd281e000);
+    emit(p, 0xf2a004a0);
+    emit(p, 0x8b0d01e1);
+    emit(p, 0xd2800002);
+    emit(p, 0xd2800003);
+    emit(p, 0xaa1b03e4);
+    emit(p, 0xd2801b88);
+    emit(p, 0xd4000001);
+    emit(p, 0xb4000140);
+    emit(p, 0xb7f80060);
+    emit(p, 0xd2800029);
+    emit(p, 0x1400001d);
+    emit(p, 0xaa0f03e0);
+    emit(p, 0xaa0e03e1);
+    emit(p, 0xd2801ae8);
+    emit(p, 0xd4000001);
+    emit(p, 0xd2800009);
+    emit(p, 0x14000017);
+    emit(p, 0x910003fc);
+    emit(p, 0xd280001d);
+    emit(p, 0xa9bf3bef);
+    emit(p, 0xaa0a03e0);
+    emit(p, 0xd63f0120);
+    emit(p, 0x885fff6b);
+    emit(p, 0x3500018b);
+    emit(p, 0x5280002b);
+    emit(p, 0x880c7f6b);
+    emit(p, 0x35ffff8c);
+    emit(p, 0xa8c107e0);
+    emit(p, 0x9140437f);
+    emit(p, 0xd2801ae8);
+    emit(p, 0xd4000001);
+    emit(p, 0xd2800000);
+    emit(p, 0xd2800ba8);
+    emit(p, 0xd4000001);
+    emit(p, 0xd4200000);
+    emit(p, 0xd5033f5f);
+    emit(p, 0xd2800f88);
+    emit(p, 0xd4000001);
+    emit(p, 0x17fffff0);
+}
+// END generated from runtime/threads.S
+
 fn futex(p: *mut u8, op: usize) {
     arg(p, 0);
     if op == 61 || op == 62 {
@@ -1691,6 +1809,7 @@ fn linux_op(p: *mut u8) {
         imm(p, 3, 0);
         imm(p, 4, 0);
         syscall(p, 220);
+        after_fork(p);
     }
     else if id == 16 && count == 3 { syscall(p, 221); } // execve
     else if id == 17 && count == 4 { syscall(p, 260); } // wait4
@@ -1749,6 +1868,13 @@ fn linux_op(p: *mut u8) {
     else if id == 42 && count == 1 { syscall(p, 50); } // fchdir
     else if id == 43 && count == 3 { syscall(p, 55); } // fchown
     else if id == 44 && count == 6 { syscall(p, 54); } // fchownat
+    else if id == 45 && count == 0 { syscall(p, 178); } // gettid
+    else if id == 46 && count == 3 { syscall(p, 123); } // sched_getaffinity
+    else if id == 47 && count == 2 { syscall(p, 113); } // clock_gettime
+    else if id == 48 && count == 2 { syscall(p, 114); } // clock_getres
+    else if id == 49 && count == 2 { syscall(p, 101); } // nanosleep
+    else if id == 50 && count == 4 { syscall(p, 115); } // clock_nanosleep
+    else if id == 51 && count == 2 { syscall(p, 169); } // gettimeofday
     else { fail(p, 28, id); }
 }
 
@@ -1771,7 +1897,15 @@ fn expression(p: *mut u8, dst: usize) {
         let t = arg(p, 10);
         offset(p, field(p, t, variant, i, true));
         mem(p, field(p, t, variant, i, false), true);
-    } else if tag == 18 { imm(p, 9, address(p, next(p), 0)); }
+    } else if tag == 18 {
+        let i = next(p);
+        if i >= load(p, STATIC_COUNT) { fail(p, 63, i); }
+        let pos = load(p, OBJECTS + i * 3 + 1);
+        if pos >= SPACE {
+            imm(p, 9, pos - SPACE);
+            emit(p, 0x8b090389); // add x9,x28,x9
+        } else { imm(p, 9, address(p, i, 0)); }
+    }
     else if tag == 57 { wide(p, dst); return; }
     else if tag == 19 { emit(p, 0xaa1303e9); }
     else if tag == 22 { repeat(p, dst); return; }
@@ -1838,6 +1972,15 @@ fn expression(p: *mut u8, dst: usize) {
     } else if tag == 46 { arg(p, 9); emit(p, 0xf9800120); }
     else if tag >= 61 && tag <= 64 { futex(p, tag); }
     else if tag == 65 { linux_op(p); }
+    else if tag == 66 {
+        let entry = arg(p, 0);
+        let payload = arg(p, 1);
+        let stack = arg(p, 2);
+        if (entry != 364 && entry != 464) || (payload != 364 && payload != 464)
+            || stack != 64 || kind(p, dst) != 1 { fail(p, 103, dst); }
+        imm(p, 3, load(p, TLS_SIZE));
+        spawn(p);
+    }
     else if tag == 55 || tag == 56 {
         let call = next(p);
         if tag == 56 { arg(p, 0); }
@@ -2111,8 +2254,13 @@ fn main() -> u8 {
     if count == 0 || count > MAX_FUNCTIONS { fail(p, 43, count); }
     put(p, NEXT_LABEL, MAX_FUNCTIONS);
     entry_inputs(p);
+    if load(p, TLS_SIZE) != 0 {
+        imm(p, 1, load(p, TLS_SIZE));
+        initial_tls(p);
+    }
+    imm(p, 27, 0); // shared exit stack is allocated at the first spawn
     branch(p, 0x94000000, entry);
-    imm(p, 8, 93);
+    imm(p, 8, 94); // main ends the entire thread group
     emit(p, 0xd4000001);
     emit(p, 0xd4200000);
     // Static descriptors stay live across calls to function. Local types

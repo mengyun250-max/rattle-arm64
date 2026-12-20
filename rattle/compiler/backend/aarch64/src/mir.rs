@@ -88,6 +88,7 @@ pub enum Expr {
     VariantAt(Place),
     VariantOf(Arg),
     Static(usize),
+    Spawn(Arg, Arg, Arg),
     Inputs,
     Addr(Arg),
     WithAddr(Arg, Arg),
@@ -152,6 +153,7 @@ pub struct Program {
     pub inputs: bool,
     pub layouts: Layouts,
     pub statics: Vec<Static>,
+    pub tls_size: u64,
     pub functions: BTreeMap<u64, Function>,
 }
 
@@ -436,6 +438,7 @@ impl Reader<'_> {
             62 => Expr::Wait(self.arg()?, self.arg()?, Some(self.arg()?)),
             63 => Expr::Wake(self.arg()?, None),
             64 => Expr::Wake(self.arg()?, Some(self.arg()?)),
+            66 => Expr::Spawn(self.arg()?, self.arg()?, self.arg()?),
             903 => return Err("unsupported wide integer operation".into()),
             904 => return Err("unsupported intrinsic or system call".into()),
             905 | 906 => return Err("unsupported generic layout query".into()),
@@ -536,16 +539,31 @@ pub fn decode(words: &[u64]) -> Res<Program> {
         return Err("invalid main function index".into());
     }
     let mut statics = Vec::new();
+    let mut tls_size = 0u64;
     for index in 0..s.count()? {
-        let writable = match s.n()? {
-            0 => false,
-            1 => true,
-            _ => return Err("invalid static visibility".into()),
+        let storage = s.n()?;
+        if storage > 2 {
+            return Err("invalid static visibility".into());
+        }
+        let ty = s.ty().map_err(|e| format!("static {index}: {e}"))?;
+        let initial = if storage == 2 {
+            ty.value()?;
+            if s.n()? != 4 {
+                return Err("thread-local storage requires zero initialization".into());
+            }
+            let offset = tls_size.next_multiple_of(u64::from(s.1.align(ty)));
+            tls_size = offset + u64::from(s.1.size(ty).max(1));
+            if tls_size > 16 * 1024 * 1024 {
+                return Err("thread-local storage exceeds 16 MiB".into());
+            }
+            Initial::Tls(offset)
+        } else {
+            s.initial(0).map_err(|e| format!("static {index}: {e}"))?
         };
         statics.push(Static {
-            writable,
-            ty: s.ty().map_err(|e| format!("static {index}: {e}"))?,
-            initial: s.initial(0).map_err(|e| format!("static {index}: {e}"))?,
+            writable: storage == 1,
+            ty,
+            initial,
         });
     }
     s.3 = statics;
@@ -632,6 +650,7 @@ pub fn decode(words: &[u64]) -> Res<Program> {
         layouts: s.1,
         inputs: s.2,
         statics: s.3,
+        tls_size,
     })
 }
 

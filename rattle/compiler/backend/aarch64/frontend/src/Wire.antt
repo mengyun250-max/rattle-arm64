@@ -57,14 +57,14 @@ mod _ (program : Program) where
         | _ ↦ [ 999 ]
       ]
 
-  -- With no clone/spawn syscall or foreign entry, the initial thread owns
-  -- one zeroed object per TLS declaration. This is not a shared-library ABI.
+  -- Storage class 2 reserves an offset in a fresh, zero-filled TLS area
+  -- per thread. An initializer may never capture this address as a static.
   abbrev pub tls_item : ℕ → Words
   tls_item id = elim (program.declarations.thread_locals id) [
     | some item ↦
       let gen : M.Generics = record { parameter_count = 0; terms = item.terms } in
       elim (instantiate program.declarations gen []) [
-        | some env ↦ 1 ∷ (describe program.declarations env item.type ++ [ 4 ])
+        | some env ↦ 2 ∷ (describe program.declarations env item.type ++ [ 4 ])
         | _ ↦ [ 999 ]
       ]
     | _ ↦ [ 999 ]
@@ -166,6 +166,13 @@ mod _ (ty : M.Ty → Words) (env : Environment) (callee : M.FunctionRef → Opti
       if spells "fchdir" (text name) then 42 else
       if spells "fchown" (text name) then 43 else
       if spells "fchownat" (text name) then 44 else
+      if spells "gettid" (text name) then 45 else
+      if spells "sched_getaffinity" (text name) then 46 else
+      if spells "clock_gettime" (text name) then 47 else
+      if spells "clock_getres" (text name) then 48 else
+      if spells "nanosleep" (text name) then 49 else
+      if spells "clock_nanosleep" (text name) then 50 else
+      if spells "gettimeofday" (text name) then 51 else
       elim (compare "write" name) [
     | Ordering.eq ↦ 1
     | _ ↦ elim (compare "read" name) [
@@ -275,6 +282,7 @@ mod _ (ty : M.Ty → Words) (env : Environment) (callee : M.FunctionRef → Opti
   expr (M.intrinsic (M.compare_exchange o t) [ p, x, y ]) =
       40 ∷ order o ∷ (ty t ++ arg p ++ arg x ++ arg y)
   expr (M.intrinsic M.fence []) = [ 41 ]
+  expr (M.intrinsic M.spawn [ entry, payload, stack ]) = 66 ∷ (arg entry ++ arg payload ++ arg stack)
   expr (M.intrinsic M.wait [ ptr, value ]) = 61 ∷ (arg ptr ++ arg value)
   expr (M.intrinsic M.wait [ ptr, value, ns ]) = 62 ∷ (arg ptr ++ arg value ++ arg ns)
   expr (M.intrinsic M.wake [ ptr ]) = 63 ∷ arg ptr

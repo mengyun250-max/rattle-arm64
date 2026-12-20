@@ -105,8 +105,9 @@ impl Assembler {
     }
 
     pub fn start(&mut self, main: Label) {
+        self.imm(27, 0); // lazily allocated shared thread exit stack
         self.call(main);
-        self.imm(8, 93); // Linux AArch64 exit(x0)
+        self.imm(8, 94); // Returning from main ends the entire thread group.
         self.emit(0xd4000001); // svc #0
         self.emit(0xd4200000); // brk if exit unexpectedly returns
     }

@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: Apache-2.0
+// Exercise indexed std code for allocation, spawn, join, TLS and clocks.
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
+
+#[thread_local]
+static SEEN: AtomicU32;
+
+fn replace(n: u32) -> u32 {
+    let word = unsafe { &SEEN };
+    word.swap(n, Ordering::SeqCst)
+}
+
+fn main() -> u8 {
+    if replace(11) != 0 { return 1; }
+    if thread::available_parallelism().is_err() { return 2; }
+    let started = Instant::now();
+    let child = thread::spawn(|| {
+        let mut result = Vec::new();
+        result.push(replace(27));
+        thread::sleep(Duration::from_millis(1));
+        result.push(replace(28));
+        result
+    });
+    let result = child.join();
+    if result.len() != 2 || result[0] != 0 || result[1] != 27 { return 3; }
+    if replace(12) != 11 { return 4; }
+    if started.elapsed() < Duration::from_millis(1) { return 5; }
+    let (first, second) = thread::join(|| replace(13), || replace(19));
+    if first != 0 || second != 12 || replace(0) != 19 { return 6; }
+    44
+}

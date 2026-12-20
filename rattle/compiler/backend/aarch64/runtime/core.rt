@@ -54,6 +54,20 @@ pub mod linux {
     pub fn wake_all(word: *const u32);
     #[intrinsic = "wake"]
     pub fn wake(word: *const u32, count: u32);
+    #[system_call = "gettid"]
+    pub unsafe fn gettid() -> isize;
+    #[system_call = "sched_getaffinity"]
+    pub unsafe fn sched_getaffinity(pid: u32, size: u32, mask: *mut u8) -> isize;
+    #[system_call = "clock_gettime"]
+    pub unsafe fn clock_gettime(clock: u32, time: *mut u8) -> isize;
+    #[system_call = "clock_getres"]
+    pub unsafe fn clock_getres(clock: u32, time: *mut u8) -> isize;
+    #[system_call = "nanosleep"]
+    pub unsafe fn nanosleep(request: *const u8, remaining: *mut u8) -> isize;
+    #[system_call = "clock_nanosleep"]
+    pub unsafe fn clock_nanosleep(clock: u32, flags: u32, request: *const u8, remaining: *mut u8) -> isize;
+    #[system_call = "gettimeofday"]
+    pub unsafe fn gettimeofday(time: *mut u8, zone: *mut u8) -> isize;
     #[system_call = "getpid"]
     pub unsafe fn getpid() -> isize;
     #[system_call = "exit_group"]
@@ -218,6 +232,9 @@ pub mod operations {
     pub unsafe fn fetch_add_seq_cst<T>(target: *mut T, amount: T) -> T;
     #[intrinsic = "compare_exchange_seq_cst"]
     pub unsafe fn compare_exchange_seq_cst<T>(target: *mut T, expected: T, new: T) -> T;
+    // Same signatures as library/std/src/intrinsics.rt.
+    #[intrinsic = "spawn"]
+    pub unsafe fn spawn<T>(entry: unsafe fn(*mut T), argument: *mut T, stack_size: u64) -> bool;
     #[intrinsic = "spin_loop"]
     pub fn spin_loop();
 }

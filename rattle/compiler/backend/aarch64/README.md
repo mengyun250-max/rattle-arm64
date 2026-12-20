@@ -47,9 +47,9 @@ If you move the binary, set `RATTLE_A64_ROOT` to this directory.
 - [Static callbacks](examples/static_fn.rt), including generic function
   instances, arrays and repeats. Both generators resolve the addresses
   after code layout, including callbacks reachable only from initializers.
-- Byte strings, static objects, interior address relocations and
-  single-thread zeroed storage for promoted constants. ELF separates code,
-  read-only data and writable data. No native thread creation is available.
+- Byte strings, static objects, interior address relocations and separate
+  zero-initialized thread-local storage. ELF separates code, read-only data
+  and writable data. See [Linux threads](#linux-threads).
 - Linux `argv` and `envp` bounds via `core::process::inputs()`. See
   [args.rt](examples/args.rt) for raw arguments, including the program path.
 - Integer scalars through 64 bits, bool, control flow, direct calls, simple
@@ -100,8 +100,8 @@ If you move the binary, set `RATTLE_A64_ROOT` to this directory.
   as floating remainder are rejected.
 - Integer, boolean and pointer atomic loads, stores, swaps and compare-exchanges,
   plus wrapping atomic addition for integers. Uses acquire/release and exclusive
-  loads and stores with barriers for sequential consistency. Only single-thread
-  tests are available. Linux futex wait, timed wait and wake use the
+  loads and stores with barriers for sequential consistency. Linux futex
+  wait, timed wait and wake use the
   private flag. See [atomics.rt](examples/atomics.rt) and [wait.rt](examples/wait.rt).
 - Anonymous Linux mappings and growth via `core::operations` in [pages.rt](examples/pages.rt).
   The profile currently assumes 4 KiB pages. Transparent huge-page hints
@@ -334,7 +334,8 @@ ELF 程序。请只编译可信源码，并显式传入 `--unproved`。目前可
 0.17 新增 `--core-index` 和 `--extern`，可以单独加载上游编译器库。
 `bin/rattle-parse < 文件.rt` 使用移植的原版词法和语法解析器检查单个文件。
 它不展开宏，不进行类型、借用和契约检查。语法错误会报告行号和字节位置。
-编译驱动仍使用上游 AnTT 前端。`bin/rattle-aarch64` 保留 Rust 后端和更多选项。
+0.18 新增 Linux 线程创建、独立的线程局部存储、时钟和休眠调用。
+两套后端均可运行上游 `std::thread::join` 示例。编译驱动仍使用上游 AnTT 前端。`bin/rattle-aarch64` 保留 Rust 后端和更多选项。
 完整标准库、完整编译器自举和 ARM 机器码证明仍待完成。
 
 ## Distributing a Linux ARM64 build
@@ -440,7 +441,7 @@ built-in core declarations. The driver requests library definitions by ID
 from the reference compiler on demand. Unsupported or unavailable
 definitions can still prevent code generation. The linker follows references from
 reachable code to static objects and their initializers. Missing targets
-are errors. Thread-local data belongs to the initial thread only. General
+are errors. Since 0.18, each Linux thread has a private TLS block. General
 external definitions remain unsupported. The full standard library and
 compiler bootstrap remain open work.
 
@@ -706,7 +707,7 @@ default code generator is still Rust. The native backend accepts static
 initializers and pointer fixups, 128-bit integers, scalar floats, structs,
 tuples, arrays, enums, function pointers, byte SIMD, memory and atomic
 intrinsics, and the Linux interface used by Sculta-Rattle. Its direct
-compilation of all 1,416 reachable Sculta-Rattle function instances
+compilation of the 1,416 reachable Sculta-Rattle function instances in 0.11
 produced an executable matching the 11 OBJ cases and error test above.
 Its file layout and instruction sequences differ from the default backend.
 
@@ -880,6 +881,63 @@ boundary with a source checkout, run
 
     bash tests/stack-args.sh target/release/rattle-aarch64 /path/to/rattle-a64-seed
 
+## Linux threads
+
+Version 0.18 adds the Rattle `spawn` intrinsic and thread-local storage
+to both code generators. On the development host both built and ran the
+[unmodified upstream tied test](../../../tests/programs/tied/src/main.rt)
+using `std::thread::join` and a generic call on a `Cell`. Both programs
+returned 42. [threads.rt](examples/threads.rt) checks different kernel
+thread IDs and local addresses, rejection of an oversized request, and a
+two-way handoff via atomic loads, stores and Linux futex wait and wake.
+[clocks.rt](examples/clocks.rt) checks CPU affinity and clock calls.
+The [retirement test](tests/retire.py) holds three workers at a gate,
+counts the four live Linux tasks, releases the workers and verifies that
+the main thread remains alone before letting the process exit. It needs
+a mounted /proc filesystem. [thread_runtime.rt](tests/indexed/thread_runtime.rt)
+checks TLS, a heap-allocated result returned from `std::thread::spawn`,
+sleep, elapsed time, CPU availability and `std::thread::join`. It returned
+44 with both generators.
+
+    bash tests/threads.sh "$bundle/bin/rattle-aarch64" "$bundle/bin/rattle-a64-seed"
+    bash tests/std-threads.sh "$bundle/bin/rattle-native"
+
+[threads.S](runtime/threads.S) defines the three independent fragments of
+machine code. They have no external relocations. Their instruction words
+are checked in so that running the compiler needs no assembler. To verify
+them from the backend directory, run `python3 tools/thread-code.py` on
+AArch64 Linux, or pass `--cc aarch64-linux-gnu-gcc` to cross-assemble.
+Use `--write` when updating the assembly. The tool reads ELF64 sections
+and updates both [threads.rs](src/threads.rs) and [seed.rt](bootstrap/seed.rt).
+
+- MIR v4 expression 66 takes an entry pointer, argument pointer and u64
+  stack size. A size of zero selects 8 MiB. Sizes of 2⁴⁷ bytes or more
+  are rejected before rounding. The parent receives a boolean result.
+- The runtime allocates anonymous memory with a 64 KiB guard and a
+  64 KiB reserve in addition to the requested stack. Only stack and
+  thread-local memory are made readable and writable. The child starts
+  with a 16-byte aligned stack. The runtime unmaps this region on
+  `mprotect` or `clone` failure and after the child callback returns.
+  The first spawn allocates one additional 64 KiB mapping per process.
+  A returning child switches SP to this exit stack before unmapping its
+  own stack. X27 addresses the mapping, shared by all descendants. The
+  Linux `CLONE_CHILD_CLEARTID` operation releases the lock at its base.
+  A fork child clears its private copy of that lock.
+- Storage class 2 denotes a zero-filled TLS slot. Its offset is aligned
+  independently of ordinary statics. Each thread uses X28 as its private
+  base. The limit is 16 MiB in total per thread. Initializers referring
+  from an ordinary static to a TLS address are rejected. X19 still
+  points at the original process arguments.
+- Returning from main calls `exit_group`. A returning child uses the
+  thread-only `exit` syscall. The runtime provides no pthread ABI, foreign
+  TLS, signal-stack setup or unwinding. Long-running contention, stack
+  exhaustion and thread creation during fork have not been validated.
+
+The runtime uses the Linux [clone flags](https://github.com/torvalds/linux/blob/master/include/uapi/linux/sched.h)
+and [arm64 syscall numbers](https://github.com/torvalds/linux/blob/master/include/uapi/asm-generic/unistd.h).
+See [clone(2)](https://man7.org/linux/man-pages/man2/clone.2.html) and
+[_exit(2)](https://man7.org/linux/man-pages/man2/_exit.2.html).
+
 ## Checked branch and callback address arithmetic
 
 [proofs/src/Lib.antt](proofs/src/Lib.antt) proves an arithmetic model of
@@ -922,6 +980,11 @@ bit of byte *i*, with zeros above the last lane. The `fits` bound gives
 a result below 2ⁿ for *n* lanes. The model includes the byte truncation
 and shift. It assumes the inputs to this loop and does not verify the
 NEON operations producing them.
+
+[proofs/src/Storage.antt](proofs/src/Storage.antt) shows alignment,
+bounds on padding and separation of consecutive TLS slots. It relates
+the requested stack size to the child stack boundary and the TLS area
+above it. It assumes the mapping exists and the stack stays in range.
 
 These lemmas concern unbounded natural-number arithmetic. Relating the
 source implementations to that model, proving machine execution semantics
