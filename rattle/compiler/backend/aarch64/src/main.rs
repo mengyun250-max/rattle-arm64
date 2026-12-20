@@ -13,6 +13,7 @@ use std::{
 const USAGE: &str =
     "rattle-aarch64 --unproved [--modules] [--core-index DIR] [--extern NAME] [--elf-writer PATH | --linker PATH] [--crate NAME=ROOT.rt[,DEP...]] INPUT.rt -o OUTPUT
 rattle-aarch64 --unproved --emit-wire INPUT.rt
+rattle-aarch64 --unproved --from-wire INPUT.mir [--elf-writer PATH | --linker PATH] -o OUTPUT
 
 Experimental Linux AArch64 target for trusted programs. No ARM proof.
 ANTT selects the AnTT executable. RATTLE_A64_ROOT selects the backend directory.";
@@ -77,6 +78,24 @@ fn parse_wire(s: &str) -> Res<Vec<u64>> {
                     s.trim().chars().take(80).collect::<String>()
                 )
             })
+        })
+        .collect()
+}
+
+// Replay an explicitly selected, trusted stream. This bypasses AnTT and is
+// useful for comparing two code generators without rebuilding a large index.
+fn replay(src: &Path, dst: &Path) -> Res<Vec<u64>> {
+    let actual = fs::canonicalize(src).map_err(|e| format!("{}: {e}", src.display()))?;
+    if dst.canonicalize().ok().as_ref() == Some(&actual) {
+        return Err("input and output must be different files".into());
+    }
+    fs::read_to_string(src)
+        .map_err(|e| format!("{}: {e}", src.display()))?
+        .split_ascii_whitespace()
+        .enumerate()
+        .map(|(i, n)| {
+            n.parse::<u64>()
+                .map_err(|_| format!("invalid MIR word at index {i}"))
         })
         .collect()
 }
@@ -202,6 +221,7 @@ fn run() -> Res<()> {
     let (mut unproved, mut dump) = (false, false);
     let (mut input, mut output) = (None, None);
     let mut modules = false;
+    let mut from_wire = false;
     let mut index = None;
     let mut writer = None;
     let mut link = false;
@@ -248,6 +268,7 @@ fn run() -> Res<()> {
             ),
             Some("--unproved") => unproved = true,
             Some("--emit-wire") => dump = true,
+            Some("--from-wire") => from_wire = true,
             Some("-o") if output.is_none() => {
                 output = Some(PathBuf::from(args.next().ok_or("missing file after -o")?))
             }
@@ -263,15 +284,22 @@ fn run() -> Res<()> {
     if dump == output.is_some() || (dump && writer.is_some()) {
         return Err(USAGE.into());
     }
-    let query = source::query(
-        &input,
-        modules,
-        &crates,
-        output.as_deref(),
-        index.is_some(),
-        &externs,
-    )?;
-    let words = frontend(query, index.as_deref())?;
+    let words = if from_wire {
+        if dump || index.is_some() || modules || !crates.is_empty() || !externs.is_empty() {
+            return Err("--from-wire accepts only a trusted MIR file and output options".into());
+        }
+        replay(&input, output.as_deref().ok_or(USAGE)?)?
+    } else {
+        let query = source::query(
+            &input,
+            modules,
+            &crates,
+            output.as_deref(),
+            index.is_some(),
+            &externs,
+        )?;
+        frontend(query, index.as_deref())?
+    };
     if let Some(path) = output {
         let object = rattle_aarch64::compile_object(&words)?;
         let payload = if link {
