@@ -4,6 +4,7 @@
 # The semantics and program statement come from the upstream Linux model.
 # RATTLE_ARM64_MACHINE=1 also relates both MIR outputs to their linked code in AnTT.
 # RATTLE_ARM64_BYTE=0..255 checks the parameterized main instead.
+# RATTLE_ARM64_SELECT=x,y,k,yes,no checks a minimum caller with two return paths.
 # It proves no general MIR-to-ELF translation theorem.
 set -euo pipefail
 if (( $# == 0 )); then
@@ -15,6 +16,23 @@ export LC_ALL=C RATTLE_STACK_BYTES=${RATTLE_STACK_BYTES:-67108864}
 if [[ -v RATTLE_ARM64_BYTE ]]; then
     if [[ ! $RATTLE_ARM64_BYTE =~ ^(0|[1-9][0-9]{0,2})$ ]] || (( RATTLE_ARM64_BYTE > 255 )); then
         echo 'RATTLE_ARM64_BYTE must be a decimal byte (0..255)' >&2
+        exit 2
+    fi
+fi
+if [[ -v RATTLE_ARM64_SELECT ]]; then
+    if [[ -v RATTLE_ARM64_BYTE ]]; then
+        echo 'Select one of RATTLE_ARM64_BYTE and RATTLE_ARM64_SELECT' >&2
+        exit 2
+    fi
+    # A verified main calling minimum(a,b) and selecting either u8.
+    # Never interpolate unchecked source text into the example.
+    if [[ ! ${RATTLE_ARM64_SELECT:-} =~ ^(0|[1-9][0-9]{0,4}),(0|[1-9][0-9]{0,4}),(0|[1-9][0-9]{0,3}),(0|[1-9][0-9]{0,2}),(0|[1-9][0-9]{0,2})$ ]]; then
+        echo 'RATTLE_ARM64_SELECT needs five canonical decimal integers x,y,k,yes,no' >&2
+        exit 2
+    fi
+    IFS=, read -r x y k yes no <<< "$RATTLE_ARM64_SELECT"
+    if (( x > 65535 || y > 65535 || k > 4095 || yes > 255 || no > 255 )); then
+        echo 'Expected 16-bit x and y, 12-bit k, 8-bit yes and no' >&2
         exit 2
     fi
 fi
@@ -44,11 +62,7 @@ check_program() {
     local -a proof_args=("${args[@]}" --crate-name "$crate")
     local -a plain=(--crate-name "$crate" --target aarch64-android --threads 1)
     mkdir -p "$out"
-    local source="$testdir/src/main.rt"
-    if [[ $# == 4 ]]; then
-        sed "s/ 7/ $expected/g" "$source" > "$out/main.rt"
-        source="$out/main.rt"
-    fi
+    local source="${5:-$testdir/src/main.rt}"
     echo "Checking $crate"
     "${runner[@]}" theorem "${proof_args[@]}" --output "$out/main.theorem" \
         --antt "Lib.antt=$testdir/proofs/Lib.antt" "$source"
@@ -77,9 +91,24 @@ check_program() {
 
 if [[ -v RATTLE_ARM64_BYTE ]]; then
     dir="$out/byte-$RATTLE_ARM64_BYTE"
-    check_program contract arm64_contract "$dir" "$RATTLE_ARM64_BYTE"
+    mkdir -p "$dir"
+    sed "s/ 7/ $RATTLE_ARM64_BYTE/g" tests/arm64_elf/contract/src/main.rt > "$dir/main.rt"
+    check_program contract arm64_contract "$dir" "$RATTLE_ARM64_BYTE" "$dir/main.rt"
     python3 tests/arm64_elf/machine.py --case literal --elf "$dir/contract-exe" \
         --literal-mir "$dir/main.mir" --report "$dir/arm64-slice.json"
+    exit
+fi
+
+if [[ -v RATTLE_ARM64_SELECT ]]; then
+    expected=$(( (x < y ? x : y) == k ? yes : no ))
+    dir="$out/select-$x-$y-$k-$yes-$no"
+    mkdir -p "$dir"
+    sed -e "s/ensures { result ≡ 7 }/ensures { result ≡ $expected }/" \
+        -e "s/minimum(7, 10) == 7 { 7 } else { 1 }/minimum($x, $y) == $k { $yes } else { $no }/" \
+        tests/arm64_elf/minimum/src/main.rt > "$dir/main.rt"
+    check_program minimum arm64_min "$dir" "$expected" "$dir/main.rt"
+    python3 tests/arm64_elf/machine.py --case selection --elf "$dir/contract-exe" \
+        --selection-mir "$dir/main.mir" --report "$dir/arm64-selection.json"
     exit
 fi
 

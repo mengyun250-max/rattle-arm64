@@ -128,6 +128,12 @@ REQUIRED = {
     "A64.MinimumRun": {"descriptor", "from_entry", "exit_group", "main_call"},
     "A64.Trace": {"from_entry", "no_limit", "no_protection", "no_stack", "no_arguments",
                   "no_exit_stack", "no_sigaction"},
+    "A64.CompareImmediate": {"cmp_imm"},
+    "A64.Selection": {"descriptor", "startup", "arguments", "main_call", "encode"},
+    "A64.TestByte": {"pack", "same", "lower"},
+    "A64.SelectionCall": {"enter", "ordered", "callee", "compare", "tested"},
+    "A64.SelectionRun": {"pick", "materialize", "finish", "caller", "cost", "all_inputs", "from_entry"},
+    "A64.ByteRun": {"descriptor", "boot", "prefix", "tail", "materialize", "from_entry", "all_bytes"},
     "A64.Literal": {"original", "variant", "decoded"},
     "A64.Verdict": {"contract", "exit7", "stack_trap", "all_bytes", "exit_byte", "trap_byte"},
     "A64.MinimumImage": {"image"},
@@ -311,9 +317,14 @@ def check_tree(src, required_modules=REQUIRED, extensions=("nat",)):
 
 BRIDGE = PROJECT / "refinement"
 MIR_REQUIRED = {
+    "Arm64Proof.Selection": {"packed", "parsed", "matches"},
+    "Arm64Proof.SelectionProof": {"initial", "invoke", "resumed", "agrees"},
+    "Arm64Proof.SelectionBytes": {"contents", "instructions"},
+    "Arm64Proof.SelectionInstance": {"envelope", "records", "callee_record", "caller_record",
+                                     "exact_words", "from_entry"},
     "Arm64Proof.Candidate": {"candidate", "instruction"},
-    "Arm64Proof.Literal": {"matches", "example", "semantics", "agrees", "short"},
-    "Arm64Proof.Instance": {"envelope", "exact_record", "exact_word", "returns", "exhausted"},
+    "Arm64Proof.Literal": {"matches", "example", "semantics", "agrees", "short", "process"},
+    "Arm64Proof.Instance": {"envelope", "exact_record", "exact_word", "returns", "exhausted", "from_entry"},
     "Arm64Proof.Images": {"contract", "minimum"},
     "Arm64Proof.CoreImages": {"wrappers", "methods"},
     "Arm64Proof.Bodies": {"boundaries", "initial", "branches", "calls"},
@@ -417,8 +428,24 @@ def check_types():
         raise ValueError("standalone Rattle.mir.types does not match compiler/mir/src")
 
 
+def fixed_template(work, case, code, slots):
+    """The proof patches exactly the given words, before ELF mapping."""
+    restored = Image(code.size, dict(code.words))
+    for offset, original in slots.items():
+        if offset not in code.words:
+            raise ValueError(f"missing variable word at {offset:#x}")
+        restored.words[offset] = original.to_bytes(4, "little")
+    reviewed = (PROJECT / "src" / case.image).read_text(encoding="utf-8")
+    if render(restored, case) != reviewed:
+        raise ValueError(f"{case.name} ELF differs outside permitted words in the reviewed slice")
+    machine = project_files(PROJECT, work / "proofs")
+    (machine / case.image).write_text(reviewed, encoding="utf-8")
+    src = project_files(BRIDGE, work / "refinement", A64=machine.parent)
+    return machine, src, restored
+
+
 def verify_literal(path, mir_path, work, report, negative):
-    """Verify a fresh member of the u8 family, not the 264-step fixed trace."""
+    """Check the u8 family from ELF entry and also at the final BL."""
     if report and report.exists() and (path.samefile(report) or mir_path.samefile(report)):
         raise ValueError("report must not replace an input")
     if mir_path.stat().st_size != 126:
@@ -427,26 +454,15 @@ def verify_literal(path, mir_path, work, report, negative):
     case = CASES["contract"]
     elf, mir = path.read_bytes(), mir_path.read_bytes()
     code = words(elf, case)
-    # The checked template differs in exactly one selected instruction slot
-    # at most. The four bytes there will be read by Arm64Proof.Instance.
-    def fixed_rows(text):
-        rows = text.splitlines()
-        sites = [i for i, row in enumerate(rows) if "cond (eqb address 0xc02c) (bytes " in row]
-        if len(sites) != 1:
-            raise ValueError("literal site missing or duplicated")
-        del rows[sites[0]]
-        return rows
-
-    reviewed = (PROJECT / "src" / case.image).read_text(encoding="utf-8")
-    if fixed_rows(render(code, case)) != fixed_rows(reviewed):
-        raise ValueError("literal ELF differs outside the single permitted word in the reviewed slice")
-    src = project_files(BRIDGE, work / "refinement")
+    # Canonical template uses MOVZ x6,#7. ByteRun.patched overwrites this
+    # file slot with the four observed bytes before the first fetch.
+    machine, src, restored = fixed_template(work, case, code, {0xc02c: 0xd28000e6})
     candidate = src / "Candidate.antt"
     inst = code.words[0xc02c]
     table = literal_table(mir, inst)
     candidate.write_text(table, encoding="utf-8")
     result = check_tree(src, MIR_REQUIRED, ["nat", "char", "string"])
-    print(f"AnTT accepted u8 result {mir[80]} from MIR and ARM64 (BL to exit_group, or stack trap)")
+    print(f"AnTT accepted u8 result {mir[80]} from MIR and ARM64 (entry to exit_group in 264 steps under the stated replies, plus BL and stack trap)")
     rejected = []
     if negative:
         changed = bytes([inst[0] ^ 32]) + inst[1:]
@@ -456,13 +472,96 @@ def verify_literal(path, mir_path, work, report, negative):
             raise ValueError("literal disagreement did not break exact_word")
         rejected.append({"offset": 0xc02c, "xor": 32, "failures": failures})
         print("AnTT rejected mismatched MIR and ELF in Arm64Proof.Instance.exact_word")
+        candidate.write_text(table, encoding="utf-8")
+        # Change the immediate of the first supervisor call from 0 to 1.
+        site = 0xc1ac
+        altered = Image(restored.size, dict(restored.words))
+        altered.words[site] = (int.from_bytes(restored.words[site], "little") ^ 32).to_bytes(4, "little")
+        (machine / case.image).write_text(render(altered, case), encoding="utf-8")
+        failures = expect_mismatch(machine, "A64.ByteRun")
+        if "boot" not in failures:
+            raise ValueError("the first syscall change did not break the startup theorem")
+        rejected.append({"offset": site, "xor": 32, "module": "A64.ByteRun", "failures": failures})
+        print("AnTT rejected a changed prlimit64 trap in A64.ByteRun.boot")
     if report:
         result["arm64_literal"] = dict(
             value=mir[80], elf_sha256=hashlib.sha256(elf).hexdigest(),
             mir_sha256=hashlib.sha256(mir).hexdigest(), mir_record=[43, 91],
             word_at=0xc02c, word_bytes=inst.hex(), text_ranges=case.ranges,
             candidate_sha256=hashlib.sha256(table.encode()).hexdigest(),
+            process=dict(entry=case.entry, steps_to_svc=264, syscall_steps=[50, 14, 52, 67, 13, 11],
+                         after_guard_steps=57, assumptions="A64.Script", theorem="Arm64Proof.Instance.from_entry"),
             starts_at=0xc128, steps_to_svc=16, steps_to_brk=8, rejected_mutations=rejected,
+        )
+        publish(report, result)
+
+
+SELECTION_CAPTION = "An actual minimum verdict file and its five caller instructions in address order."
+# MOVZ X0,#7 / MOVZ X1,#10 / CMP X6,#7 / MOVZ X6,#7 / MOVZ X6,#1
+SELECTION_SITES = {0xc0bc: 0xd28000e0, 0xc0c0: 0xd2800141, 0xc0d0: 0xf1001cdf,
+                   0xc0f4: 0xd28000e6, 0xc100: 0xd2800026}
+
+
+def selection_table(mir, code):
+    return render_mir({"contents": mir, "instructions": b"".join(code.words[k] for k in SELECTION_SITES)},
+                      SELECTION_CAPTION)
+
+
+def verify_selection(path, mir_path, work, report, negative):
+    """Check a complete minimum caller with freshly supplied operands."""
+    if report and report.exists() and (path.samefile(report) or mir_path.samefile(report)):
+        raise ValueError("report must not replace an input")
+    if mir_path.stat().st_size != 312:
+        raise ValueError("expected the 312-byte verdict --mir file of arm64_min")
+    check_types()
+    case = CASES["minimum"]
+    elf, mir = path.read_bytes(), mir_path.read_bytes()
+    code = words(elf, case)
+    _, src, _ = fixed_template(work, case, code, SELECTION_SITES)
+    candidate = src / "SelectionBytes.antt"
+    table = selection_table(mir, code)
+    candidate.write_text(table, encoding="utf-8")
+    result = check_tree(src, MIR_REQUIRED, ["nat", "char", "string"])
+
+    # For display only. The checked theorem obtains the operands on its
+    # own, using read_le w64. No expected exit code is passed to AnTT.
+    x, y, k, yes, no = (struct.unpack_from("<Q", mir, start)[0] for start in (195, 206, 225, 247, 266))
+    hit = min(x, y) == k
+    value = yes if hit else no
+    steps = 312 + 2 * (x < y) + 2 * hit
+    print(f"AnTT accepted minimum({x}, {y}) = {min(x, y)}, test == {k}, "
+          f"exit_group({value}) in {steps} steps under the A64.Script responses", flush=True)
+    rejected = []
+    if negative:
+        module = "Arm64Proof.SelectionInstance"
+        # The non-taken branch must also have the right return literal.
+        site = 0xc100 if hit else 0xc0f4
+        altered = Image(code.size, dict(code.words))
+        altered.words[site] = (int.from_bytes(code.words[site], "little") ^ 32).to_bytes(4, "little")
+        candidate.write_text(selection_table(mir, altered), encoding="utf-8")
+        failures = expect_mismatch(src, module)
+        if "exact_words" not in failures:
+            raise ValueError("unexecuted arm did not break the five-word correspondence")
+        rejected.append(dict(input="elf", offset=site, xor=32, module=module, failures=failures))
+        print(f"AnTT rejected the changed untaken arm at {site:#x} in {module}.exact_words", flush=True)
+        # Mutate the MIR comparison operand alone, keeping it within u12.
+        changed = bytearray(mir)
+        changed[225] ^= 1
+        candidate.write_text(selection_table(changed, code), encoding="utf-8")
+        failures = expect_mismatch(src, module)
+        if "exact_words" not in failures:
+            raise ValueError("MIR comparison change did not break the correspondence")
+        rejected.append(dict(input="mir", offset=225, xor=1, module=module, failures=failures))
+        print(f"AnTT rejected a changed MIR test constant in {module}.exact_words", flush=True)
+    if report:
+        result["arm64_selection"] = dict(
+            entry=case.entry, elf_sha256=hashlib.sha256(elf).hexdigest(),
+            mir_sha256=hashlib.sha256(mir).hexdigest(), mir_records=[[41, 117], [141, 277]],
+            word_bytes={hex(k): code.words[k].hex() for k in SELECTION_SITES}, text_ranges=case.ranges,
+            candidate_sha256=hashlib.sha256(table.encode()).hexdigest(),
+            theorem="Arm64Proof.SelectionInstance.from_entry", assumptions="A64.Script",
+            arguments=[x, y], compare=k, arms=[yes, no], returned=min(x, y), exit_status=value,
+            steps_to_svc=steps, rejected_mutations=rejected,
         )
         publish(report, result)
 
@@ -614,13 +713,14 @@ def verify(inputs, work, report=None, negative=False, mir_dir=None, crate_dir=No
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--case", choices=[*CASES, "startup", "literal", "contracts", "all"], default="contract",
-                        help="check a program, an application startup, a literal, both contracts, or all three")
+    parser.add_argument("--case", choices=[*CASES, "startup", "literal", "selection", "contracts", "all"], default="contract",
+                        help="check an ELF, startup, literal, selection, both contracts, or all three examples")
     inputs_group = parser.add_mutually_exclusive_group()
     inputs_group.add_argument("--elf", type=Path, help="read this already built PIE, never execute it")
     inputs_group.add_argument("--elf-dir", type=Path, help="read PIEs named contract, minimum, wide")
     inputs_group.add_argument("--sdk", type=Path, help="build from the ARM64 SDK (bin/rattle and lib/)")
     parser.add_argument("--literal-mir", type=Path, help="verdict --mir file for --case literal --elf PIE")
+    parser.add_argument("--selection-mir", type=Path, help="verdict --mir file for --case selection --elf PIE")
     parser.add_argument("--mir-dir", type=Path,
                         help="bind verdict outputs main.mir and minimum/main.mir (contracts or all)")
     parser.add_argument("--crate-mir-dir", type=Path,
@@ -638,6 +738,8 @@ def main():
         parser.error("--negative-mir requires a MIR input directory")
     if refinement and args.elf:
         parser.error("--elf requires a single case")
+    if args.selection_mir and args.case != "selection":
+        parser.error("--selection-mir requires --case selection")
     if args.case == "literal":
         if not args.literal_mir or not args.elf:
             parser.error("--case literal requires --elf and --literal-mir")
@@ -646,6 +748,12 @@ def main():
         return
     if args.literal_mir:
         parser.error("--literal-mir requires --case literal")
+    if args.case == "selection":
+        if not args.selection_mir or not args.elf:
+            parser.error("--case selection requires --elf and --selection-mir")
+        with tempfile.TemporaryDirectory() as tmp:
+            verify_selection(args.elf, args.selection_mir, Path(tmp), args.report, args.negative)
+        return
     if args.case == "startup":
         if not args.elf:
             parser.error("--case startup requires --elf")
