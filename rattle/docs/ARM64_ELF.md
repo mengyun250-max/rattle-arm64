@@ -1,4 +1,4 @@
-# Rattle 0.19.0 的 ARM64 ELF 移植
+# Rattle ARM64 ELF 移植与 0.19.1 构建工具
 
 这是一个独立维护的移植版本。起点为 [Anthropic Rattle 3237c149](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56)，
 A64 指令编码、汇编器和构建调度参考了 [punnerud/rattle 的 arm64-macos 分支 cb2ebf0f](https://github.com/punnerud/rattle/tree/cb2ebf0f7f3bf5e59cddfd7fcca5cf2bfb5372b7)。
@@ -172,6 +172,93 @@ bash tests/arm64_elf/contract/check.sh "$RATTLE_WORK/rattle-musl"
 开发期间曾使用临时 Mach-O 转换和系统调用适配来获得第一份可运行的 A64 编译器。
 当前重建从已能直接生成 ELF 的 Rattle 种子开始，交付的编译器和用户程序均不依赖该转换过程。
 从此种子重建和比较字节可以检查构建一致性，不能证明初始种子可信。
+
+## 0.19.1 断点续编
+
+0.19.1 更新构建脚本，继续使用 0.19.0 的种子、编译器与标准库。
+恢复策略借鉴了 [Sculta-Rattle 的第 39 次合并](https://github.com/ShuaixinHuang/sculta-rattle/commit/e231cdebe0bac0642107daa95603416359445703)。
+这里用 ARM64 已有的种子、模块调度器和系统链接器实现，保留原有 Rattle 编译流程。
+默认不打开续编模式。
+
+### 在 ARM64 主机恢复构建
+
+完成上面的 AnTT 安装、`PATH` 设置和种子校验后，从 `rattle/` 执行以下命令。
+`RATTLE_SEED` 始终指向可信的**输入**种子，避免指向工作目录内的输出文件。
+
+```sh
+export RATTLE_TARGET=aarch64-android
+export RATTLE_WORK="$PWD/build/aarch64-android-resume-v1"
+export RATTLE_SEED="$SDK/bin/rattle-bootstrap"
+export RATTLE_RESUME=1 RATTLE_JOBS=2 RATTLE_JOB_GIB=2
+bash bootstrap/arm64-elf.sh all
+bash bootstrap/arm64-image.sh musl
+```
+
+Android 宿主需要上文的 NDK 目标库。配置 `ANDROID_LIBDIR` 和 `ANDROID_RUNTIME` 后运行
+`bash bootstrap/arm64-image.sh android`。两种宿主可共用同一份 `rattle.o` 和 `antt.shims`。
+
+如果命令被中断，保留源码目录、`RATTLE_WORK`、目标和原始种子，用相同命令重试。
+`all` 涵盖 `prepare`、`bootstrap`、`compiler`、`library`。也可单独运行其中一步，
+例如 `bash bootstrap/arm64-elf.sh library`。单步编译使用 `RATTLE_SEED`。
+`all` 和两种宿主构建使用第一阶段产出的引导编译器编译后续模块。
+宿主步骤会先恢复或补齐所需的 Rattle 产物，Cargo 负责复用 Rust 的编译缓存。
+使用 `RATTLE_RESUME=0` 可按原方式独立运行各步骤。
+
+| 变量 | 行为 |
+| --- | --- |
+| `RATTLE_JOBS` | 并行任务数上限。未设置时取 `JOBS`，再取当前进程可用 CPU 数 |
+| `RATTLE_JOB_GIB` | 每个并行任务的初始内存预算，默认为 4 GiB。源码生成中的 AnTT 限额可用 `ANTT_MEMORY` 单独设置 |
+| `RATTLE_PROGRESS_SECONDS` | 报告进度的间隔，默认为 30 秒 |
+
+以上三个变量为 1 到 9999 的十进制整数。启动时读取 `MemAvailable` 和可读的 cgroup v2 余量，
+取较小值后预留 1 GiB。调度器依据预算、CPU 和并发上限取最小值，至少保留一个任务。
+预算不限制进程实际内存。修改并发数会调整调度，完整模块的内容校验仍然有效。
+每轮定期报告三个计数，分别对应 `interface`、`codegen-interface` 和 `object`。
+一个模块的接口完成后依赖方就可开始工作。
+
+### 检查点和完整性
+
+- 省略 `RATTLE_WORK` 时，续编目录默认为 `build/<target>-resume-v1`。将它放在可执行、支持原子重命名及文件锁的本地文件系统。
+  源码树和工作目录分别持有进程锁。不同目标应使用各自的输出目录。
+- `.arm64-resume-v1/<target>/store` 保存已完成步骤。键包括编译器字节、源文件、目标、选项和依赖的两类接口。
+  每次复用都会复核相应产物的 SHA-256。链接也核对输入对象的内容及输出文件的校验值。
+  中断时未完成的那一步会重跑。
+- `snapshots` 下保存独立的完整阶段备份。先写临时目录并校验，再原子重命名。
+  恢复时先核对身份、文件清单和所有校验值。若发现损坏，目录会移到 `bad-` 前缀的隔离区，再用有效模块补建。
+  运行期间不要同时编辑源码、切换种子或运行其他构建命令写同一工作区。
+- NDK 与 musl 的直接 LLD 路径同时检查静态库、链接器和系统启动文件。使用 `ANDROID_CC` 驱动时每次重新执行链接，
+  以覆盖驱动可能隐式选择的库。只在可信工作目录使用本地快照，校验值不能代替来源认证。
+
+### 恢复快检和独立重建
+
+```sh
+python3 tests/arm64_elf/resume.py "$RATTLE_SEED"
+```
+
+上面的快检会在临时目录生成一个返回 7 的 Rattle 程序，检查阶段中断、缓存损坏、输入变化和并发锁。
+如需从独立缓存再构建一次完整编译器，使用能在本机直接运行的完整版作为校验编译器。
+
+```sh
+export RATTLE_VERIFY_SEED="$RATTLE_WORK/rattle-musl"
+bash bootstrap/arm64-elf.sh verify
+```
+
+`verify` 使用独立的 `check/store` 和 `check/results`，逐字节比较两份 `rattle.o`、`antt.shims`
+与 7 个库的 21 个文件。任何一处不同都返回失败。它不会把校验编译的输出安装到系统中。
+这是构建一致性检查，机器码证明的适用范围见下文。
+
+### 0.19.1 实测记录
+
+在 Linux ARM64 开发环境以 `aarch64-android` 为目标，使用 0.19.0 的引导包和完整版编译器。
+
+| 验证 | 结果 |
+| --- | --- |
+| 中断引导编译再继续 | 58 个模块共 174 步。收到 SIGTERM 前完成 6 步，重启后补完 168 步，已完成步骤无重复 |
+| 从独立缓存编译 | 210 个模块执行 630 步，编译器对象、AnTT 接口和 21 个标准库文件与 0.19.0 逐字节一致 |
+| 工作目录文件丢失 | 移走 `lib/alloc.rti` 和 Android 宿主，分别从已校验快照恢复，文件内容相同 |
+| 生成宿主 | Android 与 Linux musl 版本均与 0.19.0 逐字节一致。Android 通过开发环境的 AOSP 加载器启动 |
+
+移植沿用 ARM64 种子。上游仅适用于 x86-64 的 AnTT 首轮自举和 x86 优化阶段没有移入 ARM64 流程。
 
 ## 证明与限制
 

@@ -1,4 +1,4 @@
-# Rattle for Android ARM64 · 0.19.0
+# Rattle for Android ARM64 · 0.19.1
 
 [中文构建与验证说明](rattle/docs/ARM64_ELF.md) · [引导包和校验值](https://github.com/mengyun250-max/rattle-arm64/tree/aarch64-seed-v0.19.0/rattle/bootstrap/prebuilt) · [汇编器](rattle/compiler/backend/arm64/assembler/src) · [ELF 链接器](rattle/compiler/backend/link/src/arm64_elf.rt) · [系统调用](rattle/compiler/backend/runtime/src/arm64_linux.rt)
 
@@ -10,6 +10,17 @@ Android 是默认目标，普通程序由编译器自己链接为静态 PIE，�
 
 **当前限制**　编译可执行文件要显式使用 `--unproved`。ARM64 机器码尚无正确性证明。
 优化和快速后端仍依赖 x86-64，ARM64 使用基线后端。只处理可信源码。
+
+### 0.19.1 新增断点续编
+
+在配置好 AnTT、`RATTLE_SEED` 与 ARM64 构建环境的 `rattle/` 中执行以下命令。
+中断后重新执行同一行，复用校验通过的模块和阶段备份。
+
+```sh
+RATTLE_RESUME=1 RATTLE_JOBS=2 RATTLE_JOB_GIB=2 bash bootstrap/arm64-elf.sh all
+```
+
+这次更新构建工具，继续兼容 0.19.0 SDK。宿主链接、内存预算和独立重建见[续编说明](rattle/docs/ARM64_ELF.md#0191-断点续编)。
 
 ### 用 0.19 工具包跑上游示例
 
