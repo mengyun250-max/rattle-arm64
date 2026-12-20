@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: Apache-2.0
+// Native AArch64 smoke test. Baseline cores need LL/SC and ordinary NZCV.
+#![dialect(Rust)]
+
+use std::env::consts::{ARCH, OS};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread;
+
+fn add(value: u128) -> u128 {
+    value.wrapping_add(1)
+}
+
+fn compare(x: f64, y: f64) -> bool {
+    x != y && !(x <= y) && !(x >= y) && !(x > y) && !(x < y)
+}
+
+static ADDRESS: fn(u128) -> u128 = add;
+
+fn main() -> u8 {
+    if ARCH != "aarch64" || OS != "android" { return 1; }
+    let low = u64::MAX as u128;
+    if ADDRESS(low) != (1u128 << 64) || ADDRESS(u128::MAX) != 0 { return 2; }
+    let wide = ADDRESS(low);
+    if wide.wrapping_sub(1) != low || wide - 2 != low - 1 { return 3; }
+    if !compare(f64::NAN, 1.0) || compare(-2.5, 0.0) { return 4; }
+    let count = AtomicU64::new(1);
+    let (left, right) = thread::join(
+        || count.fetch_add(2, Ordering::AcqRel),
+        || count.fetch_add(4, Ordering::AcqRel),
+    );
+    if !((left == 1 && right == 3) || (left == 5 && right == 1)) { return 5; }
+    if count.compare_exchange(7, 11, Ordering::SeqCst, Ordering::Acquire) != Ok(7) { return 6; }
+    if count.compare_exchange(7, 12, Ordering::SeqCst, Ordering::Acquire) != Err(11) { return 7; }
+    if count.load(Ordering::Acquire) != 11 { return 8; }
+    0
+}
