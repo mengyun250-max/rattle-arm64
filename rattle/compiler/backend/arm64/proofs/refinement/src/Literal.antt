@@ -5,7 +5,7 @@
 from Prim.Native.Nat use ℕ, ◌<◌, ◌+◌
 from native.Bool use ltb
 from native.List use take, drop
-from std.Bool use true
+from std.Bool use true, false
 from std.List use List, [], ◌∷◌, ◌++◌
 from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
 use Rattle.mir.specs.Internal.Parser as P
@@ -20,6 +20,9 @@ from RattleTrees.Proofs.Tree use pure-bind
 from RattleIntegers.Integer use pos
 from RattleLanguage.Syntax use Function, int, u8, ◌⨾◌
 from RattleLanguage.Value use fits, from_bits
+from A64.ByteRun use Complete, last, from_entry
+from A64.Word use little
+from A64.Immediate use immediate
 from A64.Literal use Form, variant
 from A64.Frame use Entry, layout, entry, Fits, Tight
 from A64.Machine use State, Svc, run
@@ -68,3 +71,12 @@ agrees c f e ok =
 
 pub short : (n : ℕ) (small : n < 256) (e : Entry) → Tight e → Traps (variant n small) e
 short n small = trap_byte (variant n small)
+
+-- The same symbolic byte also determines the result of the full PIE.
+-- Complete includes all startup requests, their parameters, and the
+-- 57-step continuation from the last specified mprotect response.
+pub process : (c : Context) (w n : ℕ) → w ≡ little (immediate false 6 n 0) → n < 256 →
+    Complete w n × (run_function c (literal n) [] ≡ pure (byte ((last w n).r 0)))
+process c w n word small =
+    let checked = from_entry w n word small in
+    (checked, semantics c n small ∙ ap (λ v. pure (byte v)) (sym checked.5))

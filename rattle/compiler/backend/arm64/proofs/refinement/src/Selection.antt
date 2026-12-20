@@ -1,0 +1,56 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Parse a full 136-byte main record, including both branches. The
+-- argument and comparison operands are little-endian u64 in MIR. Their
+-- high bytes stay zero to match the one-instruction caller layout.
+from Prim.Native.Nat use ℕ, ◌%◌, ◌/◌, ◌+◌, ◌*◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from native.List use take, drop
+from std.Path use refl, ◌≡◌, ◌∙◌
+use Rattle.mir.specs.Internal.Parser as P
+use Rattle.mir.specs.Internal.Grammar as G
+from Rattle.mir.specs.Bodies use body_of
+from Rattle.mir.specs.Internal.Nesting use nested
+from Rattle.mir.specs.Internal.Grammar use function as parser
+from Rattle.mir.specs.Internal.Parser use u64, four_bytes, ◌>>=◌
+use RattleLanguage.Syntax as S
+from RattleLanguage.Syntax use ◌⨾◌
+from A64.Selection use Inputs
+from Arm64Proof.Images use minimum
+from Arm64Proof.Bodies use hidden, plain, ret, set8, target, read
+
+abbrev pub packed : Inputs → List ℕ
+packed i = take 54 (drop 141 minimum) ++
+    (i.x % 256 ∷ i.x / 256 ∷ (take 9 (drop 197 minimum) ++
+    (i.y % 256 ∷ i.y / 256 ∷ (take 17 (drop 208 minimum) ++
+    (i.k % 256 ∷ i.k / 256 ∷ (take 20 (drop 227 minimum) ++
+    (i.yes ∷ (take 18 (drop 248 minimum) ++
+    (i.no ∷ take 10 (drop 267 minimum))))))))))
+
+abbrev pub caller : Inputs → S.Function
+caller i = read (packed i) 0
+
+abbrev pub form : ℕ → ℕ → ℕ → ℕ → ℕ → S.Function
+form x y k a b = plain [] (S.int S.u8) (S.int S.u8 ∷ S.bool ∷ S.int S.u64 ∷ hidden)
+    (S.call 2 (S.function target []) [ S.constant (S.int S.u64) x, S.constant (S.int S.u64) y ] ⨾
+     S.assign 1 (S.binary S.eq (S.int S.u64) (S.copy 2) (S.constant (S.int S.u64) k)) ⨾
+     S.cond (S.copy 1) (set8 a ⨾ S.skip) (set8 b ⨾ S.skip) ⨾ ret 0)
+
+abbrev pub expected : Inputs → S.Function
+expected i = form i.x i.y i.k i.yes i.no
+
+abbrev pair : ℕ → ℕ
+pair n = n % 256 + 256 * (n / 256 + 0)
+
+pub parsed : (i : Inputs) →
+    caller i ≡ form (pair i.x) (pair i.y) (pair i.k) (i.yes + 0) (i.no + 0)
+unfolding body_of nested parser G.generics G.ty G.int_ty G.entry G.statement G.rvalue G.operand
+    G.binary_op G.function_ref P.return ◌>>=◌ P.take_bytes P.byte four_bytes P.u32 u64
+    P.one_of P.counted_bytes P.raw P.items P.list
+parsed i = refl
+
+pub matches : (i : Inputs) → caller i ≡ expected i
+matches i =
+    let joined : (n : ℕ) → pair n ≡ n = λ n. omega in
+    let high : i.yes + 0 ≡ i.yes = omega in
+    let low : i.no + 0 ≡ i.no = omega in
+    parsed i ∙ (rw (joined i.x, joined i.y, joined i.k, high, low) refl)

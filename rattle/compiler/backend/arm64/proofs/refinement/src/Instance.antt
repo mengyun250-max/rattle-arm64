@@ -12,6 +12,7 @@ from RattleLemmas.Widths use w32
 from RattleDenotation.Context use Context
 from RattleDenotation.Denotation use run_function
 from RattleTrees.Tree use pure
+from A64.ByteRun use Complete, last
 from A64.ContractImage use image
 from A64.Frame use Entry, entry, layout, Fits, Tight
 from A64.Immediate use immediate
@@ -23,7 +24,7 @@ from Arm64Proof.Bodies use read
 from Arm64Proof.Candidate use candidate, instruction
 from Arm64Proof.Images use contract
 from Arm64Proof.Execute use byte
-from Arm64Proof.Literal use packed, agrees
+from Arm64Proof.Literal use packed, agrees, process
 
 abbrev pub record_bytes : List ℕ
 record_bytes = take 48 (drop 43 candidate)
@@ -61,3 +62,9 @@ returns c e ok = rw exact_record.1 (agrees c actual e ok)
 
 pub exhausted : (e : Entry) → Tight e → Traps actual e
 exhausted = trap_byte actual
+
+-- Complete and run_function refer to the same observed instruction and
+-- function bytes. Neither the reader nor the user supplies an exit value.
+pub from_entry : (c : Context) → Complete observed n ×
+    (run_function c (read record_bytes 0) [] ≡ pure (byte ((last observed n).r 0)))
+from_entry c = rw exact_record.1 (process c observed n exact_word.2 exact_word.1)

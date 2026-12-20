@@ -1,0 +1,101 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Follow the caller's effect tree. Connect its call and its continuation
+-- to the intermediate and final registers of the same A64 execution.
+from Prim.Native.Nat use ℕ, ◌<◌
+from native.Bool use ltb, eqb
+from std.Bool use Bool, true, false, cond
+from std.List use [], ◌∷◌
+from native.List use get_elem?
+from std.Logic use inr
+from std.Path use ap, sym, refl, ◌∙◌, ◌≡◌
+from RattleDenotation.Context use Context, has_type
+from RattleDenotation.Denotation use run_function, run_body, finish_with, and_then,
+    or_fault, returned_value
+from RattleDenotation.Operations use Op, Call, Invocation, call
+from RattleTrees.Proofs.Tree use pure-bind, trigger-bind, node-bind
+from RattleTrees.Tree use Tree, pure, node, op, ◌⊕◌, ◌>>=◌
+from RattleLanguage.Syntax use Body, seq, skip, local_types, int, u64, u8
+from RattleLanguage.Value use Value, fits, from_bits
+from RattleLanguage.Types use scalar
+from RattleIntegers.Integer use pos, eqb_ℤ
+from A64.Word use W
+from A64.Selection use Inputs, Words, encode, smaller, answer
+from A64.SelectionCall use returned, below
+from A64.SelectionRun use Complete, from_entry, order, final
+from Arm64Proof.Bodies use callee, target
+from Arm64Proof.Execute use byte, word, minimum_result, valid64
+from Arm64Proof.Selection use caller, expected, matches
+
+abbrev tail : Body → Body
+tail skip = skip
+tail (seq _ rest) = rest
+
+abbrev pub request : Inputs → Invocation
+request i = call (record { id = target; generic_args = [] }) [ word i.x, word i.y ] (scalar (int u64))
+
+abbrev pub resume : Context → Inputs → Value → Tree (Op ⊕ Call) Value
+resume c i result =
+    let f = expected i in
+    let types = local_types f in
+    (finish_with c types (get_elem? []) 2 result >>= and_then (run_body c types (tail f.body)))
+        >>= λ flow. or_fault (returned_value c f.result flow)
+
+pub literal : (n : ℕ) → n < W → from_bits u64 n ≡ pos n
+literal n ok = let valid : fits u64 (pos n) ≡ true = grind_qf in rw valid refl
+
+pub initial : (c : Context) (i : Inputs) →
+    run_function c (caller i) [] ≡ node (op (inr (request i)) (resume c i))
+initial c i =
+    let x : ltb i.x W ≡ true = grind_qf i.left in
+    let y : ltb i.y W ≡ true = grind_qf i.right in
+    let l = literal i.x (omega i.left) in
+    let r = literal i.y (omega i.right) in
+    let a = valid64 c i.x (omega i.left) in
+    let b = valid64 c i.y (omega i.right) in
+    rw (matches i) (simp (pure-bind, trigger-bind, node-bind, x, y, l, r, a, b))
+
+pub invoke : (c : Context) (i : Inputs) →
+    run_function c callee [ word i.x, word i.y ] ≡ pure (word (smaller i))
+invoke c i = minimum_result c i.x i.y (omega i.left) (omega i.right)
+
+pub byte_bits : (n : ℕ) → n < 256 → from_bits u8 n ≡ pos n
+byte_bits n ok = let valid : fits u8 (pos n) ≡ true = grind_qf in rw valid refl
+
+mod _ (c : Context) (i : Inputs) where
+  pub decide : (p : Bool) → eqb_ℤ (pos (smaller i)) (pos i.k) ≡ p →
+      resume c i (word (smaller i)) ≡ pure (byte (cond p i.yes i.no))
+  decide true same =
+      let a = valid64 c (smaller i) (below i (order i)) in
+      let b : ltb i.k W ≡ true = grind_qf i.test in
+      let k = literal i.k (omega i.test) in
+      let u = valid64 c i.k (omega i.test) in
+      let t : ltb i.yes 256 ≡ true = grind_qf i.hit in
+      let value = byte_bits i.yes i.hit in
+      let valid : has_type c (byte i.yes) (int u8) ≡ true = grind_qf i.hit in
+      simp (pure-bind, a, b, k, u, t, value, same, valid)
+  decide false diff =
+      let a = valid64 c (smaller i) (below i (order i)) in
+      let b : ltb i.k W ≡ true = grind_qf i.test in
+      let k = literal i.k (omega i.test) in
+      let u = valid64 c i.k (omega i.test) in
+      let t : ltb i.no 256 ≡ true = grind_qf i.miss in
+      let value = byte_bits i.no i.miss in
+      let valid : has_type c (byte i.no) (int u8) ≡ true = grind_qf i.miss in
+      simp (pure-bind, a, b, k, u, t, value, diff, valid)
+
+  pub resumed : resume c i (word (smaller i)) ≡ pure (byte (answer i))
+  resumed = decide (eqb (smaller i) i.k) (grind_qf)
+
+abbrev pub Matches : Context → Inputs → Words → Type 0
+Matches c i w =
+    let middle = (returned i (order i)).r 6 in
+    Complete w i ×
+    (run_function c (caller i) [] ≡ node (op (inr (request i)) (resume c i))) ×
+    (run_function c callee [ word i.x, word i.y ] ≡ pure (word middle)) ×
+    (resume c i (word middle) ≡ pure (byte ((final i).r 0)))
+
+pub agrees : (c : Context) (i : Inputs) (w : Words) → w ≡ encode i → Matches c i w
+agrees c i w exact =
+    let elf = from_entry w i exact in
+    (elf, initial c i, invoke c i ∙ ap (λ n. pure (word n)) (sym elf.4),
+     ap (λ n. resume c i (word n)) elf.4 ∙ resumed c i ∙ ap (λ n. pure (byte n)) (sym elf.7))

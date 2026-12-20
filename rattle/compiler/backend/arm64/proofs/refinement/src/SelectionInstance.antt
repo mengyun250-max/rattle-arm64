@@ -1,0 +1,67 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The instance reads all five u64 values from MIR. The executable must
+-- agree in all 20 bytes, even on the branch that this execution skips.
+from Prim.Native.Nat use ℕ
+from native.List use take, drop, length
+from std.List use [], ◌∷◌
+from std.Logic use inr
+from std.Path use refl, ◌≡◌, ◌∙◌
+use Rattle.mir.specs.Internal.Parser as P
+from Rattle.mir.specs.Internal.Parser use four_bytes, ◌>>=◌
+from RattleLemmas.Digits use read_le
+from RattleLemmas.Widths use w32, w64
+from RattleDenotation.Context use Context
+from RattleDenotation.Denotation use run_function
+from RattleTrees.Tree use pure, node, op
+from A64.Selection use Inputs, Words, encode
+from A64.SelectionCall use returned
+from A64.SelectionRun use Complete, order, final
+from Arm64Proof.Bodies use read, callee
+from Arm64Proof.Images use minimum
+from Arm64Proof.Execute use word, byte
+from Arm64Proof.Selection use packed, caller
+from Arm64Proof.SelectionBytes use contents, instructions
+from Arm64Proof.SelectionProof use request, resume, agrees
+
+abbrev pub inputs : Inputs
+inputs = record {
+    x = read_le w64 contents 195; y = read_le w64 contents 206;
+    k = read_le w64 contents 225; yes = read_le w64 contents 247; no = read_le w64 contents 266;
+    left = omega; right = omega; test = omega; hit = omega; miss = omega;
+}
+
+abbrev pub actual : Words
+actual = record {
+    x0 = read_le w32 instructions 0; x1 = read_le w32 instructions 4;
+    cmp = read_le w32 instructions 8; equal = read_le w32 instructions 12;
+    other = read_le w32 instructions 16;
+}
+
+pub envelope : (length contents ≡ 312) × (length instructions ≡ 20) ×
+    (take 141 contents ≡ take 141 minimum) ×
+    (take 27 (drop 277 contents) ≡ take 27 (drop 277 minimum))
+envelope = (refl, refl, refl, refl)
+
+pub records : (take 76 (drop 41 contents) ≡ take 76 (drop 41 minimum)) ×
+    (take 136 (drop 141 contents) ≡ packed inputs)
+records = (refl, refl)
+
+pub callee_record : read contents 41 ≡ callee
+unfolding four_bytes ◌>>=◌ P.take_bytes P.return
+callee_record = refl
+
+pub caller_record : read contents 141 ≡ caller inputs
+unfolding four_bytes ◌>>=◌ P.take_bytes P.return
+caller_record = refl
+
+pub exact_words : actual ≡ encode inputs
+exact_words = refl
+
+pub from_entry : (c : Context) →
+    let i = inputs in
+    let middle = (returned i (order i)).r 6 in
+    Complete actual i ×
+    (run_function c (read contents 141) [] ≡ node (op (inr (request i)) (resume c i))) ×
+    (run_function c (read contents 41) [ word i.x, word i.y ] ≡ pure (word middle)) ×
+    (resume c i (word middle) ≡ pure (byte ((final i).r 0)))
+from_entry c = rw (caller_record, callee_record) (agrees c inputs actual exact_words)
