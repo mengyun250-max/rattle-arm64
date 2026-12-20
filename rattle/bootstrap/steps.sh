@@ -103,7 +103,12 @@ hash_compiler() {
   for crate in $(crates compiler/cli/rattle | grep -v cli/source-hash); do
     folders+=("$(dirname "$(root "$crate")")")
   done
-  bazel/hash_sources.sh $(find "${folders[@]}" -name '*.rt')
+  case ${RATTLE_TARGET:-x86_64-linux} in
+    # Platform cfg and standard library constants may live in .rs modules.
+    aarch64-android|aarch64-linux)
+      bazel/hash_sources.sh $(find "${folders[@]}" \( -name '*.rt' -o -name '*.rs' \)) ;;
+    *) bazel/hash_sources.sh $(find "${folders[@]}" -name '*.rt') ;;
+  esac
 }
 
 # The license header of a file of the model of x86, if it has one. The locks' sums leave it out, so it has only comments.

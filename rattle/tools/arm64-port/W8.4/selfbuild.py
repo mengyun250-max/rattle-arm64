@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # Copyright 2026 Anthropic PBC
 # SPDX-License-Identifier: Apache-2.0
+# Modified for reproducible ARM64 Android/Linux source locations.
 """selfbuild.py: a DAG-parallel, content-keyed driver that builds Rattle's crates with a native stage-1
 compiler, step by step, the way bootstrap/steps.sh's source_step calls it for stage 2.
 
@@ -253,6 +254,15 @@ def parse_ignored(specs):
     return out
 
 
+def source_path(crate, args):
+    # file!() and panic locations preserve the exact spelling passed to the
+    # compiler. Do not put either a developer's home directory or a store
+    # key in an ELF. The working directory for these commands is rattle/.
+    if args.relative_sources:
+        return os.path.relpath(crate.root, args.rattle)
+    return crate.root
+
+
 def own_keys(crates, names, tool_hash, args):
     """Per crate, the hash of what is its own: the binary, its name and root file name, its source
     folder, the library list and the step options. Also {crate: (folder hash, files)}."""
@@ -261,6 +271,8 @@ def own_keys(crates, names, tool_hash, args):
         src, files = folder_hash(os.path.dirname(c.root))
         srcs[c.name] = (src, files)
         h = hashlib.sha256()
+        if args.relative_sources:
+            h.update(b"relative-sources\0" + source_path(c, args).encode() + b"\0")
         for part in (VERSION, tool_hash, c.name, os.path.basename(c.root), src, LIBRARY_CRATES,
                      " ".join(args.step_option or [])):
             h.update(part.encode() + b"\n")
@@ -526,7 +538,7 @@ class Build:
         if step == "object":
             cmd.append("--baseline")
         cmd += self.args.step_option or []
-        cmd.append(c.root)
+        cmd.append(source_path(c, self.args))
         return cmd
 
     def launch(self, name, step):
@@ -541,7 +553,8 @@ class Build:
             json.dump({"cmd": cmd, "inputs": inputs}, f, indent=1)
         out = open(os.path.join(tmp, "stdout"), "wb")
         err = open(os.path.join(tmp, "stderr"), "wb")
-        p = subprocess.Popen(cmd, cwd=tmp, stdout=out, stderr=err, stdin=subprocess.DEVNULL,
+        cwd = self.args.rattle if self.args.relative_sources else tmp
+        p = subprocess.Popen(cmd, cwd=cwd, stdout=out, stderr=err, stdin=subprocess.DEVNULL,
                              start_new_session=True)
         out.close()
         err.close()
@@ -1061,8 +1074,9 @@ def main():
     ap.add_argument("--steps", default=",".join(STEPS), help="the steps to run per crate")
     ap.add_argument("--step-option", action="append", help="another option for every step (part of the key)")
     ap.add_argument("--compile-target", metavar="NAME",
-                    help="stage 1's --target for every step and the link (x86_64-linux or aarch64-macos; part of "
-                    "the key). Without it stage 1 takes its host, which for a native arm64 binary is aarch64-macos")
+                    help="stage 1's --target for every step and link, included in the cache keys")
+    ap.add_argument("--relative-sources", action="store_true",
+                    help="spell crate roots relative to --rattle for reproducible source locations")
     ap.add_argument("--jobs", type=int, default=2, help="compiler processes at once (default 2)")
     ap.add_argument("--slot", help="a lock folder held (mkdir) only while our processes run")
     ap.add_argument("--slot-poll", type=float, default=10, help="seconds between tries to take the slot")
@@ -1093,6 +1107,8 @@ def main():
                     "(default: RATTLE/tools/arm64-port/graph)")
     args = ap.parse_args()
     args.rattle = os.path.abspath(args.rattle)
+    if args.relative_sources:
+        args.adopt = False  # legacy keys represent absolute source paths
     if args.compile_target:  # as a step option, so it is in the key of every crate
         args.step_option = (args.step_option or []) + ["--target", args.compile_target]
     if args.command == "build":

@@ -63,7 +63,7 @@ done > "$graph"
 store="$work/store"
 python3 tools/arm64-port/W8.4/selfbuild.py build --rattle "$PWD" \
     --crates "$graph" --stage1 "$seed" --store "$store" \
-    --compile-target "$RATTLE_TARGET" --jobs "$jobs" --link
+    --relative-sources --compile-target "$RATTLE_TARGET" --jobs "$jobs" --link
 cp "$store/last-build.json" "$work/$action.json"
 
 # Select an artifact by its key, even if multiple generations are cached.
@@ -91,7 +91,7 @@ case $action in
                      --codegen-interface "$(artifact "$d" codegen-interface)")
         done
         "$seed" shims --target "$RATTLE_TARGET" --library-crates "$library" \
-            --crate-name antt --output "$work/antt.shims" "${inputs[@]}" "${row[1]}"
+            --crate-name antt --output "$work/antt.shims" "${inputs[@]}" "${row[1]#"$PWD"/}"
         ;;
     library)
         mkdir -p "$work/lib"
