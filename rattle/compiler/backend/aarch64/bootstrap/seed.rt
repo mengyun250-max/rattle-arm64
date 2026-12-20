@@ -1624,6 +1624,35 @@ fn wide(p: *mut u8, dst: usize) {
     mem(p, field(p, pair, 0, 1, false), false);
 }
 
+// Additional named Linux operations, including the fork/exec/wait
+// sequence used by the native compiler. No user-supplied syscall number.
+fn linux_op(p: *mut u8) {
+    let id = next(p);
+    let count = next(p);
+    let mut i = 0usize;
+    if count > 6 { fail(p, 99, count); }
+    while i < count { arg(p, i); i += 1; }
+    if id == 8 && count == 5 { syscall(p, 56); } // openat
+    else if id == 9 && count == 4 { syscall(p, 34); } // mkdirat
+    else if id == 10 && count == 4 { syscall(p, 35); } // unlinkat
+    else if id == 11 && count == 6 { syscall(p, 38); } // renameat
+    else if id == 12 && count == 2 { syscall(p, 52); } // fchmod
+    else if id == 13 && count == 3 { syscall(p, 24); } // dup3
+    else if id == 14 && count == 2 { syscall(p, 49); } // chdir
+    else if id == 15 && count == 0 { // fork with a private address space
+        imm(p, 0, 17);
+        imm(p, 1, 0);
+        imm(p, 2, 0);
+        imm(p, 3, 0);
+        imm(p, 4, 0);
+        syscall(p, 220);
+    }
+    else if id == 16 && count == 3 { syscall(p, 221); } // execve
+    else if id == 17 && count == 4 { syscall(p, 260); } // wait4
+    else if id == 18 && count == 5 { syscall(p, 79); } // newfstatat
+    else { fail(p, 28, id); }
+}
+
 fn expression(p: *mut u8, dst: usize) {
     let tag = next(p);
     if tag == 1 || tag == 20 || tag == 54 { arg(p, 9); }
@@ -1709,6 +1738,7 @@ fn expression(p: *mut u8, dst: usize) {
         emit(p, 0x9a8a1129);
     } else if tag == 46 { arg(p, 9); emit(p, 0xf9800120); }
     else if tag >= 61 && tag <= 64 { futex(p, tag); }
+    else if tag == 65 { linux_op(p); }
     else if tag == 55 || tag == 56 {
         let call = next(p);
         if tag == 56 { arg(p, 0); }

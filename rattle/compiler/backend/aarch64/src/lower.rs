@@ -478,6 +478,45 @@ impl Lower<'_> {
                 self.a.emit(0xd4000001); // svc #0
                 self.a.emit(0xaa0003e9); // mov x9, x0
             }
+            Expr::Linux(call, ref args) => {
+                Self::require(dst, Ty(164))?;
+                // Each wire ID has a fixed signature. The kernel ignores the
+                // trailing lengths for NUL-terminated strings on this target.
+                let (number, params): (u64, &[u16]) = match call {
+                    8 => (56, &[32, 364, 32, 32, 64]),       // openat
+                    9 => (34, &[32, 364, 32, 64]),           // mkdirat
+                    10 => (35, &[32, 364, 32, 64]),          // unlinkat
+                    11 => (38, &[32, 364, 32, 364, 64, 64]), // renameat
+                    12 => (52, &[32, 32]),                   // fchmod
+                    13 => (24, &[32, 32, 32]),               // dup3
+                    14 => (49, &[364, 64]),                  // chdir
+                    15 => (220, &[]),                        // fork
+                    16 => (221, &[364, 364, 364]),           // execve
+                    17 => (260, &[32, 364, 32, 364]),        // wait4
+                    18 => (79, &[32, 364, 364, 32, 64]),     // newfstatat
+                    _ => return Err(format!("unavailable Linux operation {call}")),
+                };
+                if params.len() != args.len() {
+                    return Err(format!("incorrect arity for Linux operation {call}"));
+                }
+                for (i, (&t, &arg)) in params.iter().zip(args).enumerate() {
+                    if t == 364 {
+                        self.pointer(arg, i as u32)?;
+                    } else {
+                        Self::require(self.arg(arg, i as u32)?, Ty(t))?;
+                    }
+                }
+                if call == 15 {
+                    // AArch64 has no fork syscall. No shared VM or signal handlers.
+                    self.a.imm(0, 17); // SIGCHLD
+                    for i in 1..5 {
+                        self.a.imm(i, 0);
+                    }
+                }
+                self.a.imm(8, number);
+                self.a.emit(0xd4000001);
+                self.a.emit(0xaa0003e9);
+            }
             Expr::System(call, arg) => {
                 Self::require(dst, Ty(164))?;
                 let nr = match (call, arg) {

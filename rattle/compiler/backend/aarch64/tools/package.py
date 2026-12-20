@@ -25,7 +25,10 @@ parser.add_argument("--core-index", type=Path, help="compact index from tools/co
 parser.add_argument("--elf-writer", type=Path, help="compiled bootstrap/elf.rt")
 parser.add_argument("--query-worker", type=Path, help="rattle-antt-query from tools/queries")
 parser.add_argument("--seed", type=Path, help="second generation of bootstrap/seed.rt")
+parser.add_argument("--native-driver", type=Path, help="compiled bootstrap/driver.rt")
 args = parser.parse_args()
+if args.native_driver and not args.seed:
+    parser.error("--native-driver needs --seed")
 
 def output(*cmd, cwd=root):
     return subprocess.check_output(cmd, cwd=cwd, text=True).strip()
@@ -51,7 +54,7 @@ def include_tree(path, prefix, predicate):
             if predicate(file):
                 add(Path(prefix)/file.relative_to(path), file, file.suffix in (".sh", ".py"))
 
-for exe in filter(None, (args.driver, args.antt, args.elf_writer, args.query_worker, args.seed)):
+for exe in filter(None, (args.driver, args.antt, args.elf_writer, args.query_worker, args.seed, args.native_driver)):
     head = exe.read_bytes()[:20]
     if head[:6] != b"\x7fELF\x02\x01" or head[18:20] != b"\xb7\0":
         raise SystemExit(f"expected AArch64 Linux binaries: {exe}")
@@ -98,6 +101,15 @@ if args.seed:
     optional.append("  ./bin/rattle-aarch64 --unproved --rattle-backend "
                     "examples/calls.rt -o ./native-calls")
     optional.append('  ./native-calls; echo "$?"  # 73')
+if args.native_driver:
+    banner = output(str(args.native_driver.absolute()), "/", "--version")
+    if not banner.startswith("rattle-native " + version + " "):
+        raise SystemExit("native driver version differs from Cargo.toml")
+    add("bin/rattle-native", backend/"tools/rattle-native.sh", True)
+    add("libexec/rattle-native", args.native_driver, True)
+    optional.append("  ./bin/rattle-native --unproved examples/process.rt -o ./process")
+    optional.append('  ./process; echo "$?"  # 71')
+    optional.append("  bash rattle/compiler/backend/aarch64/tests/native-driver.sh .")
 if args.query_worker:
     add("bin/rattle-antt-query", args.query_worker, True)
     optional.append("  # --staged DIR requires Python 3.11+ and a private cache. See PORT.md.")
@@ -143,7 +155,7 @@ Extract to an executable Linux filesystem. From this folder run
 
 仅适用于 Linux ARM64 glibc 环境。请解压到可执行的 Linux 目录。
 使用 --unproved 编译可信源码。--staged 模式还需要 Python 3.11 以上版本及私有缓存。
-已运行 Sculta-Rattle 0.1.0。完整标准库、编译器自举与 ARM 指令证明尚未完成。
+已运行 Sculta-Rattle 0.1.0。完整标准库、独立于 AnTT 的编译器自举与 ARM 指令证明仍待完成。
 详见 PORT.md 和 rattle/compiler/backend/aarch64/。
 """.encode())
 

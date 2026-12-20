@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: Apache-2.0
+// Linux file I/O, private child address space and wait status.
+use core::linux::{openat, close, fork, wait4};
+use core::process::with_addr;
+
+fn main() -> u8 {
+    unsafe {
+        let name = b"/dev/null\0" as *const [u8; 10] as *const u8;
+        let fd = openat(4294967196, name, 0, 0, 10);
+        if fd < 0 { return 1; }
+        if close(fd as u32) != 0 { return 2; }
+        let id = fork();
+        if id == 0 { return 31; }
+        if id < 0 { return 3; }
+        let mut status = 0u32;
+        let null = with_addr(name, 0);
+        if wait4(id as u32, &mut status, 0, null) != id { return 4; }
+        if status != 31 * 256 { return 5; }
+    }
+    71
+}

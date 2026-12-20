@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Bounded-memory compilation of trusted applications against indexed libraries.
 
-The Rust driver supplies an escaped AnTT source query on standard input.
+The compiler driver supplies an escaped AnTT source query on standard input.
 Only the reference elaborator translates Rattle. This script requests and
 caches normal forms, discovers candidate owners and slices the wire encoder.
 Exact reachability and method selection are still computed in AnTT.

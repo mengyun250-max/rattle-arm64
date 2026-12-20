@@ -5,7 +5,8 @@
 
 This independent fork adds an unproved Linux AArch64 target. It can build
 the [Sculta-Rattle CLI](rattle/compiler/backend/aarch64/README.md#full-sculta-rattle-cli-with-a-staged-front-end)
-and bootstrap a smaller [Rattle MIR compiler](rattle/compiler/backend/aarch64/README.md#native-mir-compiler-in-rattle).
+and rebuild its [native source driver and MIR compiler](rattle/compiler/backend/aarch64/README.md#native-source-driver-in-rattle)
+from Rattle sources. AnTT is still required for the reference front end.
 Use only trusted sources. The upstream project and its verification scope
 follow below.
 

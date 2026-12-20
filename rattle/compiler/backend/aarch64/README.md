@@ -86,7 +86,11 @@ If you move the binary, set `RATTLE_A64_ROOT` to this directory.
 - The minimal core declares Linux read and write intrinsics. See
   [echo.rt](examples/echo.rt) for an example using both and early return.
   [iov.rt](examples/iov.rt) uses readv, writev, close, getpid and exit_group.
-  For three calls outside Encoding.Lang, Linux.antt supplies typed MIR
+  [process.rt](examples/process.rt) uses openat, fork and wait4. File and
+  process calls used by bootstrap/driver.rt include mkdirat, unlinkat,
+  renameat, fchmod, dup3, chdir, newfstatat and execve. The AArch64 fork
+  wrapper uses clone with SIGCHLD and a private address space.
+  For calls outside Encoding.Lang, Linux.antt supplies typed MIR
   bodies for the exact external system call names. No general syscall
   passthrough or dynamic linker is involved.
 - `--emit-wire` prints the versioned MIR word stream instead of generating
@@ -95,7 +99,7 @@ If you move the binary, set `RATTLE_A64_ROOT` to this directory.
   release. No source validation or proof checking occurs during replay.
   Unsupported constructs fail at the bridge or during lowering.
 - No full standard library, ownership or contract verification, optimizing
-  passes, self-hosting or ARM machine proof. Strict add, subtract, multiply,
+  passes, full upstream compiler bootstrap or ARM machine proof. Strict add, subtract, multiply,
   divide and shift faults branch to an undefined-instruction trap. This is
   a debugging aid. There are no guarantees for invalid programs.
 - The bridge rechecks layouts using its ARM64 profile. The original reference
@@ -125,7 +129,8 @@ The full application and its standard-library calls are outside this check.
 ELF 程序。请只编译可信源码，并显式传入 `--unproved`。目前可运行的范围
 见 `examples/` 和 `tests/`。已编译并运行原版 Sculta-Rattle 0.1.0 的
 `src/main.rt`。Rattle 编写的代码生成器已能从自身的 MIR 重建自己，并能编译上述完整应用。
-发行包增加 `--rattle-backend` 可选参数，默认保留 Rust 后端。
+发行包的 `bin/rattle-native` 能从 `.rt` 源码重建驱动和代码生成器。
+该入口仍使用上游 AnTT 前端。`bin/rattle-aarch64` 保留 Rust 后端和更多选项。
 完整标准库、完整编译器自举和 ARM 机器码证明仍待完成。
 
 ## Distributing a Linux ARM64 build
@@ -139,7 +144,7 @@ To include a trusted, precomputed library index and the matching Rattle
 ELF writer in the distribution, append these arguments to that command.
 
     --core-index /tmp/arm-std --elf-writer /tmp/rattle-elf --seed /tmp/seed-compiler \
-        --query-worker tools/queries/target/release/rattle-antt-query
+        --native-driver /tmp/native-driver --query-worker tools/queries/target/release/rattle-antt-query
 
 This collects the native executables, source mounts, port code, examples and
 third-party notices. The tarball includes SHA256SUMS. Extract it on a Linux
@@ -418,3 +423,68 @@ decoder checks. Its diagnostic on stderr gives three numbers, the reason
 the corresponding fail call in the source. The driver stages output privately
 and installs only successful outputs with an AArch64 ELF header. Invalid
 input may still trap. No safety or semantic checks are promised.
+
+## Native source driver in Rattle
+
+Starting with 0.9.0, the distribution also includes
+[bootstrap/driver.rt](bootstrap/driver.rt). It prepares the reference
+query, runs AnTT, checks the returned normal form and starts the native
+MIR compiler. The driver and the generator both rebuild from their own
+source files without the port's Rust driver. AnTT itself remains a
+Rust executable. This is a bootstrap of these two components. The full
+upstream optimizer, proof checker and self-hosted compiler are separate.
+
+From the root of a Linux AArch64 bundle, try
+
+    work=$(mktemp -d)
+    ./bin/rattle-native --unproved examples/calls.rt -o "$work/calls"
+    "$work/calls"
+    echo "$?"    # 73
+    ./bin/rattle-native --unproved --emit-wire examples/echo.rt -o "$work/echo.mir"
+    bash rattle/compiler/backend/aarch64/tests/native-driver.sh .
+
+The last command copies just the native driver, launcher, generator and
+AnTT executables into an isolated directory, mounts the reference sources
+and rebuilds both Rattle executables. It compares the binaries byte for
+byte, checks Linux file and child process calls and exercises failure
+handling. This fixed point is a reproducibility check. It cannot establish
+semantic correctness.
+
+To reproduce the first generation with the port's Rust driver, run the
+following from rattle/compiler/backend/aarch64 in a source checkout. Use
+the resulting seed and driver as the --seed and --native-driver inputs to
+tools/package.py.
+
+    cc=target/release/rattle-aarch64
+    work=$(mktemp -d)
+    "$cc" --unproved --emit-wire bootstrap/seed.rt > "$work/seed.mir"
+    "$cc" --unproved --from-wire "$work/seed.mir" -o "$work/first"
+    "$work/first" < "$work/seed.mir" > "$work/seed"
+    chmod 700 "$work/seed"
+    "$cc" --unproved --codegen "$work/seed" bootstrap/driver.rt -o "$work/driver"
+
+The native driver accepts a single freestanding source file, or a
+single application against the bundled trusted std index. For the
+latter, pass a private cache directory. The same stage0 trust and memory
+requirements as the staged front end above apply. This path additionally
+requires /usr/bin/python3 (3.11 or newer) and bin/rattle-antt-query.
+
+    ./bin/rattle-native --unproved --stage0-std "$work/cache" \
+        /path/to/sculta-rattle/src/main.rt -o "$work/sculta"
+    "$work/sculta" box 2 3 4 > "$work/box.obj"
+
+The launcher supplies the absolute installation root and the query
+worker path. The driver executes known programs directly using execve.
+No shell evaluates file names or generated code. Input and output must
+be distinct regular files, with an executable and writable output
+directory. A private directory beside the output holds intermediates.
+Publication uses a same-filesystem rename after success. A crash or
+external termination may leave a directory named OUTPUT.rattle-PID.
+Check it before removal. The driver refuses to reuse such a directory.
+
+Each source file must be smaller than 8 MiB. The driver reserves a
+128 MiB mapping plus 256 KiB of bookkeeping. The query and the normal
+form must each fit in a 64 MiB buffer. The backend's limits still apply.
+The native CLI requires flags in the order shown. For project directories,
+multiple crates, alternative indices and other options, use the bundled
+rattle-aarch64 driver.

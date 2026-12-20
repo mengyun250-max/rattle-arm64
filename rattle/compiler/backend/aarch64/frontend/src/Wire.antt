@@ -14,7 +14,7 @@ from RattleA64.Specialize use Instance, Keys, index_of, reachable, found, unavai
 from RattleDenotation.Program use Program
 from RattleLanguage.Types use Environment, a_const, instantiate, lookup
 from RattleReference.Prelude use
-    List, Option, [], flat_map, length, none, numbered, position, some, ℕ, if◌then◌else◌, ◌<◌, ◌%◌, ◌/◌, ◌++◌, ◌+◌, ◌==◌, ◌∷◌
+    List, Option, [], flat_map, length, none, numbered, position, some, spells, text, ℕ, if◌then◌else◌, ◌<◌, ◌%◌, ◌/◌, ◌++◌, ◌+◌, ◌==◌, ◌∷◌
 
 abbrev limb : ℕ
 limb = 18446744073709551616
@@ -117,7 +117,19 @@ mod _ (ty : M.Ty → Words) (env : Environment) (callee : M.FunctionRef → Opti
 
   -- Name tags only. Linux call numbers belong to machine code generation.
   abbrev system_tag : String → ℕ
-  system_tag name = elim (compare "write" name) [
+  system_tag name =
+      if spells "openat" (text name) then 8 else
+      if spells "mkdirat" (text name) then 9 else
+      if spells "unlinkat" (text name) then 10 else
+      if spells "renameat" (text name) then 11 else
+      if spells "fchmod" (text name) then 12 else
+      if spells "dup3" (text name) then 13 else
+      if spells "chdir" (text name) then 14 else
+      if spells "fork" (text name) then 15 else
+      if spells "execve" (text name) then 16 else
+      if spells "wait4" (text name) then 17 else
+      if spells "newfstatat" (text name) then 18 else
+      elim (compare "write" name) [
     | Ordering.eq ↦ 1
     | _ ↦ elim (compare "read" name) [
       | Ordering.eq ↦ 2
@@ -174,14 +186,19 @@ mod _ (ty : M.Ty → Words) (env : Environment) (callee : M.FunctionRef → Opti
   expr (M.load p) = 10 ∷ place p
   expr (M.address_of p) = 11 ∷ place p
   expr (M.intrinsic (M.system_call name) [ file, p, n ]) =
-      12 ∷ system_tag name ∷ (arg file ++ arg p ++ arg n)
+      let nr = system_tag name in
+      let values = arg file ++ arg p ++ arg n in
+      if nr < 8 then 12 ∷ nr ∷ values else 65 ∷ nr ∷ 3 ∷ values
   -- The language's panic reporter takes a pointer and a length.
   expr (M.intrinsic (M.system_call name) [ p, n ]) = elim (compare "report" name) [
     | Ordering.eq ↦ 12 ∷ 1 ∷ 1 ∷ 32 ∷ 2 ∷ (arg p ++ arg n)
-    | _ ↦ [ 904 ]
+    | _ ↦ 65 ∷ system_tag name ∷ 2 ∷ (arg p ++ arg n)
   ]
-  expr (M.intrinsic (M.system_call name) []) = [ 55, system_tag name ]
+  expr (M.intrinsic (M.system_call name) []) =
+      let nr = system_tag name in if nr < 8 then [ 55, nr ] else [ 65, nr, 0 ]
   expr (M.intrinsic (M.system_call name) [ value ]) = 56 ∷ system_tag name ∷ arg value
+  expr (M.intrinsic (M.system_call name) args) =
+      65 ∷ system_tag name ∷ length args ∷ flat_map arg args
   expr (M.unary (M.abs M.strict) t a) = 13 ∷ (ty t ++ arg a)
   expr (M.unary (M.sqrt M.strict) t a) = 14 ∷ (ty t ++ arg a)
   expr (M.rounding_cast M.strict s t a) = 15 ∷ (ty s ++ ty t ++ arg a)

@@ -92,6 +92,7 @@ pub enum Expr {
     Repeat(Ty, Arg),
     Io(u64, Arg, Arg, Arg),
     System(u64, Option<Arg>),
+    Linux(u64, Vec<Arg>),
     Map(Arg),
     Unmap(Arg, Arg),
     Remap(Arg, Arg, Arg),
@@ -407,6 +408,14 @@ impl Reader<'_> {
                 self.ty()?,
                 (0..self.count()?).map(|_| self.arg()).collect::<Res<_>>()?,
             ),
+            65 => {
+                let op = self.n()?;
+                let n = self.count()?;
+                if n > 6 {
+                    return Err("too many Linux arguments".into());
+                }
+                Expr::Linux(op, (0..n).map(|_| self.arg()).collect::<Res<_>>()?)
+            }
             901 => return Err("missing static initializer".into()),
             902 => return Err("missing thread-local object".into()),
             60 => Expr::FunctionPointer(self.n()?),
