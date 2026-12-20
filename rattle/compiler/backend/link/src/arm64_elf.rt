@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Whole-program static PIE for AArch64 Linux and Android. The kernel loads
+//! the segments. Runtime::Start applies only data RELATIVE relocations, so
+//! there is no PT_INTERP, relocation of code, or writable executable mapping.
+
+use crate::{Error, Rope, stubs, write};
+use crate::layout::Layout;
+use object::{Field, Object, Symbol};
+use pool::Pool;
+
+// Segment alignment must work on both 4 and 16 KiB Android kernels. ADRP
+// independently always counts 4096-byte pages, including on a 16 KiB kernel.
+const SEGMENT_ALIGN: u64 = 16384;
+
+#[partial]
+pub fn link(objects: &[Object], pool: &Pool) -> Result<Rope, Error> {
+    let layout = Layout::new_paged(objects, SEGMENT_ALIGN, pool)?;
+    match check(&layout) {
+        Ok(()) => write(objects, &layout, pool),
+        Err(Error::TooFar(_)) => {
+            let extended = stubs::added(objects, pool);
+            let next = Layout::new_paged(&extended, SEGMENT_ALIGN, pool)?;
+            check(&next)?;
+            write(&extended, &next, pool)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn fits(place: u64, target: u64, half: u64) -> bool {
+    if place > target { place - target <= half } else { target - place < half }
+}
+
+// Test the actual displacement. Large zero-filled data after the code does
+// not force every call through a veneer. Parts::new checks all declarations
+// and ownership, including absent symbols, before applying relocations.
+fn check(layout: &Layout<'_>) -> Result<(), Error> {
+    for &item in layout.items() {
+        let def = item.definition;
+        let base = layout.site(item).address;
+        for relocation in def.contents().relocations() {
+            let field = relocation.field();
+            let at = base + relocation.offset() as u64;
+            if field.is_x86() || matches!(field, Field::Abs64 | Field::MovWide)
+                || (field.is_a64() && at % 4 != 0)
+            {
+                return Err(Error::Malformed(def.declaration().name().clone()));
+            }
+            let target = relocation.target();
+            if !matches!(target, Symbol::Marker(_)) && !layout.defines(target) {
+                continue;
+            }
+            let address = layout.address(target);
+            let in_range = match field {
+                Field::Branch26 => address % 4 == 0 && fits(at, address, 1 << 27),
+                Field::Cond19 => address % 4 == 0 && fits(at, address, 1 << 20),
+                Field::AdrpAdd | Field::AdrpLdr => fits(at / 4096, address / 4096, 1 << 20),
+                Field::Branch26OrStub(gap) => address % 4 == 0 && gap % 4 == 0 && gap < 1 << 27,
+                Field::Cond19OrStub(gap) => address % 4 == 0 && gap % 4 == 0 && gap < 1 << 20,
+                _ => true,
+            };
+            if !in_range {
+                return Err(Error::TooFar(def.declaration().name().clone()));
+            }
+        }
+    }
+    Ok(())
+}

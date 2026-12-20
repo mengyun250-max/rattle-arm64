@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Modified for the ARMv8-A Android/Linux port.
 
 //! The section headers, which tools read and Linux doesn't.
 
@@ -13,7 +14,7 @@ use super::{
     BUILD_ID_OFFSET, DYNAMIC_OFFSET, DYNSTR_OFFSET, DYNSYM_OFFSET, HASH_OFFSET, HEADERS_END,
     SymbolTable,
 };
-use crate::section::{PAGE_BYTES, POINTER_ENTRY_BYTES, Section, Sizes};
+use crate::section::{POINTER_ENTRY_BYTES, Section, Sizes};
 
 // Positions in the list of `sections`.
 const DYNSYM_INDEX: u16 = 2;
@@ -33,7 +34,7 @@ pub fn index_of(section: Section) -> u16 {
 
 /// Every section. The last one holds their names, and starts out empty.
 fn sections(sizes: &Sizes, symbols: &SymbolTable) -> [Header; SECTION_COUNT as usize] {
-    let page = PAGE_BYTES;
+    let page = sizes.page();
     let writable = SHF_ALLOC | SHF_WRITE;
     let executable = SHF_ALLOC | SHF_EXECINSTR;
 

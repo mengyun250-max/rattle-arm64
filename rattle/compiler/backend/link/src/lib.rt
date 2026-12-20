@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Modified for the ARMv8-A Android/Linux port.
 
 //! The linker. It joins objects into a static, position-independent ELF executable, or, for arm64
 //! macOS, into one Mach-O object that Apple's `ld` makes an executable, or that
@@ -21,6 +22,7 @@ ghost { from Rattle.link.specs.Stubs use as_linked };
 ghost { from RattleLemmas.Results use IfOk, IsOk };
 
 mod align;
+mod arm64_elf;
 mod contents;
 mod elf;
 mod layout;
@@ -36,6 +38,7 @@ mod stubs;
 
 use base::Name;
 use layout::Layout;
+pub use arm64_elf::link as link_arm64_elf;
 pub use locals::thread_locals;
 pub use macho::executable::MachInput;
 pub use object::Rope;
@@ -132,7 +135,9 @@ fn write(objects: &[Object], layout: &Layout<'_>, pool: &Pool) -> Result<Rope, E
         text,
         variables,
     } = Parts::new(objects, layout, pool)?;
-    reach::check(objects, layout)?;
+    if !layout.arm64 {
+        reach::check(objects, layout)?;
+    }
 
     let body = elf::join_sections(
         layout.sizes(),
@@ -143,5 +148,5 @@ fn write(objects: &[Object], layout: &Layout<'_>, pool: &Pool) -> Result<Rope, E
     );
     let symbols = elf::SymbolTable::new(layout, pool)?;
     let entry = layout.address(Symbol::Runtime(Runtime::Start));
-    Ok(elf::write(layout.sizes(), entry, body, symbols, pool))
+    Ok(elf::write(layout.sizes(), entry, body, symbols, layout.arm64, pool))
 }

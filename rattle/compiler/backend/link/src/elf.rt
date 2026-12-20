@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Modified for the ARMv8-A Android/Linux port.
 
 //! Writes the executable. It has three segments.
 //!
@@ -26,7 +27,7 @@ pub mod symbols;
 
 use crate::Rope;
 use crate::contents::PADDING;
-use crate::section::{self, PAGE_BYTES, POINTER_ENTRY_BYTES, Section, Sizes};
+use crate::section::{POINTER_ENTRY_BYTES, Section, Sizes};
 pub use format::SYMBOL_BYTES;
 use format::*;
 use pool::Pool;
@@ -69,24 +70,24 @@ pub fn join_sections(
     }
     ensures { result ≡ spec.body_of sizes.now pointers rodata text variables }
 {
-    let mut body = pad(pointers, sizes.size(Section::Pointers));
-    body.append(pad(rodata, sizes.size(Section::Rodata)));
-    body.append(pad(text, sizes.size(Section::Text)));
-    body.append(pad(variables, sizes.size(Section::Data)));
+    let mut body = pad(pointers, sizes.size(Section::Pointers), sizes);
+    body.append(pad(rodata, sizes.size(Section::Rodata), sizes));
+    body.append(pad(text, sizes.size(Section::Text), sizes));
+    body.append(pad(variables, sizes.size(Section::Data), sizes));
     body
 }
 
-fn pad(mut bytes: Rope, size: u64) -> Rope
+fn pad(mut bytes: Rope, size: u64, sizes: &Sizes) -> Rope
     requires { (length bytes ≡ size) × (size ≤ MAX_IMAGE_BYTES) }
     ensures bytes { result ≡ spec.padded bytes size }
     ensures size { length result ≤ size + PAGE_BYTES }
 {
-    bytes.push(vec![PADDING; (section::in_pages(size) - size) as usize]);
+    bytes.push(vec![PADDING; (sizes.in_pages(size) - size) as usize]);
     bytes
 }
 
 #[partial]
-pub fn write(sizes: &Sizes, entry: u64, body: Rope, symbols: SymbolTable, pool: &Pool) -> Rope
+pub fn write(sizes: &Sizes, entry: u64, body: Rope, symbols: SymbolTable, arm64: bool, pool: &Pool) -> Rope
     requires { spec.CanWrite sizes.now entry body }
     ensures format { IsStaticPie result }
     ensures size { FitsIn (padded_total sizes.now) result }
@@ -96,7 +97,7 @@ pub fn write(sizes: &Sizes, entry: u64, body: Rope, symbols: SymbolTable, pool: 
     let sections = SectionTable::new(sizes, &symbols);
 
     let mut file = Rope::new();
-    file.push(first_page(sizes, entry, sections.offset(), build_id));
+    file.push(first_page(sizes, entry, sections.offset(), build_id, arm64));
     file.append(body);
 
     file.append(symbols.entries);
@@ -111,30 +112,34 @@ pub fn write_pointer_entry(out: &mut Vec<u8>, place: u64, target: u64)
     put_u64s(out, &[place, R_X86_64_RELATIVE, target]);
 }
 
-fn first_page(sizes: &Sizes, entry: u64, section_table: u64, build_id: u64) -> Vec<u8>
+pub fn write_arm64_pointer_entry(out: &mut Vec<u8>, place: u64, target: u64) {
+    put_u64s(out, &[place, R_AARCH64_RELATIVE, target]);
+}
+
+fn first_page(sizes: &Sizes, entry: u64, section_table: u64, build_id: u64, arm64: bool) -> Vec<u8>
     ensures len { length result ≡ 4096 }
     ensures headers {
         HasAt result 0 (spec.headers (spec.bounds_of sizes.now) entry section_table)
     }
 {
-    let mut page = Vec::with_capacity(PAGE_BYTES as usize);
+    let mut page = Vec::with_capacity(sizes.page() as usize);
 
-    write_header(&mut page, entry, section_table);
+    write_header(&mut page, entry, section_table, arm64);
     for segment in &segments(sizes) {
         segment.write(&mut page);
     }
 
     page.extend_from_slice(&build_id::note(build_id));
     page.extend_from_slice(&dynamic_tables(sizes));
-    page.resize(PAGE_BYTES as usize, 0);
+    page.resize(sizes.page() as usize, 0);
     page
 }
 
-fn write_header(out: &mut Vec<u8>, entry: u64, section_table: u64)
+fn write_header(out: &mut Vec<u8>, entry: u64, section_table: u64, arm64: bool)
     ensures { out.new ≡ out.old ++ spec.encode_header entry section_table }
 {
     out.extend_from_slice(&IDENTIFICATION);
-    put_u16s(out, &[ET_DYN, EM_X86_64]);
+    put_u16s(out, &[ET_DYN, if arm64 { EM_AARCH64 } else { EM_X86_64 }]);
     put_u32s(out, &[EV_CURRENT]);
     put_u64s(out, &[entry, SEGMENTS_OFFSET, section_table]);
     put_u32s(out, &[0]); // No flags.
@@ -146,7 +151,7 @@ fn write_header(out: &mut Vec<u8>, entry: u64, section_table: u64)
 fn segments(sizes: &Sizes) -> [Segment; SEGMENT_COUNT as usize]
     ensures { result ≡ spec.segments (spec.bounds_of sizes.now) }
 {
-    let page = PAGE_BYTES;
+    let page = sizes.page();
     let text = sizes.start(Section::Text);
     let variables = sizes.start(Section::Data);
     let zeros = sizes.start(Section::Bss);

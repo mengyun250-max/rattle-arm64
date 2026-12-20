@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Modified for the ARMv8-A Android/Linux port.
 
 //! Gives every symbol its address, counted from where the executable is loaded.
 //!
@@ -26,6 +27,7 @@ use table::{Entry, Table};
 
 #[derive(Drop)]
 pub struct Layout<'a> {
+    pub(crate) arm64: bool,
     table: Table<'a>,
     sizes: Sizes,
     items: Vec<Placed<'a>>,
@@ -55,6 +57,7 @@ impl<'a> Layout<'a> {
         let Measure { sizes, items } = Self::measure(objects)?;
         let table = Table::new(items.as_slice(), &sizes, pool)?;
         Ok(Layout {
+            arm64: false,
             table,
             sizes,
             items,
@@ -73,6 +76,7 @@ impl<'a> Layout<'a> {
         let Measure { sizes, items } = measure;
         let table = Table::new(items.as_slice(), &sizes, pool)?;
         Ok(Layout {
+            arm64: true,
             table,
             sizes,
             items,

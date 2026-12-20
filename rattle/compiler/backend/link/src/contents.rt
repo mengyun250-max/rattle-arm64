@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Modified for the ARMv8-A Android/Linux port.
 
 //! Writes the bytes of a section.
 
@@ -193,7 +194,11 @@ fn write_pointers(out: &mut Vec<u8>, item: Placed<'_>, layout: &Layout<'_>, rece
     for pointer in item.definition.contents().pointers() {
         let place = beyond(layout.site(item).address, pointer.offset());
         let target = beyond(recent.address(pointer.target(), layout), pointer.addend());
-        elf::write_pointer_entry(out, place, target);
+        if layout.arm64 {
+            elf::write_arm64_pointer_entry(out, place, target);
+        } else {
+            elf::write_pointer_entry(out, place, target);
+        }
     }
 }
 
