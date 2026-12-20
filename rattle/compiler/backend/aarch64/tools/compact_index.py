@@ -68,6 +68,7 @@ from RattleReference.Tries use Trie, at
         f.write(f"\nabbrev last : Unit {{0}} → Items\nlast = {indexes}\n")
         f.write(f"\nabbrev pub value : Items\nvalue = record (last tt) {{ earlier = item{i} }}\n")
     (target / "antt-project.json").write_bytes(project(target))
+    (target / "crates.txt").write_text("".join(name + "\n" for name in crates))
     (src / "Lib.antt").write_text("pub mod Every\n")
     (src / "Every.new").replace(src / "Every.antt")
     print(f"Indexed {start} entries across {len(crates)} crate(s)")

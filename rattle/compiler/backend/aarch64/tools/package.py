@@ -58,8 +58,24 @@ if args.core_index:
     for module in ("Lib.antt", "Every.antt"):
         add("core-index/src/" + module, args.core_index / "src" / module)
     add("core-index/antt-project.json", compact_index.project(root / "core-index"))
-    include_tree(root/"rattle/library/core/src", "rattle/library/core/src", lambda f: f.suffix == ".rt")
-    include_tree(backend/"tests/indexed", "examples/indexed", lambda f: f.suffix == ".rt")
+    manifest = args.core_index / "crates.txt"
+    crates = manifest.read_text().splitlines() if manifest.exists() else ["core"]
+    if not crates or crates[0] != "core" or any(not name.isidentifier() for name in crates):
+        raise SystemExit("invalid indexed crate manifest")
+    add("core-index/crates.txt", ("\n".join(crates) + "\n").encode())
+    sources = list(crates)
+    examples = ["layout.rt", "options.rt"]
+    if "alloc" in crates:
+        sources.append("bump")
+        examples.extend(["libraries.rt", "vector.rt"])
+        optional.append("  ./bin/rattle-aarch64 --unproved --core-index ./core-index --extern alloc "
+                        "--crate bump=rattle/library/bump/src/lib.rt examples/indexed/vector.rt -o ./vector")
+        optional.append('  ./vector; echo "$?"  # 56')
+    for name in sources:
+        directory = f"rattle/library/{name}/src"
+        include_tree(root / directory, directory, lambda f: f.suffix == ".rt")
+    for name in examples:
+        add("examples/indexed/" + name, backend / "tests/indexed" / name)
     optional.append("  ./bin/rattle-aarch64 --unproved --core-index ./core-index examples/indexed/layout.rt -o ./layout")
 if args.elf_writer:
     add("bin/rattle-a64-elf",args.elf_writer,True)
