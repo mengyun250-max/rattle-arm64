@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Modified for the ARMv8-A Android/Linux port.
 
 //! The runtime of a program for arm64 macOS (aarch64-macos). The link writes a Mach-O object (see
 //! `link::link_macho_object`), and `cc` links it with darwin/shim.c and darwin/threads.c:
@@ -23,11 +24,11 @@
 //!
 //! No theorem covers this runtime: the arm64 port builds without proofs.
 
-mod encode;
-mod routines;
-mod spawn;
-mod start;
-mod words;
+pub(crate) mod encode;
+pub(crate) mod routines;
+pub(crate) mod spawn;
+pub(crate) mod start;
+pub(crate) mod words;
 
 use crate::{Calls, Fills, RuntimeConfig};
 use assembler::Assembler;
@@ -118,7 +119,7 @@ fn imports(main: Declaration, fills: &Fills) -> Vec<Declaration> {
 
 /// The words as code. Every routine has a fixed size well within `Words`' room, so one that doesn't
 /// fit is a bug here.
-fn code_of(words: &Words, main: Symbol) -> Code {
+pub(crate) fn code_of(words: &Words, main: Symbol) -> Code {
     if !words.is_whole() {
         panic!("runtime: a macOS routine doesn't fit its words");
     }
@@ -140,6 +141,7 @@ fn code_of(words: &Words, main: Symbol) -> Code {
 
 fn symbol_of(target: Target, main: Symbol) -> Symbol {
     match target {
+        Target::Adapter(name) => Symbol::Runtime(Runtime::SystemCall(ItemId::root(name))),
         Target::Foreign(name) => Symbol::Function(foreign_id(name)),
         Target::Main => main,
         Target::Settings => Symbol::Runtime(Runtime::Settings),

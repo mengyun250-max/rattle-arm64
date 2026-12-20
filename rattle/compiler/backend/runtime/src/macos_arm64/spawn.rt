@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Modified for the ARMv8-A Android/Linux port.
 
 //! Starting a thread with pthreads, as abi/ffi/hosted's routines.rt does on Linux.
 //!
@@ -24,6 +25,11 @@ pub const SPAWN: &str = "rattle_darwin_spawn";
 /// can't be mapped or pthreads refuses. A size of 0 means the default. A function pointer points to
 /// a descriptor, just after the address of its code.
 pub fn spawn(reserve: u64) -> Words {
+    spawn_with(reserve, Target::Foreign(SPAWN))
+}
+
+/// The helper starts the child. The descriptor call and TLS calculation are shared.
+pub fn spawn_with(reserve: u64, helper: Target) -> Words {
     let mut w = Words::new();
     let enter = w.label();
     routines::open_frame(&mut w);
@@ -36,7 +42,7 @@ pub fn spawn(reserve: u64) -> Words {
     w.put(encode::sub_reg(5, 9, 10));
     w.address(9, Target::Settings);
     w.put(encode::ldr_x(6, 9, STACK_SIZE));
-    w.call(Target::Foreign(SPAWN));
+    w.call(helper);
     routines::close_frame(&mut w);
 
     w.bind(enter);

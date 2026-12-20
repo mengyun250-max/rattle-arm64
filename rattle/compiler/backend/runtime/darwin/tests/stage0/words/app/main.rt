@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Modified for the ARMv8-A Android/Linux port.
 
 // Prints the words and relocations of each routine that the runtime's macos_arm64 module makes, with
 // the constants of tests/twins.S, for compare_words.py. One line a routine:
@@ -74,7 +75,7 @@ impl Out {
 
 fn target_name(target: Target) -> &'static str {
     match target {
-        Target::Foreign(name) => name,
+        Target::Foreign(name) | Target::Adapter(name) => name,
         Target::Main => "main",
         Target::Settings => "settings",
         Target::InputBounds => "input_bounds",

@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Modified for the ARMv8-A Android/Linux port.
 
 //! What a program needs in order to run on x86-64 Linux with no libc: a way to start, and a routine
 //! for each MIR operation that calls the kernel.
@@ -10,11 +11,9 @@
 //! `Starter::MacosArm64` gives instead the runtime of `macos_arm64`, for arm64 macOS, whose routines
 //! call C (darwin/shim.c and darwin/threads.c) and keep room for it below each stack's limit.
 //!
-//! Which one a link gets follows the `assembler` crate that the build links, since that is the
-//! session's target (`Instruction::WRITES_A64`): with the A64 one, `unproved_object` gives the macOS
-//! runtime for every starter, as libSystem starts every program there, so no Linux code (calls.rt's
-//! numbers aside, which the shim answers) comes into it. The macOS runtime uses only these items of
-//! the other modules: `calls::CALLS`, `slots::END`, `pages::ADDRESS_SPACE_BYTES` (through
+//! With the A64 assembler, Starter::Linux selects arm64_linux, which issues SVC
+//! and builds a static PIE. Starter::MacosArm64 selects the Darwin runtime.
+//! The shared ARM64 routines use these items of the other modules: `calls::CALLS`, `slots::END`, `pages::ADDRESS_SPACE_BYTES` (through
 //! `table_bytes`), `settings`, `routine`, `ignore_action`, `inputs::bounds`, `Calls`, `Fills` and
 //! `RuntimeConfig`. `object`, which a theorem covers, and the helpers that abi/ffi/hosted uses
 //! (`set_up_library`, `map_stack`, `enter_region` and the rest) write Linux code for x86-64 only.
@@ -45,6 +44,7 @@ mod launch;
 mod library;
 mod linux;
 mod macos_arm64;
+mod arm64_linux;
 mod pages;
 mod report;
 mod slots;
@@ -107,7 +107,7 @@ pub fn object(
 }
 
 /// The same for a link with no theorem, whose program libc may start. With the A64 `assembler`,
-/// that is the macOS runtime whatever `starter` is; with the x86 one, `Starter::MacosArm64` is a
+/// `Starter::Linux` selects the ARM64 kernel runtime; with the x86 one, `Starter::MacosArm64` is a
 /// bug in the caller, since its tables would be x86 code among A64 words.
 pub fn unproved_object(
     main: Declaration,
@@ -121,6 +121,9 @@ pub fn unproved_object(
     requires few { AreFew fills.now.ids fills.now.holes }
 {
     if Instruction::WRITES_A64 {
+        if matches!(starter, Starter::Linux) {
+            return arm64_linux::object(main, calls, fills, defaults, reserve);
+        }
         return macos_arm64::object(main, calls, fills, defaults, reserve);
     }
     let (stack, tables) = (defaults.stack_size(), table_bytes(defaults.table_space()));

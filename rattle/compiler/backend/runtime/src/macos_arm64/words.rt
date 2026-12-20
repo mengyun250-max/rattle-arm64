@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Modified for the ARMv8-A Android/Linux port.
 
 //! A small line assembler for the routines: words, labels inside one routine, and references to
 //! symbols. It needs only core and has fixed room, so that a test on stage0's core base can run the
@@ -21,6 +22,8 @@ pub const MAX_FIXUPS: usize = 16;
 pub enum Target {
     /// A C function by the name that `ld` knows, without the leading `_`.
     Foreign(&'static str),
+    /// A freestanding local routine inside the ARM64 ELF runtime.
+    Adapter(&'static str),
     /// The program's `main`.
     Main,
     Settings,

@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Modified for the ARMv8-A Android/Linux port.
 
 //! The start: `ld` makes it the entry, `_main`, so dyld calls it as C's `main(argc, argv, envp,
 //! apple)`. It keeps what C's caller needs, lets darwin/threads.c's `rattle_darwin_start` copy the
@@ -49,6 +50,11 @@ pub fn close_c_frame(w: &mut Words) {
 /// the image's), x29 = 0 (the end of a backtrace) and the C stack in x22. The space for tables
 /// starts `tables_offset` bytes into the settings (the x86 runtime's `slots::END`).
 pub fn head(default_stack: u64, tables: u64, reserve: u64, tables_offset: u32) -> Words {
+    head_with(default_stack, tables, reserve, tables_offset, Target::Foreign("rattle_darwin_start"))
+}
+
+/// The ARM64 ELF and Mach-O starts use the same internal stack and TLS ABI.
+pub fn head_with(default_stack: u64, tables: u64, reserve: u64, tables_offset: u32, init: Target) -> Words {
     let mut w = Words::new();
     let mapped = w.label();
     open_c_frame(&mut w);
@@ -60,7 +66,7 @@ pub fn head(default_stack: u64, tables: u64, reserve: u64, tables_offset: u32) -
     w.put(encode::mov_reg(23, 4));
     w.constant(5, default_stack);
     w.constant(6, reserve);
-    w.call(Target::Foreign("rattle_darwin_start"));
+    w.call(init);
     w.jump(Jump::Cbnz(0), mapped);
     w.branch(Target::Overflow);
     w.bind(mapped);

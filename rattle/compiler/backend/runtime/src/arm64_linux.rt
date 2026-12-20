@@ -1,0 +1,150 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Freestanding AArch64 startup, syscalls, TLS and threads for Linux and Android.
+//! The ARM64 assembler maps Rattle arguments to x0..x5 and the result to x6.
+//! The Linux kernel takes its number in x8 and returns in x0. x18 is reserved.
+//! No external loader, host library or Apple system call is part of this path.
+
+mod adapters;
+mod numbers;
+
+use crate::{Calls, Fills, RuntimeConfig};
+use crate::macos_arm64::{code_of, encode, reserve_for, routines, spawn, start};
+use crate::macos_arm64::words::{Target, Words};
+use assembler::Assembler;
+use base::ItemId;
+use object::{Code, Declaration, Definition, Object, Runtime, Symbol};
+
+const SVC: u32 = 0xd400_0001;
+const COMPAT: &str = "__a64_compat";
+const START: &str = "__a64_start";
+const SPAWN: &str = "__a64_spawn";
+
+fn local(name: &str) -> Runtime {
+    Runtime::SystemCall(ItemId::root(name))
+}
+
+fn helper(definitions: &mut Vec<Definition>, name: &'static str, words: &[u32]) {
+    let mut bytes = Vec::with_capacity(words.len() * 4);
+    for word in words {
+        bytes.extend_from_slice(&word.to_le_bytes());
+    }
+    definitions.push(crate::routine(local(name), name, Code::new(bytes, Vec::new())));
+}
+
+// The C routines are freestanding AAPCS64 leaf code. Keep all registers that
+// generated Rattle code expects across a call, including its mapped vectors.
+fn calling(name: &'static str) -> Words {
+    let mut w = Words::new();
+    routines::open_frame(&mut w);
+    w.call(Target::Adapter(name));
+    routines::close_frame(&mut w);
+    w.finish();
+    w
+}
+
+fn system_call(model: u16, narrow: u8) -> Words {
+    let mut w = Words::new();
+    for index in 0..6u32 {
+        if (narrow >> index) & 1 == 1 {
+            w.put(encode::mov_w(index, index));
+        }
+    }
+    let nr = numbers::number(model);
+    if nr == numbers::COMPAT {
+        routines::open_frame(&mut w);
+        w.put(encode::movz(6, model as u32, 0));
+        w.call(Target::Adapter(COMPAT));
+        routines::close_frame(&mut w);
+    } else {
+        // Linux preserves all registers except x0 across SVC.
+        w.put(encode::mov_reg(9, 0));
+        w.put(encode::movz(8, nr as u32, 0));
+        w.put(SVC);
+        w.put(encode::mov_reg(6, 0));
+        w.put(encode::mov_reg(0, 9));
+        w.put(encode::RET);
+    }
+    w.finish();
+    w
+}
+
+fn start_code(main: Symbol, fills: &Fills, stack: u64, tables: u64, reserve: u64) -> Code {
+    let mut asm = Assembler::new();
+    // Linux supplies argc at sp, then argv, a null word, envp and the auxv.
+    let mut inputs = Words::new();
+    inputs.put(encode::ldr_x(0, encode::SP, 0));
+    inputs.put(encode::add_imm(1, encode::SP, 8));
+    inputs.put(0x8b00_0c22); // add x2, x1, x0, lsl #3
+    inputs.put(encode::add_imm(2, 2, 8));
+    inputs.finish();
+    asm.append(&code_of(&inputs, main));
+    let head = start::head_with(stack, tables, reserve, crate::slots::END as u32, Target::Adapter(START));
+    asm.append(&code_of(&head, main));
+    // head applies the linker's RELATIVE entries before any table or main reads a pointer.
+    fills.make_tables(&mut asm);
+    let mut exit = Words::new();
+    exit.call(Target::Main);
+    exit.put(encode::and_low_byte(0, 6));
+    exit.put(encode::movz(8, 94, 0)); // exit_group
+    exit.put(SVC);
+    exit.put(encode::brk(0));
+    exit.finish();
+    asm.append(&code_of(&exit, main));
+    asm.finish_short()
+}
+
+fn service(
+    definitions: &mut Vec<Definition>, entry: Symbol, routine: Runtime, name: &'static str,
+    symbol: &'static str, words: &[u32],
+) {
+    helper(definitions, symbol, words);
+    definitions.push(crate::routine(routine, name, code_of(&calling(symbol), entry)));
+}
+
+pub fn object(
+    main: Declaration,
+    calls: &Calls,
+    fills: &Fills,
+    defaults: RuntimeConfig,
+    reserve: u32,
+) -> Object {
+    let reserve = reserve_for(reserve);
+    let tables = crate::table_bytes(defaults.table_space());
+    let entry = main.symbol();
+    let mut defs = Vec::new();
+    let start = start_code(entry, fills, defaults.stack_size(), tables, reserve);
+    defs.push(crate::routine(Runtime::Start, "_start", start));
+    helper(&mut defs, START, adapters::START);
+    defs.push(crate::routine(Runtime::Overflow, "_overflow", code_of(&routines::overflow(), entry)));
+    defs.push(crate::routine(Runtime::Panic, "_panic", code_of(&routines::panic(), entry)));
+    defs.push(crate::routine(Runtime::IgnoreAction, "_ignore_action", crate::ignore_action()));
+    defs.push(crate::settings(tables));
+    defs.push(crate::inputs::bounds());
+    service(&mut defs, entry, Runtime::MapPages, "_map_pages", "__a64_map", adapters::MAP_PAGES);
+    service(&mut defs, entry, Runtime::UnmapPages, "_unmap_pages", "__a64_unmap", adapters::UNMAP_PAGES);
+    service(&mut defs, entry, Runtime::RemapPages, "_remap_pages", "__a64_remap", adapters::REMAP_PAGES);
+    service(&mut defs, entry, Runtime::Wait, "_wait", "__a64_wait", adapters::WAIT);
+    service(&mut defs, entry, Runtime::Wake, "_wake", "__a64_wake", adapters::WAKE);
+    helper(&mut defs, SPAWN, adapters::SPAWN);
+    let child = spawn::spawn_with(reserve, Target::Adapter(SPAWN));
+    defs.push(crate::routine(Runtime::Spawn, "_spawn", code_of(&child, entry)));
+    if calls.has(ItemId::root("report")) {
+        service(&mut defs, entry, local("report"), "report", "__a64_report", adapters::REPORT);
+    }
+    let mut need_compat = false;
+    for call in crate::calls::CALLS {
+        if calls.has(ItemId::root(call.0)) {
+            let code = system_call(call.1, call.2);
+            defs.push(crate::routine(local(call.0), call.0, code_of(&code, entry)));
+            if numbers::number(call.1) == numbers::COMPAT {
+                need_compat = true;
+            }
+        }
+    }
+    if need_compat {
+        helper(&mut defs, COMPAT, adapters::COMPAT);
+    }
+    let mut imports = fills.imports.clone();
+    imports.push(main);
+    Object::new(defs, imports)
+}
