@@ -4,12 +4,13 @@
 from Rattle.syntax.specs.Ast use Ast, Sort, name_path, to_many
 from RattleReference.Checks.Names use check_names
 from RattleReference.Names.Crates use Crate, add_headers, resolve_all, root_of
-from RattleReference.Names.Declarations use declare_crate, parsed
+from RattleReference.Names.Declarations use Files, declare_crate, parsed
+from RattleReference.Names.Dialect use is_rust_inside
 use RattleA64.Results as Results
 from RattleReference.Names.Items use Item, Items, item, since
 from RattleReference.Names.Outlines use parameters_of
 from RattleReference.Prelude use
-    List, Result, Text, [], flat_map, for_each, is_empty, list_of, map, numbered,
+    Bool, List, Result, Text, [], any, expect, false, find, flat_map, for_each, is_empty, list_of, map, not, numbered, pure, spells, ◌&&◌, ◌||◌,
     repeat, starting_from, suc, text, ℕ, if◌then◌else◌, ◌++◌, ◌∷◌, ◌>>=◌, ◌>>◌
 
 -- These names contain punctuation that the source grammar cannot spell
@@ -46,12 +47,39 @@ parameters items here = elim here.syntax [
   | _ ↦ here
 ]
 
+-- Use the compiler's crate policy before resolving any macros. The
+-- reference prelude only exposes std's panic and assertion macros when
+-- the crate is marked unconfined. A written main contract turns that off.
+abbrev has_contract : Ast Sort.item → Bool
+has_contract (Ast.declared _ _ _ (Ast.function_item _ name _ _ _ _ clauses _)) =
+    spells "main" name && not (is_empty (list_of clauses))
+has_contract _ = false
+
+abbrev crate_flag : Ast Sort.item → List (Text × Text)
+crate_flag (Ast.declared _ _ _ (Ast.inner_attribute (Ast.attribute_named _ name _ args))) =
+    if spells "never_panics" name || (spells "total" name && is_empty (list_of args))
+    then [ (name, []) ] else []
+crate_flag _ = []
+
+abbrev options : Files → Item → Result Item
+options files root = do
+  source ← expect "missing crate root" (find (λ file. is_empty file.0) files)
+  (contents, _) ← source.1
+  let declarations = map (λ it. it.0) contents
+  let rust = is_rust_inside false declarations
+  let flags = flat_map crate_flag declarations
+  let std = rust && not (any has_contract declarations)
+  pure (record root {
+    is_rust = rust;
+    attributes = if std then (text "unconfined", []) ∷ flags else flags;
+  })
+
 -- Adapted from RattleReference.Names.Crates.add_crate and add_scope
 -- (Anthropic PBC, 2026). Use the same checks, resolver and header reader.
 abbrev pub add_crate : Items → Crate → Result Items
 add_crate earlier crate = do
-  root ← root_of earlier crate
   let files = parsed crate.files
+  root ← options files (← root_of earlier crate)
   resolved ← starting_from earlier (declare_crate files root)
       >>= resolve_all files (suc earlier.effort.max_macro_depth)
   for_each (since root.id resolved) (check_names resolved)

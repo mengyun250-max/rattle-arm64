@@ -2,21 +2,22 @@
 -- The executable entry has a byte-sized result. For a library-defined
 -- Termination result call its real trait method and the status extractor,
 -- without depending on layouts of Result, ExitCode or the error payload.
+from Rattle.syntax.specs.Ast use Ast
 from Rattle.body.specs.Erasure use erase, erase_table, term_index
 use RattleLanguage.Syntax as M
 from RattleReference.Encoding.BuiltIn use of_code
 from RattleReference.Encoding.Lang use lang_items
-from RattleReference.Encoding.Numbering use methods
+from RattleReference.Encoding.Numbering use methods, never_type
 from RattleReference.Encoding.Tables use empty_table, entry
 from RattleReference.Names.Crates use main_of
-from RattleReference.Names.Items use Item, a_function, item, lang, own_arguments
+from RattleReference.Names.Items use Item, a_function, attribute, item, lang, own_arguments
 from RattleReference.Names.Queries use result_of
 from RattleReference.Prelude use
-    Result, [], true, invalid, is_empty, not, position, pure, require, starting_from, unwrap, ℕ,
+    Bool, Result, String, [], false, true, is_some, ◌+◌, invalid, is_empty, not, position, pure, require, starting_from, unwrap, ℕ,
     if◌then◌else◌, ◌&&◌, ◌<◌, ◌==◌, ◌||◌, ◌>>=◌, ◌>>◌, ◌∷◌
 from RattleReference.Program.Linking use Compiled
 from RattleReference.Traits use ParamEnv, holds, normalize_fully, param_env
-from RattleReference.Types use Ty, implements, same, u8, unit
+from RattleReference.Types use Ty, has_head, of_never, implements, same, u8, unit
 
 abbrev wrap : Compiled → Item → ParamEnv → Ty → Result (ℕ × Compiled)
 wrap app main env result = do
@@ -52,6 +53,62 @@ wrap app main env result = do
     | _ ↦ invalid "report is not a function"
   ]
 
+-- The upstream checker brackets an unconfined entry with std's stream
+-- hooks. A program with a written contract or a no-panic attribute gets
+-- no additional I/O. Freestanding input has neither lang item.
+abbrev may_print : Compiled → Item → Bool
+may_print app main =
+    let root = item app.items main.crate in
+    let marked = λ (it : Item) (name : String). is_some (attribute it name) in
+    let restricted = marked main "total" || marked main "never_panics"
+        || marked root "never_panics"
+        || (marked root "total" && not (marked main "partial")) in
+    elim main.syntax [
+      | Ast.function_item _ _ _ _ _ _ Ast.nil _ ↦
+          not restricted && (main.is_rust || marked main "unconfined")
+      | _ ↦ false
+    ]
+
+-- A diverging entry has a zero-sized, uninhabited result. Keep that
+-- exact call type and trap if an invalid body ever returns.
+abbrev diverging : Compiled → ℕ → ℕ × Compiled
+diverging app main =
+    let code : M.Function = record {
+      generics = record { parameter_count = 0; terms = [ M.named_term never_type [] ] };
+      parameters = [];
+      result = M.int M.u8;
+      variables = [ M.generic 0 ];
+      body = M.seq (M.call 0 (M.function main []) []) (M.seq M.unreachable M.skip);
+    } in
+    (app.items.count, record app { definitions = of_code app.items.count code ∷ app.definitions })
+
+abbrev buffered : Compiled → Bool → ℕ → Result (ℕ × Compiled)
+buffered app plain run = do
+  let enter = lang app.items "enter_main"
+  let leave = lang app.items "leave_main"
+  if enter == 0 then pure (run, app) else do
+    require (0 < leave) "missing std leave_main"
+    let byte = M.int M.u8
+    let status = if plain then M.constant byte 0 else M.copy 1
+    let code : M.Function = record {
+      generics = record { parameter_count = 0; terms = [] };
+      parameters = [];
+      result = byte;
+      variables = [ M.unit, if plain then M.unit else byte, byte ];
+      body = M.seq (M.call 0 (M.function enter []) [ M.constant M.unit 0 ])
+          (M.seq (M.call 1 (M.function run []) [])
+            (M.seq (M.call 2 (M.function leave []) [ status ])
+              (M.seq (M.return (M.copy 2)) M.skip)));
+    }
+    let start = app.items.count + 1
+    pure (start, record app { definitions = of_code start code ∷ app.definitions })
+
+abbrev status : Compiled → Item → ParamEnv → Ty → Result (ℕ × Compiled)
+status app main env result =
+    if same result u8 || same result unit then pure (main.id, app)
+    else if has_head of_never result then pure (diverging app main.id)
+    else wrap app main (record env { format_twins = true }) result
+
 abbrev pub adapt : Compiled → Result (ℕ × Compiled)
 adapt app = do
   main ← main_of app.items
@@ -62,6 +119,7 @@ adapt app = do
           "expected a safe, synchronous and parameterless fn main()"
       env ← param_env app.items main.generics
       result ← normalize_fully env (result_of main f)
-      if same result u8 || same result unit then pure (main.id, app) else wrap app main (record env { format_twins = true }) result
+      (run, body) ← status app main env result
+      if may_print app main then buffered body (same result unit) run else pure (run, body)
     | _ ↦ invalid "main is not a function"
   ]

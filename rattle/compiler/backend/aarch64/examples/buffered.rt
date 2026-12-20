@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: Apache-2.0
+#![dialect(Rust)]
+
+use std::process::ExitCode;
+
+// The last write deliberately has no newline. Closing stdout has to
+// flush it on all the normal Termination paths, including Err.
+fn main() -> Result<ExitCode, String> {
+    print!("before\nafter");
+    match std::env::args().count() {
+        1 => Ok(ExitCode::from(37u8)),
+        2 => Err(String::from("broken")),
+        _ => panic!("buffered panic"),
+    }
+}
