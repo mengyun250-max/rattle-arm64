@@ -6,15 +6,15 @@ from Prim.Native.String use String, compare
 from Rattle.base.specs.Item use input_bounds_id
 from RattleIeee.Arithmetic use Rounding
 use RattleLanguage.Syntax as M
-from RattleA64.Layout use Words, describe
+from RattleA64.Layout use Words, describe, layout
 from RattleA64.Globals use complete
 from RattleReference.Names.Items use Items, item
 from RattleA64.Indexed use Index, owner
-from RattleA64.Specialize use Instance, Keys, index_of, reachable, found, unavailable, out_of_fuel
+from RattleA64.Specialize use Instance, Keys, cases, descriptor_of, dynamic, hidden_types, queries, index_of, reachable, receiver, found, unavailable, out_of_fuel
 from RattleDenotation.Program use Program
 from RattleLanguage.Types use Environment, a_const, instantiate, lookup
 from RattleReference.Prelude use
-    List, Option, [], flat_map, length, none, numbered, position, some, spells, text, ℕ, if◌then◌else◌, ◌<◌, ◌%◌, ◌/◌, ◌++◌, ◌+◌, ◌==◌, ◌∷◌
+    List, Option, [], flat_map, is_empty, length, map, none, numbered, position, some, spells, text, ℕ, if◌then◌else◌, ◌&&◌, ◌<◌, ◌%◌, ◌/◌, ◌++◌, ◌+◌, ◌==◌, ◌∷◌
 
 abbrev limb : ℕ
 limb = 18446744073709551616
@@ -68,7 +68,9 @@ mod _ (program : Program) where
   ]
 
 mod _ (ty : M.Ty → Words) (env : Environment) (callee : M.FunctionRef → Option ℕ)
-      (address tls : ℕ → Option ℕ) where
+      (address tls : ℕ → Option ℕ) (marker : ℕ → Option ℕ)
+      (alternatives : M.FunctionRef → List (ℕ × ℕ))
+      (layouts : ℕ → List (ℕ × Words)) (scratch : ℕ) where
   abbrev arg : M.Operand → Words
   arg (M.copy i) = [ 0, i ]
   arg (M.constant t n) = if n < limb then 1 ∷ (ty t ++ [ n ])
@@ -296,9 +298,34 @@ mod _ (ty : M.Ty → Words) (env : Environment) (callee : M.FunctionRef → Opti
     | some id ↦ [ 60, id ]
     | none ↦ [ 907 ]
   ]
-  expr (M.table_pointer _) = [ 908 ]
+  expr (M.table_pointer term) = elim (marker term) [
+    | some id ↦ [ 60, id ]
+    | none ↦ [ 908 ]
+  ]
   expr (M.unary _ _ _) = [ 909 ]
   expr _ = [ 999 ]
+
+  -- The descriptor is a no-argument function returning its own slot.
+  -- Select the typed method target after reading that slot, retaining
+  -- the normal argument and result ABI at the actual method call.
+  abbrev choose : M.Operand → Words → Words
+  choose ptr branches =
+      15 ∷ scratch ∷ (arg ptr ++ [ 0, 10, 0, scratch ] ++ branches ++ [ 0, 9, 0 ])
+
+  abbrev hidden_layout : ℕ → M.Operand → ℕ → ℕ → Words
+  hidden_layout dst ptr field op =
+      let available = layouts field in
+      let arm : (ℕ × Words) → Words = λ (tag, shape).
+          1 ∷ 1 ∷ tag ∷ 1 ∷ dst ∷ op ∷ (shape ++ [ 0 ]) in
+      if is_empty available then [ 905 ] else choose ptr (flat_map arm available)
+
+  abbrev dispatch : ℕ → M.Operand → M.FunctionRef → List M.Operand → Words
+  dispatch dst ptr target args =
+      let selected = alternatives target in
+      let values = length args ∷ flat_map arg args in
+      let arm : (ℕ × ℕ) → Words = λ (tag, method).
+          1 ∷ 1 ∷ tag ∷ 7 ∷ dst ∷ method ∷ (values ++ [ 0 ]) in
+      if is_empty selected then [ 907 ] else choose ptr (flat_map arm selected)
 
   abbrev mutual
     body : M.Body → Words
@@ -306,6 +333,8 @@ mod _ (ty : M.Ty → Words) (env : Environment) (callee : M.FunctionRef → Opti
     body (M.seq s rest) = statement s ++ body rest
 
     statement : M.Statement → Words
+    statement (M.assign i (M.size_from (M.table_part p field))) = hidden_layout i p field 8
+    statement (M.assign i (M.align_from (M.table_part p field))) = hidden_layout i p field 9
     statement (M.assign i e) = 1 ∷ i ∷ expr e
     statement (M.return a) = 2 ∷ arg a
     statement (M.cond a on_true on_false) = 3 ∷ (arg a ++ body on_true ++ body on_false)
@@ -316,7 +345,10 @@ mod _ (ty : M.Ty → Words) (env : Environment) (callee : M.FunctionRef → Opti
         15 ∷ i ∷ (arg ptr ++ (length args ∷ flat_map arg args))
     statement (M.call i target args) = elim (callee target) [
       | some f ↦ 7 ∷ i ∷ f ∷ length args ∷ flat_map arg args
-      | _ ↦ [ 999 ]
+      | _ ↦ elim (receiver target) [
+        | some ptr ↦ dispatch i ptr target args
+        | none ↦ [ 999 ]
+      ]
     ]
     statement (M.abort _) = [ 8 ]
     statement M.unreachable = [ 9 ]
@@ -342,9 +374,14 @@ abbrev pub definition : Program → List ℕ → Keys → (ℕ × Instance) → 
 definition program locals seen (i, (f, env)) =
     let tag = describe program.declarations env in
     let resolve = index_of program.declarations env seen in
+    let shapes = λ (field : ℕ). map (λ pair. (pair.0, layout program.declarations 32 pair.1))
+        (hidden_types program.declarations seen field) in
+    let extra = if is_empty (dynamic f.body) && is_empty (queries f.body) then [] else [ M.usize ] in
+    let types = M.local_types f in
     1 ∷ i ∷ 0 ∷ (tag f.result ++
-        (length f.parameters ∷ length f.variables ∷
-         (flat_map tag (M.local_types f) ++ body tag env resolve (static_index program) (local_index program locals) f.body)))
+        (length f.parameters ∷ length (f.variables ++ extra) ∷
+         (flat_map tag (types ++ extra) ++ body tag env resolve (static_index program) (local_index program locals)
+            (descriptor_of env seen) (cases program.declarations env seen) shapes (length types) f.body)))
 
 abbrev pub encode : Items → Option Index → Program → ℕ → List ℕ → Words
 encode items index base main declared = elim (reachable base main) [

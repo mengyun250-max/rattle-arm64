@@ -160,6 +160,8 @@ if args.native_driver:
     optional.append('  ./process; echo "$?"  # 71')
     optional.append("  ./bin/rattle-native --unproved examples/impl_result.rt -o ./parcel")
     optional.append('  ./parcel; echo "$?"  # 102')
+    optional.append("  ./bin/rattle-native --unproved examples/dyn_mut.rt -o ./counter")
+    optional.append('  ./counter; echo "$?"  # 80')
     optional.append("  ./bin/rattle-native --unproved --modules --crate scale=examples/multi/scale/lib.rt "
                     "examples/multi/app/main.rt -o ./perimeter")
     optional.append('  ./perimeter; echo "$?"  # 28')

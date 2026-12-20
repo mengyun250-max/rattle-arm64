@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: Apache-2.0
+use core::object::{size_of_dyn, align_of_dyn};
+
+trait Report { fn rate(&self) -> u8; }
+struct Data<T> { value: T }
+impl<T> Report for Data<T> {
+    fn rate(&self) -> u8 { 1 }
+}
+
+fn metric(x: &dyn Report) -> u8 {
+    size_of_dyn(x) as u8 + align_of_dyn(x) as u8 + x.rate()
+}
+fn main() -> u8 {
+    let small = Data { value: 1u32 };
+    let large = Data { value: [1u64; 3] };
+    metric(&small) + metric(&large)
+}

@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: Apache-2.0
+trait Counter {
+    fn step(&mut self, n: u8) -> u8;
+    fn fee(&self) -> u8 { 3 }
+}
+struct Single { value: u8 }
+struct Double { value: u8 }
+impl Counter for Single {
+    fn step(&mut self, n: u8) -> u8 { self.value += n; self.value }
+}
+impl Counter for Double {
+    fn step(&mut self, n: u8) -> u8 { self.value += 2 * n; self.value }
+    fn fee(&self) -> u8 { 5 }
+}
+fn drive(x: &mut dyn Counter) -> u8 {
+    x.step(6) + x.fee()
+}
+fn later() -> u8 {
+    let mut b = Double { value: 11 };
+    drive(&mut b) + b.value
+}
+fn main() -> u8 {
+    let mut a = Single { value: 7 };
+    drive(&mut a) + a.value + later()
+}

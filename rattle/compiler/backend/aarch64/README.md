@@ -54,7 +54,11 @@ If you move the binary, set `RATTLE_A64_ROOT` to this directory.
 - Reachability and monomorphization for direct calls and statically resolved
   methods, including array destructors. The worklist stops at 2048 instances.
   Function pointers can be taken and called via the internal convention.
-  General dynamic trait dispatch is unsupported.
+  [Trait objects](examples/dyn.rt) support borrowing distinct implementations
+  at one call site. [Mutable receivers](examples/dyn_mut.rt) also support
+  default and overridden methods. In the small built-in core,
+  [dyn_layout.rt](examples/dyn_layout.rt) demonstrates runtime queries of
+  the hidden concrete type's size and alignment.
 - [Argument-position impl Trait](examples/impl_args.rt) in a value or
   reference parameter introduces a fresh type parameter per occurrence.
   For [whole opaque results](examples/impl_result.rt) of non-generic,
@@ -123,6 +127,35 @@ If you move the binary, set `RATTLE_A64_ROOT` to this directory.
   The error-path check preserves an existing binary on invalid input.
   The optional staged build runs the original Sculta-Rattle 0.1.0 CLI.
 
+## Trait objects
+
+The port uses closed-world dispatch. A value such as `&dyn Weight` has a
+data pointer and the address of a small descriptor function. That function
+returns a stable index assigned during specialization. The compiler pairs
+every reachable dynamic call with the reachable concrete witnesses, using
+`part_of` and `method_of` from the reference semantics. New witnesses can
+appear after their callers. New methods can expose further witnesses.
+The worklist handles both directions. At run time the code reads the index
+and switches to the selected implementation, trapping on an unexpected
+index. The internal representation cannot be exchanged with foreign
+vtables or dynamically loaded code.
+
+Each distinct descriptor takes one of the 2048 function slots. The same
+index is used for the standalone and paged MIR encoders. Sites with a
+dynamic method or layout query reserve one extra machine word in their
+frame. A method must have statically known extra generic arguments.
+Opening an arbitrary `with_witness` scope, trait-object constant
+initializers, and general runtime `Any` comparisons remain unsupported.
+Neither backend proves memory safety.
+
+Run the focused checks from the backend directory with a 0.15+ bundle.
+
+    bash tests/dyn.sh "$bundle/bin/rattle-aarch64" "$bundle/bin/rattle-a64-seed"
+
+The three test programs return 46, 80 and 42 on both backends.
+The negative cases reject a missing implementation and a hidden field,
+preserving the existing executable.
+
 ## Optional Sculta-Rattle kernel check
 
 With an existing trusted Sculta-Rattle source tree and reference CLI, run
@@ -148,6 +181,8 @@ ELF 程序。请只编译可信源码，并显式传入 `--unproved`。目前可
 以及非泛型同步函数直接返回的 `impl Trait`。调用处只暴露声明的约束。
 0.14 已通过 `std::fs` 的文件与目录创建、读写、属性读取、改名及删除测试。
 使用此版本的标准库时，请用新版 `tools/compact_index.py` 重建索引或使用随包索引。
+0.15 支持一部分 `dyn Trait` 动态调用，包括共享及可变引用、默认方法、
+方法重写和隐藏类型的大小与对齐查询。详见[示例](examples/dyn_mut.rt)。
 该入口仍使用上游 AnTT 前端。`bin/rattle-aarch64` 保留 Rust 后端和更多选项。
 完整标准库、完整编译器自举和 ARM 机器码证明仍待完成。
 
@@ -359,11 +394,15 @@ and operating system APIs may still be missing or target-specific.
 ### Upstream application checks
 
 From this source directory, run `bash tests/first-programs.sh /absolute/path/to/bin/rattle-native`
-with the 0.13+ standard library bundle on AArch64. This optional integration test
-builds the unmodified [fraction arithmetic](../../../tests/first_programs/fraction_arithmetic)
-and [sequences](../../../tests/first_programs/sequences) programs. Their standard
-output matched all 320 and 360 bytes of the respective upstream fixtures.
-The sequence example exercises opaque iterator returns and associated types.
+with the 0.15+ standard library bundle on AArch64. This optional integration test
+builds the unmodified [fraction arithmetic](../../../tests/first_programs/fraction_arithmetic),
+[sequences](../../../tests/first_programs/sequences) and
+[lunar lander](../../../tests/first_programs/lunar_lander) programs. Their
+standard output matched all 320, 360 and 521 bytes of the respective
+upstream fixtures. The sequence example exercises opaque iterator returns
+and associated types. The lander uses `Vec<Box<dyn Pilot>>`, defaults and
+overrides of trait methods, and mutable dynamic receivers. To run just
+one test, append its directory name, e.g. `lunar_lander`.
 These checks can take several minutes and require the source checkout.
 
 ## Full Sculta-Rattle CLI with a staged front end

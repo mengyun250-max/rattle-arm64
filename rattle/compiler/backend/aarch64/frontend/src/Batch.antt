@@ -5,7 +5,7 @@ from Rattle.limits.specs.TheConstants use DEFAULT_MACRO_DEPTH, DEFAULT_SEARCH_DE
 from RattleA64.Indexed use owner
 from RattleA64.Linux use native
 from RattleA64.Layout use Words, arm64
-from RattleA64.Specialize use Keys, key, reachable, found, unavailable, out_of_fuel
+from RattleA64.Specialize use Keys, descriptor, key, reachable, found, unavailable, out_of_fuel
 from RattleA64.Wire use data_item, definition, encode, tls_item
 from RattleDenotation.Program use Program, no_foreign_code
 from RattleLanguage.Types use instantiate
@@ -136,7 +136,9 @@ header traits defs count =
         (flat_map (data_item p) p.statics ++ flat_map (tls_item p) locals ++ [ count ])
 
 abbrev lower : Program → List ℕ → Keys → (ℕ × Callee) → Words
-lower p locals known (i, target) = elim (p.functions target.id) [
+lower p locals known (i, target) =
+    if target.id == 0 then definition p locals known (i, descriptor i) else
+    elim (p.functions target.id) [
   | none ↦ [ 996, owner 4 target.id, 0 ]
   | some f ↦ elim (instantiate p.declarations f.generics target.generic_args) [
     | none ↦ [ 996, owner 4 target.id, 0 ]

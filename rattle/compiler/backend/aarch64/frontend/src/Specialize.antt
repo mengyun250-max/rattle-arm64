@@ -1,16 +1,16 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- Assign a small code index to each reachable (function, concrete arguments)
 -- pair, including built-in glue such as an array destructor. Resolve methods
--- with the denotation's own witness lookup. No dynamic table dispatch yet.
+-- with the denotation's own witness lookup. Dynamic calls use the same relation.
 from RattleDenotation.Expressions use method_of
 from RattleDenotation.Program use Program
 from RattleLanguage.Options use bind, traverse
 use RattleLanguage.Syntax as M
-from RattleLanguage.Types use Concrete, Declarations, Environment, instantiate, lookup
+from RattleLanguage.Types use Concrete, Declarations, Environment, instantiate, lookup, part_of
 from RattleLanguage.Value use Callee, same_callee
 from RattleReference.Tries use Trie, at, change, empty
 from RattleReference.Prelude use
-    List, Option, [], filter_map, find, none, reverse, some, suc, zero, ℕ,
+    List, Option, [], filter_map, find, flat_map, map, if◌then◌else◌, none, reverse, some, suc, zero, ℕ,
     ◌++◌, ◌%◌, ◌==◌, ◌∷◌
 
 abbrev known_arg : Environment → M.GenericArg → Option Concrete
@@ -68,6 +68,93 @@ slot seen target =
     bind (find (λ pair. same_callee target pair.0) (at seen (key target.id)))
         λ pair. some pair.1
 
+-- A trait object carries an actual code pointer to a small, distinct
+-- descriptor function. Calling it yields a dense program-local tag.
+-- ID zero is the root of crate zero in the reference item numbering.
+-- It cannot name an executable source function. A marker in the worklist
+-- preserves descriptor identity across normalization pages.
+abbrev descriptor_key : Concrete → Callee
+descriptor_key w = record { id = 0; generic_args = [ w ] }
+
+abbrev pub descriptor : ℕ → Instance
+descriptor index = (record {
+    generics = record { parameter_count = 0; terms = [] };
+    parameters = []; result = M.usize; variables = [];
+    body = M.seq (M.return (M.constant M.usize index)) M.skip;
+}, [])
+
+abbrev tables : Keys → List (Concrete × ℕ)
+tables keys = filter_map (λ pair. elim pair.0.generic_args [
+    | [ w ] ↦ if pair.0.id == 0 then some (w, pair.1) else none
+    | _ ↦ none
+  ]) (at keys 0)
+
+abbrev pub descriptor_of : Environment → Keys → ℕ → Option ℕ
+descriptor_of env keys term =
+    bind (lookup env term) λ w. slot keys (descriptor_key w)
+
+abbrev pub receiver : M.FunctionRef → Option M.Operand
+receiver (M.method (M.table_part p _) _ _ _) = some p
+receiver (M.method (M.from_table p) _ _ _) = some p
+receiver _ = none
+
+-- Reference witness projection and trait checks must happen before
+-- selecting a target. An unrelated object's table contributes no arm.
+abbrev select : Declarations → Environment → Concrete → M.FunctionRef → Option Callee
+select decl env w (M.method source trait index args) =
+    let chosen : Option Concrete = elim source [
+        | M.table_part _ i ↦ part_of decl decl.limits.max_type_depth w i
+        | M.from_table _ ↦ some w
+        | _ ↦ none
+    ] in
+    bind chosen λ witness.
+    bind (traverse (known_arg env) args) (method_of decl witness trait index)
+select _ _ _ _ = none
+
+abbrev pub hidden_types : Declarations → Keys → ℕ → List (ℕ × Concrete)
+hidden_types decl keys field =
+    filter_map (λ pair.
+        bind (part_of decl decl.limits.max_type_depth pair.0 field) λ t.
+        some (pair.1, t)) (tables keys)
+
+abbrev pub cases : Declarations → Environment → Keys → M.FunctionRef → List (ℕ × ℕ)
+cases decl env keys ref =
+    filter_map (λ pair. bind (select decl env pair.0 ref) λ method.
+        bind (slot keys method) λ dest. some (pair.1, dest)) (tables keys)
+
+abbrev pub dynamic : M.Body → List M.FunctionRef
+dynamic = in_body (elim [
+  | M.call _ f _ ↦ elim (receiver f) [ some _ ↦ [ f ] | none ↦ [] ]
+  | _ ↦ []
+])
+
+abbrev pub queries : M.Body → List M.Operand
+queries = in_body (elim [
+  | M.assign _ (M.size_from (M.table_part t _)) ↦ [ t ]
+  | M.assign _ (M.align_from (M.table_part t _)) ↦ [ t ]
+  | _ ↦ []
+])
+
+abbrev descriptors : Environment → M.Body → List Callee
+descriptors env =
+    in_body (elim [
+      | M.assign _ (M.table_pointer term) ↦ elim (lookup env term) [
+        | some w ↦ [ descriptor_key w ]
+        | _ ↦ []
+      ]
+      | _ ↦ []
+    ])
+
+abbrev Site : Type 0
+Site = Environment × M.FunctionRef
+
+-- Match each newly reached site against known tables and each newly
+-- reached table against earlier sites. Methods can add both, so the
+-- worklist keeps going until neither contributes a new specialization.
+abbrev expand : Declarations → Environment → Keys → List M.FunctionRef → List Callee
+expand decl env keys refs =
+    flat_map (λ ref. filter_map (λ pair. select decl env pair.0 ref) (tables keys)) refs
+
 pub record Queue : Type 0 where
   pub seen : Keys
   pub count : ℕ
@@ -102,23 +189,36 @@ pub data Search : Type 0 where
   unavailable : ℕ → Search
   out_of_fuel : Search
 
-abbrev discover : Program → ℕ → Bodies → Queue → List Instance → List Callee → Search
-discover _ _ _ q done [] = found q.seen (reverse done)
-discover _ zero _ _ _ (_ ∷ _) = out_of_fuel
-discover program (suc fuel) bodies q done (target ∷ rest) =
+abbrev discover : Program → ℕ → Bodies → Queue → List Site → List Instance → List Callee → Search
+discover _ _ _ q _ done [] = found q.seen (reverse done)
+discover _ zero _ _ _ _ (_ ∷ _) = out_of_fuel
+discover program (suc fuel) bodies q sites done (target ∷ rest) =
+    let decl = program.declarations in
+    let next : Bodies → Queue → List Site → List Instance → Search = λ (cache : Bodies) (more : Queue) (pending : List Site) (visited : List Instance).
+        elim rest [
+          | [] ↦ discover program fuel cache (record more { later = [] }) pending visited (reverse more.later)
+          | first ∷ rest2 ↦ discover program fuel cache more pending visited (first ∷ rest2)
+        ] in
+    if target.id == 0 then elim target.generic_args [
+      | [ w ] ↦ elim (slot q.seen target) [
+        | some index ↦
+          let uses = filter_map (λ site. select decl site.0 w site.1) sites in
+          next bodies (enqueue q uses) sites (descriptor index ∷ done)
+        | none ↦ unavailable 0
+      ]
+      | _ ↦ unavailable 0
+    ] else
     elim (fetch program bodies target.id) [
       | none ↦ unavailable target.id
       | some (cache, f) ↦
-        elim (instantiate program.declarations f.generics target.generic_args) [
+        elim (instantiate decl f.generics target.generic_args) [
           | none ↦ unavailable target.id
           | some env ↦
-            let uses = filter_map (resolve program.declarations env) (references f.body) in
-            let more = enqueue q uses in
-            let visited = (f, env) ∷ done in
-            elim rest [
-              | [] ↦ discover program fuel cache (record more { later = [] }) visited (reverse more.later)
-              | first ∷ rest2 ↦ discover program fuel cache more visited (first ∷ rest2)
-            ]
+            let calls = filter_map (resolve decl env) (references f.body) in
+            let requests = dynamic f.body in
+            let queue = enqueue q (calls ++ descriptors env f.body) in
+            let more = enqueue queue (expand decl env queue.seen requests) in
+            next cache more (map (λ ref. (env, ref)) requests ++ sites) ((f, env) ∷ done)
         ]
     ]
 
@@ -126,7 +226,7 @@ abbrev pub reachable : Program → ℕ → Search
 reachable program main =
     let start : Callee = record { id = main; generic_args = [] } in
     let q = enqueue (record { seen = empty; count = 0; later = [] }) [ start ] in
-    discover program 2048 empty (record q { later = [] }) [] [ start ]
+    discover program 2048 empty (record q { later = [] }) [] [] [ start ]
 
 abbrev pub index_of :
     Declarations → Environment → Keys → M.FunctionRef → Option ℕ

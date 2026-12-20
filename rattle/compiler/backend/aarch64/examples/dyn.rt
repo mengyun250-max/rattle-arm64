@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: Apache-2.0
+trait Weight { fn weight(&self) -> u8; }
+struct Crate { items: u8 }
+struct Boxed { grams: u8 }
+impl Weight for Crate { fn weight(&self) -> u8 { self.items * 3 } }
+impl Weight for Boxed { fn weight(&self) -> u8 { self.grams + 2 } }
+fn read(x: &dyn Weight) -> u8 { x.weight() }
+fn main() -> u8 {
+    let a = Crate { items: 13 };
+    let b = Boxed { grams: 5 };
+    read(&a) + read(&b)
+}

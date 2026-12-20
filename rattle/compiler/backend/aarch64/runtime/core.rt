@@ -236,3 +236,69 @@ pub mod simd {
     #[intrinsic = "simd_to_bitmask"]
     pub fn mask<T, const N: usize>(a: Simd<T, N>) -> u64;
 }
+
+// Rattle represents a borrowed trait object with a data pointer and
+// a second non-null pointer to its runtime method descriptor.
+pub mod object {
+    use crate::{Copy, intrinsics};
+
+    #[lang = "non_null"]
+    pub struct NonNull<T>;
+    impl<T> Copy for NonNull<T> {}
+
+    #[lang = "table"]
+    pub struct Table<T, D>;
+    impl<T, D> Copy for Table<T, D> {}
+
+    #[lang = "from_sized"]
+    pub trait FromSized<Source> {
+        type Value;
+        type Bounds;
+        fn from_sized(source: Source, table: Table<Self::Value, Self::Bounds>) -> Self;
+    }
+
+    #[lang = "ref_dyn"]
+    pub struct RefDyn<'a, D> {
+        data: NonNull<u8>,
+        table: NonNull<()>,
+    }
+    impl<D> Copy for RefDyn<'_, D> {}
+    impl<'a, T, D> FromSized<&'a T> for RefDyn<'a, D> {
+        type Value = T;
+        type Bounds = D;
+        fn from_sized(source: &'a T, table: Table<T, D>) -> RefDyn<'a, D> {
+            unsafe { RefDyn {
+                data: intrinsics::transmute(source),
+                table: intrinsics::transmute(table),
+            } }
+        }
+    }
+
+    #[lang = "mut_dyn"]
+    pub struct MutDyn<'a, D> {
+        data: NonNull<u8>,
+        table: NonNull<()>,
+    }
+    impl<'a, T, D> FromSized<&'a mut T> for MutDyn<'a, D> {
+        type Value = T;
+        type Bounds = D;
+        fn from_sized(source: &'a mut T, table: Table<T, D>) -> MutDyn<'a, D> {
+            unsafe { MutDyn {
+                data: intrinsics::transmute(source),
+                table: intrinsics::transmute(table),
+            } }
+        }
+    }
+
+    #[intrinsic = "size_from"]
+    unsafe fn size_from(table: NonNull<()>) -> usize;
+    #[intrinsic = "align_from"]
+    unsafe fn align_from(table: NonNull<()>) -> usize;
+
+    pub fn size_of_dyn<D>(value: RefDyn<'_, D>) -> usize {
+        unsafe { size_from(value.table) }
+    }
+    pub fn align_of_dyn<D>(value: RefDyn<'_, D>) -> usize {
+        unsafe { align_from(value.table) }
+    }
+}
