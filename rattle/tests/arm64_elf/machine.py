@@ -52,10 +52,11 @@ CASES = {
         "entry to exit_group(7) in 264 steps under the stated syscall responses"),
     "minimum": Case(
         "minimum", "arm64_min", 0xc120,
-        ((0xc010, 0xc08c), (0xc0c4, 0xc0c8), (0xc610, 0xc614)),
+        ((0xc010, 0xc08c), (0xc0a0, 0xc118), (0xc120, 0xc208), (0xc210, 0xc614)),
         ((0xc048, 0x1000, "A64.Minimum"), (0xc060, 1, "A64.Minimum"),
-         (0xc078, 0x8000, "A64.Minimum"), (0xc088, 32, "A64.Minimum")),
-        "all pairs of u64, BL through RET in 29 or 27 steps, or BRK #0 in 8"),
+         (0xc078, 0x8000, "A64.Minimum"), (0xc088, 32, "A64.Minimum"),
+         (0xc0c0, 0x100, "A64.MinimumRun"), (0x4028, 4, "A64.MinimumRun")),
+        "u64 pairs in 29 or 27 steps, or BRK #0 in 8; example PIE from entry to exit_group(7) in 316"),
     "wide": Case(
         "wide", "arm64_wide", 0x114c0,
         ((0xf120, 0xf190), (0xf1d0, 0xf240),
@@ -85,6 +86,7 @@ REQUIRED = {
     "A64.Process": {"arguments", "to_helper"},
     "A64.Startup": {"descriptor", "exit7", "short_path", "null_stack"},
     "A64.Allocation": {"success", "too_small", "failure"},
+    "A64.MinimumRun": {"descriptor", "from_entry", "exit_group", "main_call"},
     "A64.Trace": {"from_entry", "no_limit", "no_protection", "no_stack", "no_arguments",
                   "no_exit_stack", "no_sigaction"},
     "A64.Verdict": {"contract", "exit7", "stack_trap"},
@@ -143,9 +145,9 @@ def words(elf, case):
     for first, end in case.ranges:
         for pc in range(first, end, 4):
             result[pc] = block(pc, 4, 5)
-    if case.name == "contract":
-        # This PIE contains one read-only Elf64_Rela, with offset and
-        # addend consumed by _start. Require the dynamic tags to agree.
+    if case.name in ("contract", "minimum"):
+        # Check every Elf64_Rela consumed by _start, including its type.
+        count = 1 if case.name == "contract" else 2
         if len(dynamic) != 1:
             raise ValueError("expected one PT_DYNAMIC")
         va, off, size = dynamic[0]
@@ -160,10 +162,12 @@ def words(elf, case):
             tags[tag] = val
         else:
             raise ValueError("unterminated PT_DYNAMIC")
-        if (tags.get(7), tags.get(8), tags.get(9)) != (0x4000, 24, 24):
+        if (tags.get(7), tags.get(8), tags.get(9)) != (0x4000, 24 * count, 24):
             raise ValueError("unexpected DT_RELA, DT_RELASZ or DT_RELAENT")
-        for addr in range(0x4000, 0x4018, 4):
+        for addr in range(0x4000, 0x4000 + 24 * count, 4):
             result[addr] = block(addr, 4, 4)
+        for addr in range(0x18000, 0x18000 + 16 * count, 4):
+            result[addr] = block(addr, 4, 6)
         for addr in (0x18000, 0x1c000, 0x1c008):
             if not any(f == 6 and b <= addr and addr + 8 <= b + ms for b, _, _, f, ms in loads):
                 raise ValueError(f"not a mapped writable cell at {addr:#x}")

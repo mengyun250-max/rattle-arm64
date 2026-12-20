@@ -96,16 +96,19 @@ dynamic f i = read64 f (pos f 4 + i * 8)
 
 -- Rattle emits DT_FLAGS_1, DT_RELA, DT_RELASZ, DT_RELAENT and the
 -- single-symbol hash/string tables. Index 18 is DT_NULL.
-abbrev pub relative : Bank → Bool
-relative f =
+abbrev pub relative_table : Bank → ℕ → Bool
+relative_table f count =
     eqb (dynamic f 0) 0x6ffffffb && eqb (dynamic f 1) 0x08000000 &&
     eqb (dynamic f 2) 7 && eqb (dynamic f 3) 0x4000 &&
-    eqb (dynamic f 4) 8 && eqb (dynamic f 5) 24 &&
+    eqb (dynamic f 4) 8 && eqb (dynamic f 5) (count * 24) &&
     eqb (dynamic f 6) 9 && eqb (dynamic f 7) 24 &&
     eqb (dynamic f 8) 6 && eqb (dynamic f 10) 11 &&
     eqb (dynamic f 12) 5 && eqb (dynamic f 14) 10 &&
     eqb (dynamic f 16) 4 && eqb (dynamic f 18) 0 &&
     leb (dynamic f 3 + dynamic f 5) (filesz f 1)
+
+abbrev pub relative : Bank → Bool
+relative f = relative_table f 1
 
 abbrev pub rela : Bank → ℕ → ℕ
 rela f field = read64 f (pos f 1 + (dynamic f 3 - va f 1) + field * 8)

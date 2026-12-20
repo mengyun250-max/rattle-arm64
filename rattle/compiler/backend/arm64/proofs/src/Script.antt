@@ -1,0 +1,164 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Fixed /app invocation used by both small executables. This module
+-- specifies the process inputs and the six kernel answers. Trace and
+-- MinimumRun prove that every request and the exit actually occur.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌
+from native.Bool use eqb, leb
+from std.Bool use Bool, false, cond, ◌&&◌, ◌||◌
+from std.Path use ◌≡◌
+from A64.Word use W
+from A64.Machine use Map, State, Result, Bank, put, Svc, run, forward
+from A64.Elf use read64, dynamic, pos, va, memsz, filesz, text
+
+pub record Program : Type 0 where
+    pub file : Bank
+    pub length : ℕ
+    pub slots : ℕ
+
+abbrev pub bias : ℕ
+bias = 0x4000
+
+abbrev pub sp : ℕ
+sp = 0x80000000
+
+abbrev pub arg : ℕ
+arg = 0x80001000
+
+abbrev pub name : ℕ
+name = 0x7070612f
+
+abbrev range : ℕ → ℕ → ℕ → Bool
+range a start end = leb start a && leb (a + 8) end
+
+-- Include precisely the RELA table in RO, pointer slots in RW, and
+-- zero-filled BSS. Do not synthesize data for unexamined file padding.
+abbrev table : Program → ℕ → Bool
+table p a =
+    let start = bias + dynamic p.file 3 in
+    range a start (start + dynamic p.file 5)
+
+abbrev pointers : Program → ℕ → Bool
+pointers p a =
+    let start = bias + va p.file 3 in
+    range a start (start + 16 * p.slots)
+
+abbrev bss : Program → ℕ → Bool
+bss p a =
+    let start = bias + va p.file 3 in
+    range a (start + filesz p.file 3) (start + memsz p.file 3)
+
+abbrev pub ram : Program → Bank
+ram p a =
+    cond (eqb a sp) 1 (
+    cond (eqb a (sp + 8)) arg (
+    cond (eqb a arg) name (
+    cond (table p a) (read64 p.file (pos p.file 1 + (a - bias - va p.file 1))) (
+    cond (pointers p a) (read64 p.file (pos p.file 3 + (a - bias - va p.file 3))) 0))))
+
+abbrev pub begin : Program → State
+begin p = record {
+    pc = bias + read64 p.file 24; sp = sp;
+    r = λ k. cond (eqb k 18) 0x12345678 0; mem = ram p;
+    nzcv = record { n = false; z = false; c = false; v = false };
+}
+
+-- Each successful mmap makes its own range accessible. mprotect
+-- removes the guard page. Use no permissions for other data.
+abbrev pub mapped : Program → ℕ → ℕ → Map
+mapped p end phase = record {
+    base = bias; image = text p.file p.length; low = sp - 0x4000; high = sp + 0x4000;
+    extra = λ load a.
+        (load && table p a) || pointers p a || bss p a ||
+        (leb 2 phase && range a 0x20000000 0x20004000) ||
+        (leb 3 phase && range a 0x21000000 0x21004000) ||
+        (leb 5 phase && range a (cond (leb 6 phase) 0x30004000 0x30000000) end);
+}
+
+abbrev pub memory : Program → ℕ → Map
+memory p = mapped p 0x30820000
+
+-- The projection cannot justify any Svc by itself. Each request must
+-- prove the actual result equal to Svc 0 of the projected state.
+abbrev pub captured : Result → State
+captured (Svc k s) = s
+captured _ = record {
+    pc = 0; sp = 0; r = λ _. 0; mem = λ _. 0;
+    nzcv = record { n = false; z = false; c = false; v = false };
+}
+
+abbrev pub reply : State → ℕ → State
+reply s raw = record (forward s) { r = put s.r 0 raw }
+
+abbrev pub Mmap : Result → ℕ → ℕ → Type 0
+Mmap r site length =
+    let s = captured r in
+    (r ≡ Svc 0 s) × (s.pc ≡ bias + site) × (s.r 8 ≡ 222) × (s.r 0 ≡ 0) ×
+    (s.r 1 ≡ length) × (s.r 2 ≡ 3) × (s.r 3 ≡ 0x22) × (s.r 4 ≡ W - 1) ×
+    (s.r 5 ≡ 0) × (s.r 18 ≡ 0x12345678)
+
+mod _ (p : Program) where
+  abbrev pub one : Result
+  one = run (memory p 0) 50 (begin p)
+
+  abbrev pub s1 : State
+  s1 = captured one
+
+  abbrev pub Limit : Type 0
+  Limit = (one ≡ Svc 0 s1) × (s1.pc ≡ bias + read64 p.file 24 + 0x15c) × (s1.r 8 ≡ 261) ×
+      (s1.r 0 ≡ 0) × (s1.r 1 ≡ 3) × (s1.r 2 ≡ 0) × (s1.r 3 ≡ sp - 112) ×
+      (s1.r 4 ≡ 0) × (s1.r 5 ≡ 0) × (s1.r 18 ≡ 0x12345678)
+
+  abbrev limits : State
+  limits = record (reply s1 0) { mem = put (put s1.mem (sp - 112) 0x800000) (sp - 104) (W - 1) }
+
+  abbrev pub two : Result
+  two = run (memory p 1) 14 limits
+
+  abbrev pub s2 : State
+  s2 = captured two
+
+  abbrev pub three : Result
+  three = run (memory p 2) 52 (reply s2 0x20000000)
+
+  abbrev pub s3 : State
+  s3 = captured three
+
+  abbrev pub four : Result
+  four = run (memory p 3) 67 (reply s3 0x21000000)
+
+  abbrev pub s4 : State
+  s4 = captured four
+
+  abbrev pub Ignore : Type 0
+  Ignore = (four ≡ Svc 0 s4) × (s4.pc ≡ bias + read64 p.file 24 + 0x430) × (s4.r 8 ≡ 134) ×
+      (s4.r 0 ≡ 13) × (s4.r 1 ≡ sp - 144) × (s4.r 2 ≡ 0) × (s4.r 3 ≡ 8) ×
+      (s4.r 4 ≡ 0) × (s4.r 5 ≡ 0) × (s4.r 18 ≡ 0x12345678) ×
+      (s4.mem (sp - 144) ≡ 1) × (s4.mem (sp - 136) ≡ 0) ×
+      (s4.mem (sp - 128) ≡ 0) × (s4.mem (sp - 120) ≡ 0) ×
+      (s4.mem 0x21000000 ≡ 0x21000018) × (s4.mem 0x21000008 ≡ 0) ×
+      (s4.mem 0x21000010 ≡ 0) × (s4.mem 0x21000018 ≡ name)
+
+  abbrev pub five : Result
+  five = run (memory p 4) 13 (reply s4 0)
+
+  abbrev pub s5 : State
+  s5 = captured five
+
+  abbrev pub six : Result
+  six = run (memory p 5) 11 (reply s5 0x30000000)
+
+  abbrev pub s6 : State
+  s6 = captured six
+
+  abbrev pub Protect : Type 0
+  Protect = (six ≡ Svc 0 s6) × (s6.pc ≡ bias + read64 p.file 24 + 0x490) × (s6.r 8 ≡ 226) ×
+      (s6.r 0 ≡ 0x30000000) × (s6.r 1 ≡ 0x4000) × (s6.r 2 ≡ 0) ×
+      (s6.r 3 ≡ 0) × (s6.r 4 ≡ 0) × (s6.r 5 ≡ 0) × (s6.r 18 ≡ 0x12345678)
+
+  abbrev pub after_guard : State
+  after_guard = reply s6 0
+
+  abbrev pub Started : Type 0
+  Started = Limit × Mmap two (read64 p.file 24 + 0x194) 16384 ×
+      Mmap three (read64 p.file 24 + 0x384) 30 × Ignore ×
+      Mmap five (read64 p.file 24 + 0x464) 0x81d000 × Protect
