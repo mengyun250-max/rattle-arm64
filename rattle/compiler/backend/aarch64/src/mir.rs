@@ -3,7 +3,7 @@
 //! Rattle reference compiler can produce it. Unknown tags are hard errors.
 use crate::bulk::Op;
 use crate::data::{Initial, Static};
-use crate::layout::{Kind, Layouts, Shape};
+use crate::layout::{Kind, Layouts, Shape, Tag};
 use std::collections::BTreeMap;
 pub type Res<T> = Result<T, String>;
 
@@ -49,7 +49,7 @@ pub enum Arg {
 #[derive(Debug)]
 pub enum Place {
     Deref(Ty, Arg),
-    Field(usize, Box<Place>),
+    Field(usize, usize, Box<Place>),
     Index(Arg, Box<Place>),
     Further(Arg, Box<Place>),
 }
@@ -63,8 +63,10 @@ pub enum Expr {
     Size(Ty, bool),
     Load(Place),
     Address(Place),
-    Construct(Ty, Vec<Arg>),
-    Extract(usize, Arg),
+    Construct(Ty, usize, Vec<Arg>),
+    Extract(usize, usize, Arg),
+    VariantAt(Place),
+    VariantOf(Arg),
     Static(usize),
     Inputs,
     Addr(Arg),
@@ -129,6 +131,13 @@ impl Reader<'_> {
             .try_into()
             .map_err(|_| "oversized MIR extent".into())
     }
+    fn optional(&mut self) -> Res<Option<u64>> {
+        match self.n()? {
+            0 => Ok(None),
+            1 => Ok(Some(self.n()?)),
+            _ => Err("bad optional tag".into()),
+        }
+    }
     fn nested_ty(&mut self, depth: u32) -> Res<Ty> {
         if depth >= 32 {
             return Err("aggregate nesting exceeds 32".into());
@@ -143,6 +152,38 @@ impl Reader<'_> {
                     .collect::<Res<_>>()?;
                 self.1.add(Shape {
                     kind: Kind::Struct(id, fields),
+                    size,
+                    align,
+                })
+            }
+            503 => {
+                let id = self.n()?;
+                let size = self.word32()?;
+                let align = self.word32()?;
+                let off = self.word32()?;
+                let bytes = self.word32()?;
+                let fallback = self
+                    .optional()?
+                    .map(usize::try_from)
+                    .transpose()
+                    .map_err(|_| "large variant index")?;
+                let n = self.count()?;
+                let values = (0..n).map(|_| self.optional()).collect::<Res<_>>()?;
+                let tag = Tag {
+                    off,
+                    size: bytes,
+                    fallback,
+                    values,
+                };
+                let mut variants = Vec::new();
+                for _ in 0..n {
+                    let fields = (0..self.count()?)
+                        .map(|_| Ok((self.word32()?, self.nested_ty(depth + 1)?.value()?)))
+                        .collect::<Res<_>>()?;
+                    variants.push(fields);
+                }
+                self.1.add(Shape {
+                    kind: Kind::Enum(id, tag, variants),
                     size,
                     align,
                 })
@@ -175,7 +216,7 @@ impl Reader<'_> {
         }
         Ok(match self.n()? {
             0 => Place::Deref(self.ty()?, self.arg()?),
-            1 => Place::Field(self.idx()?, Box::new(self.place(d + 1)?)),
+            1 => Place::Field(self.idx()?, self.idx()?, Box::new(self.place(d + 1)?)),
             2 => Place::Index(self.arg()?, Box::new(self.place(d + 1)?)),
             3 => Place::Further(self.arg()?, Box::new(self.place(d + 1)?)),
             n => return Err(format!("unsupported place tag {n}")),
@@ -188,6 +229,7 @@ impl Reader<'_> {
         Ok(match self.n()? {
             0 => Initial::Bits(self.n()?),
             1 => {
+                let variant = self.idx()?;
                 let mut fields = Vec::new();
                 loop {
                     match self.n()? {
@@ -196,7 +238,7 @@ impl Reader<'_> {
                         _ => return Err("invalid static fields".into()),
                     }
                 }
-                Initial::Fields(fields)
+                Initial::Fields(variant, fields)
             }
             2 => Initial::Repeat(self.word32()?, Box::new(self.initial(d + 1)?)),
             3 => Initial::Address(self.idx()?, self.idx()?),
@@ -216,9 +258,12 @@ impl Reader<'_> {
             12 => Expr::Io(self.n()?, self.arg()?, self.arg()?, self.arg()?),
             16 => Expr::Construct(
                 self.ty()?,
+                self.idx()?,
                 (0..self.count()?).map(|_| self.arg()).collect::<Res<_>>()?,
             ),
-            17 => Expr::Extract(self.idx()?, self.arg()?),
+            17 => Expr::Extract(self.idx()?, self.idx()?, self.arg()?),
+            29 => Expr::VariantAt(self.place(0)?),
+            30 => Expr::VariantOf(self.arg()?),
             18 => Expr::Static(self.idx()?),
             19 => {
                 self.2 = true;
@@ -289,7 +334,7 @@ impl Reader<'_> {
 
 pub fn decode(words: &[u64]) -> Res<Program> {
     let mut s = Reader(words, Layouts::default(), false);
-    if s.n()? != 3 {
+    if s.n()? != 4 {
         return Err("unsupported MIR wire version".into());
     }
     let main = s.n()?;
@@ -359,7 +404,7 @@ mod tests {
     use super::*;
     #[test]
     fn checks_header_and_truncation() {
-        let sample = [3, 5, 0, 1, 1, 5, 0, 8, 0, 0, 2, 1, 8, 42, 0];
+        let sample = [4, 5, 0, 1, 1, 5, 0, 8, 0, 0, 2, 1, 8, 42, 0];
         assert!(decode(&sample).is_ok());
         for i in 0..sample.len() {
             assert!(decode(&sample[..i]).is_err());

@@ -10,7 +10,7 @@ use crate::{
 pub enum Initial {
     Zero,
     Bits(u64),
-    Fields(Vec<Initial>),
+    Fields(usize, Vec<Initial>),
     Repeat(u32, Box<Initial>),
     Address(usize, usize),
 }
@@ -65,12 +65,12 @@ fn write(layouts: &Layouts, addresses: &[u64], ty: Ty, dst: &mut [u8], init: &In
             ty.scalar()?;
             dst.copy_from_slice(&x.to_le_bytes()[..dst.len()]);
         }
-        Initial::Fields(fields) => {
-            if fields.len() != layouts.fields(ty)? {
+        Initial::Fields(variant, fields) => {
+            if fields.len() != layouts.fields(ty, *variant)? {
                 return Err("wrong number of static fields".into());
             }
             for (i, v) in fields.iter().enumerate() {
-                let (offset, t) = layouts.field(ty, i)?;
+                let (offset, t) = layouts.field(ty, *variant, i)?;
                 let start = offset as usize;
                 write(
                     layouts,
@@ -79,6 +79,11 @@ fn write(layouts: &Layouts, addresses: &[u64], ty: Ty, dst: &mut [u8], init: &In
                     &mut dst[start..start + layouts.size(t) as usize],
                     v,
                 )?;
+            }
+            if let Some((offset, word, tag)) = layouts.write_tag(ty, *variant)? {
+                let bytes = layouts.size(word) as usize;
+                let start = offset as usize;
+                dst[start..start + bytes].copy_from_slice(&tag.to_le_bytes()[..bytes]);
             }
         }
         Initial::Repeat(count, item) => {

@@ -10,7 +10,7 @@ fn linux_calls_main_and_returns_its_byte() {
     for value in [0u8, 42, 255] {
         // A decoded fn main() -> u8 returning a single MIR constant.
         let image = rattle_aarch64::compile_words(&[
-            3,
+            4,
             5,
             0,
             1,

@@ -10,7 +10,7 @@ from RattleLanguage.Target use Target, bits64, little_endian
 from RattleIeee.Float use binary32, binary64
 from RattleReference.Encoding.Numbering use never_type
 from RattleReference.Prelude use
-    List, [], false, flat_map, length, some, suc, true, zero, zip, ℕ, if◌then◌else◌, ◌==◌, ◌∷◌
+    List, Option, [], false, flat_map, length, none, some, suc, true, zero, zip, ℕ, if◌then◌else◌, ◌++◌, ◌==◌, ◌∷◌
 from std.Path use refl
 
 abbrev pub arm64 : Target
@@ -49,6 +49,10 @@ scalar_tag M.raw_pointer = 364
 scalar_tag M.non_null = 464
 scalar_tag _ = 999
 
+abbrev tag_word : Option ℕ → Words
+tag_word none = [ 0 ]
+tag_word (some n) = [ 1, n ]
+
 mod _ (decl : T.Declarations) where
   -- The receiver interns equal layouts, even across translation units.
   abbrev pub layout : ℕ → T.Concrete → Words
@@ -59,16 +63,25 @@ mod _ (decl : T.Declarations) where
       if id == never_type then [ 500 ] else
       let t = T.instance_of id args in
       elim (shape_of decl t) [
-        | some shape ↦ elim shape.variants [
-            | [ fields ] ↦ elim (T.variants_of decl t) [
-              | some [ types ] ↦
-                501 ∷ id ∷ shape.size ∷ shape.align ∷ length fields ∷
-                    flat_map (λ (pair : Field × T.Concrete). pair.0.offset ∷ layout depth pair.1)
-                        (zip fields types)
-              | _ ↦ [ 999 ]
+        | some shape ↦ elim (T.variants_of decl t) [
+          | some variants ↦
+            let fields : List Field × List T.Concrete → Words =
+              λ (offsets, types). length offsets ∷
+                flat_map (λ (pair : Field × T.Concrete). pair.0.offset ∷ layout depth pair.1)
+                    (zip offsets types) in
+            let cases = zip shape.variants variants in
+            let tagged =
+                503 ∷ id ∷ shape.size ∷ shape.align ∷ shape.tag.start ∷ shape.tag.size ∷
+                    (tag_word shape.untagged ++ (length cases ∷
+                    (flat_map tag_word shape.tags ++ flat_map fields cases))) in
+            elim cases [
+              | [ single ] ↦ if shape.tag.size == 0 then
+                  501 ∷ id ∷ shape.size ∷ shape.align ∷ fields single
+                else tagged
+              | _ ↦ tagged
             ]
-            | _ ↦ [ 999 ]
-          ]
+          | _ ↦ [ 999 ]
+        ]
         | _ ↦ [ 999 ]
       ]
   layout _ _ = [ 999 ]

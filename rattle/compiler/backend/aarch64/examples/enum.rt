@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: Apache-2.0
+enum Measure {
+    Empty,
+    Width(u32),
+    Area { x: u16, y: u16 },
+}
+fn measure(input: Measure) -> u32 {
+    match input {
+        Measure::Empty => 0,
+        Measure::Width(w) => w,
+        Measure::Area { x, y } => (x as u32) * (y as u32),
+    }
+}
+fn main() -> u8 {
+    (measure(Measure::Area { x: 5, y: 9 }) + measure(Measure::Width(3)) + measure(Measure::Empty)) as u8
+}

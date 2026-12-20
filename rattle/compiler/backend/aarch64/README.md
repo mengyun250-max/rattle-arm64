@@ -43,6 +43,9 @@ If you move the binary, set `RATTLE_A64_ROOT` to this directory.
 - Reachability and monomorphization for direct calls and statically resolved
   methods, including array destructors. The worklist stops at 2048 instances.
   Dynamic dispatch and indirect calls are unsupported.
+- Enum construction and matching, including explicit discriminants, static
+  enum values and pointer niches. [niche.rt](examples/niche.rt) demonstrates
+  a pointer-sized optional reference. Tag widths are limited to eight bytes.
 - Structs, arrays, repeated initializers, fields, checked array indexes, nested value copies and
   aggregate returns. The bridge uses RattleLanguage.Layout to choose field
   offsets. Cross-function aggregate transfers use a private by-address ABI,

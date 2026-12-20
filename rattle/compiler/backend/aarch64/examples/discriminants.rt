@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: Apache-2.0
+#![dialect(Rust)]
+
+#[derive(Clone, Copy)]
+#[repr(u32)]
+enum Road { Local = 3, Avenue = 19, Express }
+
+#[derive(Clone, Copy)]
+#[repr(i8)]
+enum Side { Left = -1, Middle, Right }
+
+static STREET: Road = Road::Avenue;
+
+fn main() -> u8 {
+    let s = Side::Left;
+    if core::intrinsics::size_of::<Road>() != 4 { return 1; }
+    unsafe {
+        if *(&s as *const Side as *const i8) != -1 { return 2; }
+        if *(&STREET as *const Road as *const u32) != 19 { return 3; }
+    }
+    match STREET {
+        Road::Avenue => 19,
+        _ => 4,
+    }
+}

@@ -123,9 +123,9 @@ impl Lower<'_> {
                 self.pointer(*v, 10)?;
                 t.value()
             }
-            Place::Field(index, base) => {
+            Place::Field(variant, index, base) => {
                 let parent = self.place(base)?;
-                let (off, t) = self.program.layouts.field(parent, *index)?;
+                let (off, t) = self.program.layouts.field(parent, *variant, *index)?;
                 self.offset(off);
                 Ok(t)
             }
@@ -178,6 +178,37 @@ impl Lower<'_> {
         self.a.emit(0xeb09019f); // cmp x12,x9
         self.a.cond(NE, self.trap);
     }
+    // x10 points at an aggregate. MIR wants the zero-based variant number,
+    // even when an explicit discriminant or a niche has a different value.
+    fn variant(&mut self, t: Ty) -> Res<()> {
+        let Some(tag) = self.program.layouts.tag(t)? else {
+            self.a.imm(9, 0);
+            return Ok(());
+        };
+        let done = self.a.label();
+        if tag.size > 0 {
+            self.offset(tag.off);
+            self.read_at(tag.ty())?;
+            for (i, val) in tag.values.iter().enumerate() {
+                if let Some(bits) = val {
+                    let next = self.a.label();
+                    self.a.imm(11, *bits);
+                    self.a.emit(0xeb0b013f); // cmp x9,x11
+                    self.a.cond(NE, next);
+                    self.a.imm(9, i as u64);
+                    self.a.jump(done);
+                    self.a.bind(next);
+                }
+            }
+        }
+        if let Some(i) = tag.fallback {
+            self.a.imm(9, i as u64);
+        } else {
+            self.a.jump(self.trap);
+        }
+        self.a.bind(done);
+        Ok(())
+    }
     fn assign(&mut self, i: usize, e: &Expr) -> Res<()> {
         let dst = self.local(i)?;
         match *e {
@@ -201,22 +232,37 @@ impl Lower<'_> {
                 Self::require(t, dst)?;
                 self.read_at(t)?;
             }
-            Expr::Construct(t, ref fields) => {
+            Expr::Construct(t, variant, ref fields) => {
                 Self::require(t, dst)?;
-                if self.program.layouts.fields(t)? != fields.len() {
+                if self.program.layouts.fields(t, variant)? != fields.len() {
                     return Err("wrong number of fields".into());
                 }
                 for (index, &v) in fields.iter().enumerate() {
-                    let (off, field) = self.program.layouts.field(t, index)?;
+                    let (off, field) = self.program.layouts.field(t, variant, index)?;
                     Self::require(self.arg(v, 9)?, field)?;
                     frame::address(self.a, 10, self.frame.homes[i] + off);
                     self.write_at(field)?;
                 }
+                if let Some((off, word, tag)) = self.program.layouts.write_tag(t, variant)? {
+                    frame::address(self.a, 10, self.frame.homes[i] + off);
+                    self.a.imm(9, tag);
+                    self.write_at(word)?;
+                }
                 return Ok(());
             }
-            Expr::Extract(index, v) => {
+            Expr::VariantAt(ref p) => {
+                Self::require(dst, Ty(32))?;
+                let t = self.place(p)?;
+                self.variant(t)?;
+            }
+            Expr::VariantOf(arg) => {
+                Self::require(dst, Ty(32))?;
+                let t = self.arg(arg, 10)?;
+                self.variant(t)?;
+            }
+            Expr::Extract(variant, index, v) => {
                 let parent = self.arg(v, 10)?;
-                let (off, field) = self.program.layouts.field(parent, index)?;
+                let (off, field) = self.program.layouts.field(parent, variant, index)?;
                 Self::require(field, dst)?;
                 self.offset(off);
                 self.read_at(field)?;

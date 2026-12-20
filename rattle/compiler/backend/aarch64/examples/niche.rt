@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: Apache-2.0
+enum Maybe<T> {
+    Some(T),
+    Empty,
+}
+
+fn unwrap(value: Maybe<&u8>, other: u8) -> u8 {
+    match value {
+        Maybe::Some(p) => *p,
+        Maybe::Empty => other,
+    }
+}
+
+fn main() -> u8 {
+    let v = 31u8;
+    if core::intrinsics::size_of::<Maybe<&u8>>() != 8 { return 2; }
+    unwrap(Maybe::Some(&v), 99) + unwrap(Maybe::Empty, 7)
+}

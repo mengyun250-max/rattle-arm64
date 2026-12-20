@@ -12,7 +12,7 @@ from RattleDenotation.Program use Program
 from RattleLanguage.Types use Environment, a_const, instantiate, lookup
 from RattleLanguage.Value use Callee
 from RattleReference.Prelude use
-    List, Option, [], flat_map, length, none, numbered, position, some, zero, ℕ, if◌then◌else◌, ◌++◌, ◌+◌, ◌==◌, ◌∷◌
+    List, Option, [], flat_map, length, none, numbered, position, some, ℕ, if◌then◌else◌, ◌++◌, ◌+◌, ◌==◌, ◌∷◌
 
 abbrev static_index : Program → ℕ → Option ℕ
 static_index program id = position (λ (s : M.Static). s.id == id) program.statics
@@ -21,7 +21,7 @@ mod _ (program : Program) where
   abbrev mutual
     constant : M.Constant → Words
     constant (M.scalar_constant _ bits) = [ 0, bits ]
-    constant (M.aggregate_constant _ zero fields) = 1 ∷ constants fields
+    constant (M.aggregate_constant _ variant fields) = 1 ∷ variant ∷ constants fields
     constant (M.repeat_constant _ count value) = 2 ∷ count ∷ constant value
     constant (M.static_constant id offset) = elim (static_index program id) [
       | some i ↦ [ 3, i, offset ]
@@ -119,11 +119,10 @@ mod _ (ty : M.Ty → Words) (env : Environment) (callee : M.FunctionRef → Opti
 
   abbrev place : M.Place → Words
   place (M.deref p t) = 0 ∷ (ty t ++ arg p)
-  place (M.field_of parent zero i) = 1 ∷ i ∷ place parent
+  place (M.field_of parent variant i) = 1 ∷ variant ∷ i ∷ place parent
   place (M.element_of parent i) = 2 ∷ (arg i ++ place parent)
   place (M.further parent i) = 3 ∷ (arg i ++ place parent)
   place (M.unaligned parent) = place parent
-  place _ = [ 999 ]
 
   abbrev expr : M.Rvalue → Words
   expr (M.operand a) = 1 ∷ arg a
@@ -142,8 +141,8 @@ mod _ (ty : M.Ty → Words) (env : Environment) (callee : M.FunctionRef → Opti
   expr (M.unary (M.abs M.strict) t a) = 13 ∷ (ty t ++ arg a)
   expr (M.unary (M.sqrt M.strict) t a) = 14 ∷ (ty t ++ arg a)
   expr (M.rounding_cast M.strict s t a) = 15 ∷ (ty s ++ ty t ++ arg a)
-  expr (M.construct t zero args) = 16 ∷ (ty t ++ (length args ∷ flat_map arg args))
-  expr (M.extract a zero index) = 17 ∷ index ∷ arg a
+  expr (M.construct t variant args) = 16 ∷ (ty t ++ (variant ∷ length args ∷ flat_map arg args))
+  expr (M.extract a variant index) = 17 ∷ variant ∷ index ∷ arg a
   expr (M.const_value index) = elim (lookup env index) [
     | some (a_const n) ↦ [ 1, 1, 64, n ]
     | _ ↦ [ 999 ]
@@ -161,6 +160,8 @@ mod _ (ty : M.Ty → Words) (env : Environment) (callee : M.FunctionRef → Opti
   expr (M.intrinsic (M.repeat t) [ value ]) = 22 ∷ (ty t ++ arg value)
   expr (M.unary (M.to_whole M.strict how) t a) = rounding how ∷ (ty t ++ arg a)
   expr (M.mul_add M.strict t a b c) = 28 ∷ (ty t ++ arg a ++ arg b ++ arg c)
+  expr (M.variant_at p) = 29 ∷ place p
+  expr (M.variant_of a) = 30 ∷ arg a
   expr _ = [ 999 ]
 
   abbrev mutual
@@ -205,8 +206,8 @@ definition program locals seen (i, target) = elim (instance program target) [
 
 abbrev pub encode : Program → ℕ → List ℕ → Words
 encode program main locals = elim (reachable program main) [
-  | some seen ↦ 3 ∷ 0 ∷ (length program.statics + length locals) ∷
+  | some seen ↦ 4 ∷ 0 ∷ (length program.statics + length locals) ∷
       (flat_map (data_item program) program.statics ++ flat_map (tls_item program) locals ++
        (length seen ∷ flat_map (definition program locals seen) (numbered seen)))
-  | _ ↦ [ 3, 0, 0, 1, 999 ]
+  | _ ↦ [ 4, 0, 0, 1, 999 ]
 ]

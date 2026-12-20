@@ -4,9 +4,22 @@
 use crate::mir::{Res, Ty};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tag {
+    pub off: u32,
+    pub size: u32,
+    pub fallback: Option<usize>,
+    pub values: Vec<Option<u64>>,
+}
+impl Tag {
+    pub fn ty(&self) -> Ty {
+        Ty((self.size * 8) as u16)
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Kind {
     Struct(u64, Vec<(u32, Ty)>),
     Array(Ty, u32),
+    Enum(u64, Tag, Vec<Vec<(u32, Ty)>>),
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Shape {
@@ -26,7 +39,7 @@ impl Layouts {
         {
             return Err("unsupported aggregate extent".into());
         }
-        if let Kind::Struct(_, fields) = &shape.kind {
+        let check_fields = |fields: &[(u32, Ty)]| -> Res<()> {
             for &(off, t) in fields {
                 let bytes = self.size(t);
                 if !off.is_multiple_of(self.align(t))
@@ -34,6 +47,35 @@ impl Layouts {
                     || bytes > shape.size - off
                 {
                     return Err("invalid MIR field offset".into());
+                }
+            }
+            Ok(())
+        };
+        match &shape.kind {
+            Kind::Struct(_, fields) => check_fields(fields)?,
+            Kind::Array(_, _) => {}
+            Kind::Enum(_, tag, cases) => {
+                if !matches!(tag.size, 0 | 1 | 2 | 4 | 8)
+                    || tag.off > shape.size
+                    || tag.size > shape.size - tag.off
+                    || tag.values.len() != cases.len()
+                    || tag
+                        .fallback
+                        .is_some_and(|i| i >= cases.len() || tag.values[i].is_some())
+                {
+                    return Err("invalid enum layout".into());
+                }
+                let mut distinct = std::collections::BTreeSet::new();
+                for &value in tag.values.iter().flatten() {
+                    if tag.size == 0
+                        || (tag.size < 8 && value >= 1u64 << (8 * tag.size))
+                        || !distinct.insert(value)
+                    {
+                        return Err("invalid enum tag".into());
+                    }
+                }
+                for case in cases {
+                    check_fields(case)?;
                 }
             }
         }
@@ -77,22 +119,54 @@ impl Layouts {
             Err("indexing a non-array".into())
         }
     }
-    pub fn fields(&self, t: Ty) -> Res<usize> {
+    pub fn tag(&self, t: Ty) -> Res<Option<&Tag>> {
+        if !t.aggregate() {
+            return Err("expected aggregate for variant".into());
+        }
+        Ok(match &self.shape(t).kind {
+            Kind::Enum(_, tag, _) => Some(tag),
+            _ => None,
+        })
+    }
+    // An untagged case carries its discriminant in its data (a niche).
+    pub fn write_tag(&self, t: Ty, variant: usize) -> Res<Option<(u32, Ty, u64)>> {
+        let Some(tag) = self.tag(t)? else {
+            return if variant == 0 {
+                Ok(None)
+            } else {
+                Err("invalid record variant".into())
+            };
+        };
+        if tag.fallback == Some(variant) {
+            return Ok(None);
+        }
+        let value = tag
+            .values
+            .get(variant)
+            .copied()
+            .flatten()
+            .ok_or("invalid or uninhabited variant")?;
+        Ok(Some((tag.off, tag.ty(), value)))
+    }
+    pub fn fields(&self, t: Ty, variant: usize) -> Res<usize> {
         if !t.aggregate() {
             return Err("expected aggregate".into());
         }
         Ok(match &self.shape(t).kind {
-            Kind::Struct(_, fields) => fields.len(),
-            Kind::Array(_, n) => *n as usize,
+            Kind::Struct(_, fields) if variant == 0 => fields.len(),
+            Kind::Array(_, n) if variant == 0 => *n as usize,
+            Kind::Enum(_, _, v) => v.get(variant).ok_or("invalid enum variant")?.len(),
+            _ => return Err("invalid variant".into()),
         })
     }
-    pub fn field(&self, t: Ty, i: usize) -> Res<(u32, Ty)> {
-        if i >= self.fields(t)? {
+    pub fn field(&self, t: Ty, variant: usize, i: usize) -> Res<(u32, Ty)> {
+        if i >= self.fields(t, variant)? {
             return Err("invalid field index".into());
         }
         Ok(match &self.shape(t).kind {
             Kind::Struct(_, fields) => fields[i],
             Kind::Array(elem, _) => (self.size(*elem) * i as u32, *elem),
+            Kind::Enum(_, _, v) => v[variant][i],
         })
     }
 }

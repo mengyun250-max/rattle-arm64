@@ -67,3 +67,6 @@ printf 'Test\n' | cmp - "$work/plainunit.out"
 check repeat 129
 check bulk 22
 check rounding 24
+check enum 48
+check niche 38
+check discriminants 19
