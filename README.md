@@ -3,8 +3,11 @@
 [Build and test the experimental AArch64 compiler](rattle/compiler/backend/aarch64/README.md)
 · [示例程序](rattle/compiler/backend/aarch64/examples)
 
-This independent fork adds a freestanding, unproved compiler target. The
-original project overview and its verification scope follow below.
+This independent fork adds an unproved Linux AArch64 target. It can build
+the [Sculta-Rattle CLI](rattle/compiler/backend/aarch64/README.md#full-sculta-rattle-cli-with-a-staged-front-end)
+and bootstrap a smaller [Rattle MIR compiler](rattle/compiler/backend/aarch64/README.md#native-mir-compiler-in-rattle).
+Use only trusted sources. The upstream project and its verification scope
+follow below.
 
 ---
 

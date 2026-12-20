@@ -11,12 +11,13 @@ use std::{
 };
 
 const USAGE: &str =
-    "rattle-aarch64 --unproved [--modules] [--core-index DIR [--stage0-libs [--staged DIR]]] [--extern NAME] [--elf-writer PATH | --linker PATH] [--crate NAME=ROOT.rt[,DEP...]] INPUT.rt -o OUTPUT
+    "rattle-aarch64 --unproved [--modules] [--core-index DIR [--stage0-libs [--staged DIR]]] [--extern NAME] [--elf-writer PATH | --linker PATH | --codegen PATH] [--crate NAME=ROOT.rt[,DEP...]] INPUT.rt -o OUTPUT
 rattle-aarch64 --unproved --emit-wire INPUT.rt
-rattle-aarch64 --unproved --from-wire INPUT.mir [--elf-writer PATH | --linker PATH] -o OUTPUT
+rattle-aarch64 --unproved --from-wire INPUT.mir [--elf-writer PATH | --linker PATH | --codegen PATH] -o OUTPUT
 
 Experimental Linux AArch64 target for trusted programs. No ARM proof.
 --stage0-libs trusts indexed library bodies as in the upstream bootstrap.
+--codegen PATH sends MIR directly to a trusted executable built from bootstrap/seed.rt.
 --staged DIR caches trusted MIR and uses rattle-antt-query and Python 3.11+.
 RATTLE_A64_QUERY selects the path of the optional query executable.
 ANTT selects the AnTT executable. RATTLE_A64_ROOT selects the backend directory.";
@@ -200,6 +201,7 @@ fn frontend(query: String, index: Option<&Path>) -> Res<Vec<u64>> {
 enum Payload {
     Relocated(rattle_aarch64::Sections),
     Object(rattle_aarch64::Object),
+    Mir(Vec<u64>),
 }
 
 // Only replace the destination after both compilation and writing succeed.
@@ -214,29 +216,48 @@ fn install(output: &Path, payload: Payload, writer: Option<&Path>) -> Res<()> {
         .open(&path)
         .map_err(|e| e.to_string())?;
     if let Some(exe) = writer {
+        let phase = if matches!(payload, Payload::Mir(_)) {
+            "native code generator"
+        } else {
+            "ELF writer"
+        };
+        if exe
+            .canonicalize()
+            .ok()
+            .is_some_and(|p| output.canonicalize().ok() == Some(p))
+        {
+            return Err(format!("output path would replace the {phase}"));
+        }
         let mut child = Command::new(exe)
             .stdin(Stdio::piped())
             .stdout(file)
             .spawn()
-            .map_err(|e| format!("execute ELF writer {}: {e}", exe.display()))?;
+            .map_err(|e| format!("execute {phase} {}: {e}", exe.display()))?;
         let input = child.stdin.take().unwrap();
         let sent = match payload {
             Payload::Relocated(sections) => sections.send(input),
             Payload::Object(object) => object.send(input),
+            Payload::Mir(words) => {
+                let mut stream = io::BufWriter::new(input);
+                words
+                    .iter()
+                    .try_for_each(|word| writeln!(stream, "{word}"))
+                    .and_then(|_| stream.flush())
+            }
         };
-        let status = child
-            .wait()
-            .map_err(|e| format!("wait for ELF writer: {e}"))?;
+        let status = child.wait().map_err(|e| format!("wait for {phase}: {e}"))?;
         if !status.success() {
-            return Err(format!("ELF writer returned {status}"));
+            return Err(format!("{phase} returned {status}"));
         }
-        sent.map_err(|e| format!("send code to ELF writer: {e}"))?;
+        sent.map_err(|e| format!("send input to {phase}: {e}"))?;
         let mut head = [0u8; 20];
         fs::File::open(&path)
             .and_then(|mut f| f.read_exact(&mut head))
-            .map_err(|e| format!("read ELF writer output: {e}"))?;
+            .map_err(|e| format!("read {phase} output: {e}"))?;
         if &head[..7] != b"\x7fELF\x02\x01\x01" || head[16..20] != [2, 0, 183, 0] {
-            return Err("expected a Linux AArch64 executable from the ELF writer".into());
+            return Err(format!(
+                "expected a Linux AArch64 executable from the {phase}"
+            ));
         }
     } else {
         let Payload::Relocated(sections) = payload else {
@@ -259,6 +280,7 @@ fn run() -> Res<()> {
     let mut index = None;
     let mut writer = None;
     let mut link = false;
+    let mut codegen = false;
     let mut crates = Vec::new();
     let mut externs = Vec::new();
     let mut args = env::args_os().skip(1);
@@ -279,6 +301,12 @@ fn run() -> Res<()> {
             Some("--stage0-libs") if !stage0 => stage0 = true,
             Some("--staged") if stage_dir.is_none() => {
                 stage_dir = Some(PathBuf::from(args.next().ok_or("missing stage directory")?));
+            }
+            Some("--codegen") if writer.is_none() => {
+                writer = Some(PathBuf::from(
+                    args.next().ok_or("missing code generator path")?,
+                ));
+                codegen = true;
             }
             Some("--linker") if writer.is_none() => {
                 link = true;
@@ -354,6 +382,9 @@ fn run() -> Res<()> {
         }
     };
     if let Some(path) = output {
+        if codegen {
+            return install(&path, Payload::Mir(words), writer.as_deref());
+        }
         let object = rattle_aarch64::compile_object(&words)?;
         let payload = if link {
             Payload::Object(object)

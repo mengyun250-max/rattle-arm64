@@ -24,6 +24,7 @@ parser.add_argument("output", type=Path)
 parser.add_argument("--core-index", type=Path, help="compact index from tools/core-index.sh")
 parser.add_argument("--elf-writer", type=Path, help="compiled bootstrap/elf.rt")
 parser.add_argument("--query-worker", type=Path, help="rattle-antt-query from tools/queries")
+parser.add_argument("--seed", type=Path, help="second generation of bootstrap/seed.rt")
 args = parser.parse_args()
 
 def output(*cmd, cwd=root):
@@ -50,7 +51,7 @@ def include_tree(path, prefix, predicate):
             if predicate(file):
                 add(Path(prefix)/file.relative_to(path), file, file.suffix in (".sh", ".py"))
 
-for exe in filter(None, (args.driver, args.antt, args.elf_writer, args.query_worker)):
+for exe in filter(None, (args.driver, args.antt, args.elf_writer, args.query_worker, args.seed)):
     head = exe.read_bytes()[:20]
     if head[:6] != b"\x7fELF\x02\x01" or head[18:20] != b"\xb7\0":
         raise SystemExit(f"expected AArch64 Linux binaries: {exe}")
@@ -92,6 +93,11 @@ if args.elf_writer:
     optional.append("  ./bin/rattle-aarch64 --unproved --linker ./bin/rattle-a64-elf "
                     "rattle/compiler/backend/aarch64/bootstrap/elf.rt -o ./second")
     optional.append("  cmp ./bin/rattle-a64-elf ./second")
+if args.seed:
+    add("bin/rattle-a64-seed", args.seed, True)
+    optional.append("  ./bin/rattle-aarch64 --unproved --codegen ./bin/rattle-a64-seed "
+                    "examples/calls.rt -o ./native-calls")
+    optional.append('  ./native-calls; echo "$?"  # 73')
 if args.query_worker:
     add("bin/rattle-antt-query", args.query_worker, True)
     optional.append("  # --staged DIR requires Python 3.11+ and a private cache. See PORT.md.")

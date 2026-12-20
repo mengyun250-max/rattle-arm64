@@ -1,0 +1,563 @@
+// SPDX-License-Identifier: Apache-2.0
+// A small native compiler for its own subset of version 4 reference MIR.
+// Input is the decimal --emit-wire stream. Output is one static Linux ELF.
+// Use only with trusted, checked MIR. No parser or host assembler is needed.
+use core::linux::{exit_group, read, write};
+use core::operations::map_pages;
+use core::process::{addr, with_addr};
+
+// One anonymous mapping. Metadata indices below count 8-byte slots.
+// TEXT and INPUT are byte offsets. Linux lazily commits the used pages.
+const SPACE: usize = 67108864;
+const INPUT: usize = 33554432;
+const TEXT: usize = 16777216;
+const HEADER: usize = 176;
+const CURSOR: usize = 0;
+const LIMIT: usize = 1;
+const PC: usize = 2;
+const NEXT_LABEL: usize = 3;
+const PATCHES: usize = 4;
+const NLOCALS: usize = 5;
+const HIGH: usize = 6;
+const EXIT: usize = 7;
+const FAULT: usize = 8;
+const LOCAL: usize = 512;
+const STACK: usize = 4608;
+const LABEL: usize = 8192;
+const PATCH: usize = 262144;
+
+fn ptr(p: *mut u8, k: usize) -> *mut u8 {
+    with_addr(p, addr(p) + k)
+}
+
+fn load(p: *mut u8, k: usize) -> usize {
+    unsafe { *(ptr(p, k * 8) as *const usize) }
+}
+
+fn put(p: *mut u8, k: usize, v: usize) {
+    unsafe { *(ptr(p, k * 8) as *mut usize) = v; }
+}
+
+fn byte(p: *mut u8, k: usize) -> usize {
+    unsafe { *ptr(p, k) as usize }
+}
+
+fn number(p: *mut u8, x: usize, last: u8) {
+    let mut i = 256usize;
+    let mut v = x;
+    unsafe { *ptr(p, i) = last; }
+    loop {
+        i -= 1;
+        unsafe { *ptr(p, i) = 48 + (v % 10) as u8; }
+        v /= 10;
+        if v == 0 { break; }
+    }
+    unsafe { write(2, ptr(p, i), 257 - i); }
+}
+
+fn fail(p: *mut u8, reason: u8, value: usize) {
+    number(p, reason as usize, 32);
+    number(p, value, 32);
+    number(p, load(p, CURSOR) - INPUT, 10);
+    unsafe { exit_group(reason); }
+    loop {}
+}
+
+fn receive(p: *mut u8) {
+    let mut at = INPUT;
+    put(p, CURSOR, at);
+    loop {
+        if at == SPACE { fail(p, 11, at); }
+        let n = unsafe { read(0, ptr(p, at), SPACE - at) };
+        if n == 0 { break; }
+        if n > 0 { at += n as usize; }
+        else if n != -4 { fail(p, 12, 0); }
+    }
+    put(p, LIMIT, at);
+}
+
+fn skip(p: *mut u8) -> usize {
+    let mut i = load(p, CURSOR);
+    let end = load(p, LIMIT);
+    while i < end {
+        let c = byte(p, i);
+        if c != 32 && c != 10 && c != 13 && c != 9 { break; }
+        i += 1;
+    }
+    put(p, CURSOR, i);
+    i
+}
+
+fn next(p: *mut u8) -> usize {
+    let start = skip(p);
+    let mut i = start;
+    let end = load(p, LIMIT);
+    let mut n = 0usize;
+    while i < end {
+        let c = byte(p, i);
+        if c < 48 || c > 57 { break; }
+        let d = c - 48;
+        if n > 1844674407370955161 || (n == 1844674407370955161 && d > 5) {
+            fail(p, 14, n);
+        }
+        n = n * 10 + d;
+        i += 1;
+    }
+    if i == start { fail(p, 13, 0); }
+    put(p, CURSOR, i);
+    n
+}
+
+fn pc(p: *mut u8) -> usize { load(p, PC) }
+
+fn instruction(p: *mut u8, at: usize, op: usize) {
+    unsafe { *(ptr(p, TEXT + HEADER + at * 4) as *mut u32) = op as u32; }
+}
+
+fn emit(p: *mut u8, op: usize) {
+    let i = pc(p);
+    if i >= (INPUT - TEXT - HEADER) / 4 { fail(p, 15, i); }
+    instruction(p, i, op);
+    put(p, PC, i + 1);
+}
+
+fn imm(p: *mut u8, reg: usize, value: usize) {
+    let mut n = value;
+    let mut part = 0usize;
+    loop {
+        let bits = n % 65536;
+        if part == 0 || bits != 0 {
+            let op = if part == 0 { 0xd2800000usize } else { 0xf2800000usize };
+            emit(p, op | (part << 21) | (bits << 5) | reg);
+        }
+        n /= 65536;
+        if n == 0 { break; }
+        part += 1;
+    }
+}
+
+fn fresh(p: *mut u8) -> usize {
+    let n = load(p, NEXT_LABEL);
+    if n >= PATCH - LABEL { fail(p, 16, n); }
+    put(p, NEXT_LABEL, n + 1);
+    n
+}
+
+fn bind(p: *mut u8, label: usize) {
+    if label >= load(p, NEXT_LABEL) || load(p, LABEL + label) != 0 { fail(p, 17, label); }
+    put(p, LABEL + label, pc(p) + 1);
+}
+
+fn branch(p: *mut u8, op: usize, label: usize) {
+    let n = load(p, PATCHES);
+    let pos = PATCH + n * 2;
+    if pos + 2 > TEXT / 8 || label >= load(p, NEXT_LABEL) { fail(p, 18, label); }
+    put(p, pos, pc(p));
+    put(p, pos + 1, label);
+    put(p, PATCHES, n + 1);
+    emit(p, op);
+}
+
+fn resolve(p: *mut u8) {
+    let mut n = 0usize;
+    while n < load(p, PATCHES) {
+        let pos = PATCH + n * 2;
+        let at = load(p, pos);
+        let label = load(p, pos + 1);
+        let to = load(p, LABEL + label);
+        if to == 0 { fail(p, 19, label); }
+        let op = unsafe { *(ptr(p, TEXT + HEADER + at * 4) as *const u32) as usize };
+        let wide = (op & 0x7c000000) == 0x14000000;
+        let span = if wide { 67108864usize } else { 524288usize };
+        let target = to - 1;
+        if target + span / 2 < at || target >= at + span / 2 { fail(p, 20, at); }
+        let delta = (target + span - at) % span;
+        instruction(p, at, op | (if wide { delta } else { delta << 5 }));
+        n += 1;
+    }
+}
+
+
+// Types are wire tags. A normalized value, including a narrow signed
+// integer, lives in one 64-bit register and one 8-byte stack slot.
+fn scalar(p: *mut u8) -> usize {
+    let t = next(p);
+    if t == 0 || t == 1 || t == 8 || t == 16 || t == 32 || t == 64
+        || t == 108 || t == 116 || t == 132 || t == 164
+        || t == 364 || t == 464 || t == 500 { return t; }
+    fail(p, 22, t);
+    0
+}
+
+fn sign(t: usize) -> bool { t >= 108 && t <= 164 }
+
+fn bits(t: usize) -> usize {
+    if t == 500 { return 0; }
+    t % 100
+}
+
+fn kind(p: *mut u8, i: usize) -> usize {
+    if i >= load(p, NLOCALS) { fail(p, 23, i); }
+    load(p, LOCAL + i)
+}
+
+fn narrow(p: *mut u8, reg: usize, t: usize) {
+    let n = bits(t);
+    if n == 0 { imm(p, reg, 0); }
+    else if n != 64 {
+        let code = if sign(t) { 0x93400000usize } else { 0xd3400000usize };
+        emit(p, code | ((n - 1) << 10) | (reg << 5) | reg);
+    }
+}
+
+fn save(p: *mut u8, i: usize, reg: usize) {
+    let t = kind(p, i);
+    if t == 500 { emit(p, 0); return; }
+    narrow(p, reg, t);
+    emit(p, 0xf90003e0 | (i << 10) | reg);
+}
+
+fn arg(p: *mut u8, reg: usize) -> usize {
+    let tag = next(p);
+    if tag == 0 {
+        let i = next(p);
+        let t = kind(p, i);
+        emit(p, 0xf94003e0 | (i << 10) | reg);
+        return t;
+    }
+    if tag != 1 { fail(p, 24, tag); }
+    let t = scalar(p);
+    imm(p, reg, next(p));
+    narrow(p, reg, t);
+    t
+}
+
+fn check(p: *mut u8, cc: usize) {
+    branch(p, 0x54000000 | cc, load(p, FAULT));
+}
+
+fn width(p: *mut u8, t: usize) {
+    if bits(t) < 64 {
+        emit(p, 0xaa0903eb);
+        narrow(p, 11, t);
+        emit(p, 0xeb0b013f);
+        check(p, 1);
+    }
+}
+
+fn compare(p: *mut u8, op: usize, signed: bool) -> usize {
+    if op == 11 { return 0; }
+    if op == 12 { return 1; }
+    if op == 13 { return if signed { 11 } else { 3 }; }
+    if op == 14 { return if signed { 13 } else { 9 }; }
+    if op == 15 { return if signed { 12 } else { 8 }; }
+    if op == 16 { return if signed { 10 } else { 2 }; }
+    fail(p, 25, op);
+    0
+}
+
+
+fn binary(p: *mut u8) {
+    let op = next(p);
+    let mode = next(p);
+    let t = scalar(p);
+    let n = bits(t);
+    let signed = sign(t);
+    let strict = mode == 0;
+    if mode > 1 || n == 0 { fail(p, 26, mode); }
+    arg(p, 9);
+    arg(p, 10);
+    if op == 1 || op == 2 {
+        emit(p, if op == 1 { 0xab0a0129 } else { 0xeb0a0129 });
+        if strict {
+            if n < 64 { width(p, t); }
+            else if signed { check(p, 6); }
+            else if op == 1 { check(p, 2); }
+            else { check(p, 3); }
+        }
+    } else if op == 3 {
+        if strict && n == 64 {
+            emit(p, if signed { 0x9b4a7d2b } else { 0x9bca7d2b });
+        }
+        emit(p, 0x9b0a7d29);
+        if strict {
+            if n < 64 { width(p, t); }
+            else {
+                emit(p, if signed { 0xeb89fd7f } else { 0xf100017f });
+                check(p, 1);
+            }
+        }
+    } else if op == 4 || op == 5 {
+        branch(p, 0xb400000a, load(p, FAULT));
+        if strict && signed {
+            let good = fresh(p);
+            emit(p, 0xb100055f);
+            branch(p, 0x54000001, good);
+            imm(p, 11, 1usize << (n - 1));
+            narrow(p, 11, t);
+            emit(p, 0xeb0b013f);
+            check(p, 0);
+            bind(p, good);
+        }
+        let div = if signed { 0x9aca0d20usize } else { 0x9aca0920usize };
+        if op == 4 { emit(p, div | 9); }
+        else { emit(p, div | 11); emit(p, 0x9b0aa569); }
+    } else if op == 6 { emit(p, 0x8a0a0129); }
+    else if op == 7 { emit(p, 0xaa0a0129); }
+    else if op == 8 { emit(p, 0xca0a0129); }
+    else if op == 9 || op == 10 {
+        if strict {
+            emit(p, 0xf100015f | (n << 10));
+            check(p, 2);
+        } else if n < 64 {
+            imm(p, 11, n - 1);
+            emit(p, 0x8a0b014a);
+        }
+        if op == 9 { emit(p, 0x9aca2129); }
+        else if signed { emit(p, 0x9aca2929); }
+        else { emit(p, 0x9aca2529); }
+    } else {
+        let cc = compare(p, op, signed);
+        emit(p, 0xeb0a013f);
+        emit(p, 0x9a9f07e9 | ((cc ^ 1) << 12));
+    }
+}
+
+fn deref(p: *mut u8) -> usize {
+    let tag = next(p);
+    if tag != 0 { fail(p, 27, tag); }
+    let t = scalar(p);
+    arg(p, 10);
+    t
+}
+
+fn mem(p: *mut u8, t: usize, fetch: bool) {
+    let n = bits(t);
+    if n == 0 { return; }
+    let mut op = 0x39000149usize;
+    if n == 16 { op = 0x79000149; }
+    if n == 32 { op = 0xb9000149; }
+    if n == 64 { op = 0xf9000149; }
+    if fetch { op |= 0x400000; }
+    emit(p, op);
+}
+
+fn syscall(p: *mut u8, nr: usize) {
+    imm(p, 8, nr);
+    emit(p, 0xd4000001);
+    emit(p, 0xaa0003e9);
+}
+
+fn expression(p: *mut u8) {
+    let tag = next(p);
+    if tag == 1 || tag == 20 { arg(p, 9); }
+    else if tag == 2 || tag == 3 {
+        let t = scalar(p);
+        arg(p, 9);
+        if tag == 2 { emit(p, 0xeb0903e9); check(p, 6); width(p, t); }
+        else { emit(p, 0xaa2903e9); }
+    } else if tag == 4 { binary(p); }
+    else if tag == 5 || tag == 6 || tag == 7 {
+        let src = scalar(p);
+        let to = scalar(p);
+        arg(p, 9);
+        if tag == 5 {
+            if sign(src) != sign(to) {
+                emit(p, 0xf100013f);
+                check(p, 11);
+            }
+            width(p, to);
+        }
+    } else if tag == 10 { mem(p, deref(p), true); }
+    else if tag == 11 { deref(p); emit(p, 0xaa0a03e9); }
+    else if tag == 12 {
+        let call = next(p);
+        arg(p, 0);
+        arg(p, 1);
+        arg(p, 2);
+        if call == 1 { syscall(p, 64); }
+        else if call == 2 { syscall(p, 63); }
+        else { fail(p, 28, call); }
+    } else if tag == 21 { arg(p, 10); arg(p, 9); }
+    else if tag == 31 {
+        imm(p, 0, 0);
+        arg(p, 1);
+        imm(p, 2, 3);
+        imm(p, 3, 0x22);
+        emit(p, 0x92800004);
+        imm(p, 5, 0);
+        imm(p, 8, 222);
+        emit(p, 0xd4000001);
+        emit(p, 0xb13ffc1f);
+        emit(p, 0x9a9f3009);
+    } else if tag == 56 {
+        let call = next(p);
+        if call != 6 { fail(p, 28, call); }
+        arg(p, 0);
+        syscall(p, 94);
+    } else { fail(p, 29, tag); }
+}
+
+
+// Branch targets count only loops and explicit blocks. An if or lexical
+// storage scope never consumes an exit index.
+fn body(p: *mut u8, depth: usize, blocks: usize, slots: usize) {
+    if depth > 160 { fail(p, 30, depth); }
+    loop {
+        let tag = next(p);
+        if tag == 0 { break; }
+        if tag == 1 {
+            let dst = next(p);
+            expression(p);
+            save(p, dst, 9);
+        } else if tag == 2 {
+            arg(p, 0);
+            branch(p, 0x14000000, load(p, EXIT));
+        } else if tag == 3 {
+            let other = fresh(p);
+            let done = fresh(p);
+            arg(p, 9);
+            branch(p, 0xb4000009, other);
+            body(p, depth + 1, blocks, slots);
+            branch(p, 0x14000000, done);
+            bind(p, other);
+            body(p, depth + 1, blocks, slots);
+            bind(p, done);
+        } else if tag == 4 || tag == 5 {
+            let target = fresh(p);
+            put(p, STACK + blocks, target);
+            if tag == 5 { bind(p, target); }
+            body(p, depth + 1, blocks + 1, slots);
+            if tag == 5 { branch(p, 0x14000000, target); }
+            else { bind(p, target); }
+        } else if tag == 6 {
+            let k = next(p);
+            if k >= blocks { fail(p, 31, k); }
+            branch(p, 0x14000000, load(p, STACK + blocks - 1 - k));
+        } else if tag == 7 {
+            let i = next(p);
+            let id = next(p);
+            let count = next(p);
+            if count > 8 || id >= 2048 { fail(p, 32, id); }
+            let mut at = 0usize;
+            while at < count { arg(p, at); at += 1; }
+            branch(p, 0x94000000, id);
+            save(p, i, 0);
+        } else if tag == 8 || tag == 9 { emit(p, 0); }
+        else if tag == 11 {
+            let dst = next(p);
+            scalar(p);
+            if slots >= 4096 { fail(p, 33, slots); }
+            if slots + 1 > load(p, HIGH) { put(p, HIGH, slots + 1); }
+            let off = slots * 8;
+            emit(p, 0x910003e9 | ((off % 4096) << 10));
+            if off >= 4096 { emit(p, 0x91400129 | ((off / 4096) << 10)); }
+            save(p, dst, 9);
+            body(p, depth + 1, blocks, slots + 1);
+        } else if tag == 12 {
+            let t = deref(p);
+            arg(p, 9);
+            mem(p, t, false);
+        } else { fail(p, 34, tag); }
+    }
+}
+
+fn function(p: *mut u8, main_id: usize) {
+    let tag = next(p);
+    if tag != 1 { fail(p, 35, tag); }
+    let id = next(p);
+    if id >= 2048 || next(p) != 0 { fail(p, 36, id); }
+    let result = scalar(p);
+    let args = next(p);
+    let extra = next(p);
+    if id == main_id && (args != 0 || (result != 0 && result != 8)) { fail(p, 37, id); }
+    if args > 8 || extra > 4096 - args { fail(p, 38, extra); }
+    let slots = args + extra;
+    put(p, NLOCALS, slots);
+    put(p, HIGH, slots);
+    put(p, EXIT, fresh(p));
+    put(p, FAULT, fresh(p));
+    let mut i = 0usize;
+    while i < slots {
+        put(p, LOCAL + i, scalar(p));
+        i += 1;
+    }
+    bind(p, id);
+    emit(p, 0xa9bf7bfd);
+    emit(p, 0x910003fd);
+    let frame = pc(p);
+    emit(p, 0);
+    emit(p, 0);
+    let mut j = 0usize;
+    while j < args {
+        save(p, j, j);
+        j += 1;
+    }
+    body(p, 0, 0, slots);
+    let size = (load(p, HIGH) + 1) / 2 * 16;
+    instruction(p, frame, 0xd14003ff | ((size / 4096) << 10));
+    instruction(p, frame + 1, 0xd10003ff | ((size % 4096) << 10));
+    bind(p, load(p, FAULT));
+    emit(p, 0);
+    bind(p, load(p, EXIT));
+    emit(p, 0x910003bf);
+    emit(p, 0xa8c17bfd);
+    emit(p, 0xd65f03c0);
+}
+
+
+// ELF64, one read/execute PT_LOAD and a non-executable PT_GNU_STACK.
+// The mapping starts zeroed. Include both program headers in the file.
+fn image(p: *mut u8) {
+    let h = ptr(p, TEXT);
+    let size = HEADER + pc(p) * 4;
+    put(h, 0, 0x00010102464c457f);
+    put(h, 2, 0x0000000100b70002);
+    put(h, 3, 4194304 + HEADER);
+    put(h, 4, 64);
+    put(h, 6, 0x0038004000000000);
+    put(h, 7, 2);
+    put(h, 8, 0x0000000500000001);
+    put(h, 10, 4194304);
+    put(h, 11, 4194304);
+    put(h, 12, size);
+    put(h, 13, size);
+    put(h, 14, 65536);
+    put(h, 15, 0x000000066474e551);
+    put(h, 21, 16);
+    let mut at = 0usize;
+    while at < size {
+        let n = unsafe { write(1, ptr(h, at), size - at) };
+        if n > 0 { at += n as usize; }
+        else if n != -4 { fail(p, 39, at); }
+    }
+}
+
+fn main() -> u8 {
+    let p = unsafe { map_pages(SPACE) };
+    if addr(p) == 0 { return 10; }
+    receive(p);
+    let version = next(p);
+    if version != 4 { fail(p, 40, version); }
+    let entry = next(p);
+    if entry >= 2048 { fail(p, 41, entry); }
+    let statics = next(p);
+    if statics != 0 { fail(p, 42, statics); }
+    let count = next(p);
+    if count == 0 || count > 2048 { fail(p, 43, count); }
+    put(p, NEXT_LABEL, 2048);
+    branch(p, 0x94000000, entry);
+    imm(p, 8, 93);
+    emit(p, 0xd4000001);
+    emit(p, 0xd4200000);
+    let mut i = 0usize;
+    while i < count {
+        function(p, entry);
+        i += 1;
+    }
+    let end = skip(p);
+    if end != load(p, LIMIT) { fail(p, 44, end); }
+    resolve(p);
+    image(p);
+    0
+}

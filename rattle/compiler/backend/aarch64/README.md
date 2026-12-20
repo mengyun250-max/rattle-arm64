@@ -124,7 +124,8 @@ The full application and its standard-library calls are outside this check.
 这是实验性的 Rattle ARM64 移植。可在 Linux ARM64 环境直接运行生成的
 ELF 程序。请只编译可信源码，并显式传入 `--unproved`。目前可运行的范围
 见 `examples/` 和 `tests/`。已编译并运行原版 Sculta-Rattle 0.1.0 的
-`src/main.rt`。完整标准库、编译器自举和 ARM 机器码证明仍待完成。
+`src/main.rt`。Rattle 编写的子集代码生成器已能从自身的 MIR 重建自己。
+完整标准库、完整编译器自举和 ARM 机器码证明仍待完成。
 
 ## Distributing a Linux ARM64 build
 
@@ -136,7 +137,7 @@ AArch64, run the following with Python 3.11+, Cargo and Rust on PATH.
 To include a trusted, precomputed library index and the matching Rattle
 ELF writer in the distribution, append these arguments to that command.
 
-    --core-index /tmp/arm-std --elf-writer /tmp/rattle-elf \
+    --core-index /tmp/arm-std --elf-writer /tmp/rattle-elf --seed /tmp/seed-compiler \
         --query-worker tools/queries/target/release/rattle-antt-query
 
 This collects the native executables, source mounts, port code, examples and
@@ -349,3 +350,44 @@ It can link itself with the same bytes as the Rust linker. The host
 still selects instructions, places data, resolves symbol positions and
 applies relocations inside static initializers. Full compiler
 self-hosting remains open.
+
+## Native MIR compiler in Rattle
+
+[bootstrap/seed.rt](bootstrap/seed.rt) is a separate, deliberately small
+AArch64 compiler for a subset of the same wire format. It reads decimal
+MIR words from stdin and emits a static ELF on stdout. It implements its
+own frame layout, instruction selector, branch relocation and ELF writer.
+It uses Linux read, write, exit_group and anonymous memory mappings. There
+is no host assembler, C compiler or Rust code generator inside this stage.
+Only run it on trusted MIR. A nonzero status rejects the result.
+
+On Linux AArch64 run `bash tests/bootstrap-seed.sh` from this directory,
+or build each generation manually.
+
+    cc=target/release/rattle-aarch64
+    work=$(mktemp -d)
+    "$cc" --unproved --emit-wire bootstrap/seed.rt > "$work/seed.mir"
+    "$cc" --unproved --from-wire "$work/seed.mir" -o "$work/first"
+    "$work/first" < "$work/seed.mir" > "$work/second"
+    chmod 700 "$work/second"
+    "$work/second" < "$work/seed.mir" > "$work/third"
+    cmp "$work/second" "$work/third"
+    "$cc" --unproved --codegen "$work/second" examples/calls.rt -o "$work/calls"
+    "$work/calls"
+    echo "$?"    # 73
+
+The second and third executables were byte-identical on the test host. The
+first generation uses the default Rust backend. The front end still uses
+AnTT. This fixed point covers the MIR compiler only. No assumption about
+the correctness of its generated code follows from byte equality.
+
+This subset accepts scalars through 64 bits, pointer dereferences, numeric
+casts, branches, blocks, loops, direct calls, lexical storage and the system
+operations it needs. It has no static data segments, aggregate types,
+floating point, atomics or standard library support. Use the default backend
+for Sculta-Rattle. It requires less than 32 MiB of decimal input, up to
+2048 functions and 4096 slots per frame. A diagnostic on stderr gives
+three numbers, the reason (also the exit code), offending value and input
+byte offset. See the corresponding fail call in the source. The driver
+stages output privately and only installs a successful ARM64 ELF. Invalid
+input can still trap. No safety or semantic checks are promised.
