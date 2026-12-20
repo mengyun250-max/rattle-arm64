@@ -1,0 +1,184 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The successful allocation tail starts after mprotect. Here the
+-- allocation and the amount of reserved storage are *inputs*, and
+-- register x27 still has an arbitrary caller value. The theorem checks
+-- that this code constructs the correct stack and that _start uses it.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌, ◌<◌
+from std.Bool use false, true
+from std.Path use refl, ◌≡◌
+from A64.Word use W, H, signed_add, wrap
+from A64.Flags use cmp, holds, add_word
+from A64.Decode use MoveR, Offset, Direct, RegOp, CmpImm, SelectX, Return
+from A64.Machine use State, Brk, Svc, Next, put, step, run, compose, chain
+from A64.Frame use Entry, Fits, Tight, overflow, space, at_word, advance, pc_ok
+from A64.Startup use layout, loaded, env, start, handoff, exit7, short_path, null_stack
+
+-- The 0x4000-byte guard precedes 0x19000 bytes of runtime storage.
+abbrev pub protected : Entry → ℕ
+protected e = e.regs 27 - 0x1d000
+
+abbrev pub size : Entry → ℕ
+size e = e.top - e.regs 27 + 0x19000
+
+mod _ (e : Entry) (old_sp prior : ℕ) (apart : e.bias + 0x20000 ≤ protected e) where
+  abbrev pub allocated : State
+  allocated = record {
+    pc = e.bias + 0xc520; sp = wrap (old_sp + W - 48); mem = loaded e; nzcv = e.flags;
+    r = put (put (put (put (put (put (put e.regs 27 (wrap prior)) 6 0x19000)
+        9 (protected e)) 10 (size e)) 23 (e.bias + 0x1c000)) 30 (e.bias + 0xc0b4)) 0 0;
+  }
+
+  abbrev at : State → ℕ → State
+  at s a = record s { pc = e.bias + a }
+
+  abbrev set_reg : State → ℕ → ℕ → ℕ → State
+  set_reg s a n value = record (at s a) { r = put s.r n value }
+
+  abbrev s524 : State
+  s524 = set_reg allocated 0xc524 11 (protected e)
+
+  base : step (env e) allocated ≡ Next s524
+  base =
+      at_word (layout e) allocated 0xc520 (MoveR true 11 9) _ refl refl (omega) refl
+          (rw (advance e 0xc520 (omega)) refl)
+
+  abbrev s528 : State
+  s528 = set_reg s524 0xc528 8 (protected e + 0x4000)
+
+  after_guard : step (env e) s524 ≡ Next s528
+  after_guard =
+      let addr : wrap (protected e + 0x4000) ≡ protected e + 0x4000 = omega (e.reserved, e.lower_half) in
+      at_word (layout e) s524 0xc524 (Offset false 8 11 0x4000) _ refl refl (omega) refl
+          (rw (addr, advance e 0xc524 (omega)) refl)
+
+  abbrev s52c : State
+  s52c = record (at s528 0xc52c) { nzcv = cmp (protected e) 0 }
+
+  test : step (env e) s528 ≡ Next s52c
+  test =
+      at_word (layout e) s528 0xc528 (CmpImm 11 0) _ refl refl (omega) refl
+          (rw (advance e 0xc528 (omega)) refl)
+
+  abbrev s530 : State
+  s530 = set_reg s52c 0xc530 9 e.top
+
+  top : step (env e) s52c ≡ Next s530
+  top =
+      let addr : add_word H (protected e + 0x4000) (size e) false ≡ e.top =
+              omega (e.reserved, e.lower_half) in
+      at_word (layout e) s52c 0xc52c (RegOp false false 9 8 10) _ refl refl (omega) refl
+          (rw (addr, advance e 0xc52c (omega)) refl)
+
+  abbrev s534 : State
+  s534 = set_reg s530 0xc534 8 (e.regs 27)
+
+  limit : step (env e) s530 ≡ Next s534
+  limit =
+      let addr : add_word H (protected e + 0x4000) 0x19000 false ≡ e.regs 27 =
+              omega (e.reserved, e.lower_half) in
+      at_word (layout e) s530 0xc530 (RegOp false false 8 8 6) _ refl refl (omega) refl
+          (rw (addr, advance e 0xc530 (omega)) refl)
+
+  nonnull : holds (cmp (protected e) 0) 0 ≡ false
+  nonnull = grind_qf (e.reserved, e.lower_half)
+
+  abbrev s538 : State
+  s538 = set_reg s534 0xc538 0 e.top
+
+  select_top : step (env e) s534 ≡ Next s538
+  select_top =
+      at_word (layout e) s534 0xc534 (SelectX 0 31 9 0) _ refl refl (omega) refl
+          (rw (nonnull, advance e 0xc534 (omega)) refl)
+
+  abbrev s53c : State
+  s53c = set_reg s538 0xc53c 1 (e.regs 27)
+
+  select_limit : step (env e) s538 ≡ Next s53c
+  select_limit =
+      at_word (layout e) s538 0xc538 (SelectX 1 31 8 0) _ refl refl (omega) refl
+          (rw (nonnull, advance e 0xc538 (omega)) refl)
+
+  abbrev s518 : State
+  s518 = at s53c 0xc518
+
+  epilogue : step (env e) s53c ≡ Next s518
+  epilogue =
+      let to : signed_add (e.bias + 0xc53c) 0x3fffff7 33554432 4 ≡ e.bias + 0xc518 = omega (pc_ok e) in
+      at_word (layout e) s53c 0xc53c (Direct false 0x3fffff7) _ refl refl (omega) refl
+          (rw (to) refl)
+
+  abbrev s51c : State
+  s51c = record (at s518 0xc51c) { sp = wrap old_sp }
+
+  pop : step (env e) s518 ≡ Next s51c
+  pop =
+      let back : wrap (wrap (old_sp + W - 48) + 48) ≡ wrap old_sp = omega in
+      at_word (layout e) s518 0xc518 (Offset false 31 31 48) _ refl refl (omega) refl
+          (rw (back, advance e 0xc518 (omega)) refl)
+
+  abbrev out : State
+  out = at s51c 0xc0b4
+
+  ret : step (env e) s51c ≡ Next out
+  ret =
+      at_word (layout e) s51c 0xc51c (Return 30) _ refl refl (omega) refl
+          refl
+
+  abbrev pub returned : Entry
+  returned = record e { flags = cmp (protected e) 0 }
+
+  pub bounded : (i : ℕ) → s534.r i < W
+  bounded i = grind_qf (e.reg64 i, e.reg64 27, e.lower_half, e.reserved, pc_ok e)
+
+  pub tail : run (env e) 10 allocated ≡ Next (start returned old_sp s534.r bounded refl)
+  tail =
+      compose (env e) 9 _ _ _ base (
+      compose (env e) 8 _ _ _ after_guard (
+      compose (env e) 7 _ _ _ test (
+      compose (env e) 6 _ _ _ top (
+      compose (env e) 5 _ _ _ limit (
+      compose (env e) 4 _ _ _ select_top (
+      compose (env e) 3 _ _ _ select_limit (
+      compose (env e) 2 _ _ _ epilogue (
+      compose (env e) 1 _ _ _ pop (ret)))))))))
+
+  pub success : Fits e → (s : State) × (run (env e) 56 allocated ≡ Svc 0 s) ×
+      (s.pc ≡ e.bias + 0xc134) × (s.r 8 ≡ 94) × (s.r 0 ≡ 7) ×
+      (s.sp ≡ e.top) × (s.r 18 ≡ e.regs 18) × (s.r 22 ≡ wrap old_sp) ×
+      (s.r 27 ≡ e.regs 27) × (s.mem (e.bias + 0x18000) ≡ e.bias + 0xc010)
+  success fits =
+      let proof = exit7 returned old_sp s534.r bounded refl fits (omega) in
+      (proof.0, chain (env e) 10 46 _ _ _ tail proof.1,
+       proof.2, proof.3, proof.4, proof.5, proof.6, proof.7, proof.8, proof.9)
+
+  pub too_small : Tight e → (s : State) × (run (env e) 48 allocated ≡ Brk 0 s) ×
+      (s.pc ≡ e.bias + 0xc540) × (s.sp ≡ e.top - 16)
+  too_small tight =
+      (overflow (handoff returned old_sp s534.r bounded refl),
+       chain (env e) 10 38 _ _ _ tail (short_path returned old_sp s534.r bounded refl tight), refl, refl)
+
+-- Cover all branches to the allocator's common failure exit. The memory
+-- may already include writes by the helper. None are added on this path.
+pub failure : (e : Entry) (s : State) →
+    s.pc ≡ e.bias + 0xc510 → s.r 30 ≡ e.bias + 0xc0b4 →
+    (u : State) × (run (space e) 7 s ≡ Brk 0 u) × (u.pc ≡ e.bias + 0xc540) ×
+    (u.sp ≡ wrap (s.sp + 48)) × (u.r 0 ≡ 0) × (u.r 1 ≡ 0) × (u.mem ≡ s.mem)
+failure e s pc lr =
+    let t = record s { pc = e.bias + 0xc514; r = put s.r 0 0 } in
+    let u = record t { pc = e.bias + 0xc518; r = put t.r 1 0 } in
+    let v = record u { pc = e.bias + 0xc51c; sp = wrap (s.sp + 48) } in
+    let w = record v { pc = e.bias + 0xc0b4 } in
+    let a : step (space e) s ≡ Next t =
+            at_word e s 0xc510 (MoveR true 0 31) _ pc refl (omega) refl
+                (rw (pc, advance e 0xc510 (omega)) refl) in
+    let b : step (space e) t ≡ Next u =
+            at_word e t 0xc514 (MoveR true 1 31) _ refl refl (omega) refl
+                (rw (advance e 0xc514 (omega)) refl) in
+    let c : step (space e) u ≡ Next v =
+            at_word e u 0xc518 (Offset false 31 31 48) _ refl refl (omega) refl
+                (rw (advance e 0xc518 (omega)) refl) in
+    let d : step (space e) v ≡ Next w =
+            at_word e v 0xc51c (Return 30) _ refl refl (omega) refl (rw lr refl) in
+    (record w { pc = e.bias + 0xc540 },
+     compose (space e) 6 _ _ _ a (compose (space e) 5 _ _ _ b (compose (space e) 4 _ _ _ c
+         (compose (space e) 3 _ _ _ d (null_stack e w refl refl)))), refl, refl, refl, refl, refl)

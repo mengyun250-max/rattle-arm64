@@ -3,7 +3,7 @@
 -- initialization, not the loader or the code that allocates the stack.
 from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from native.Bool use eqb, leb
-from std.Bool use true, false, ◌&&◌
+from std.Bool use Bool, true, false, ◌&&◌
 from std.Path use ap, refl, ◌∙◌, ◌≡◌
 from A64.Word use W, H, signed_add, wrap
 from A64.Flags use Flags, cmp, guard_pass, guard_fail
@@ -17,6 +17,7 @@ pub record Entry : Type 0 where
     pub regs : Bank
     pub stack : Bank
     pub flags : Flags
+    pub extra : Bool → ℕ → Bool
     pub page : bias % 16384 ≡ 0
     pub aligned : top % 16 ≡ 0
     pub lower_half : top < H
@@ -26,7 +27,7 @@ pub record Entry : Type 0 where
     pub data64 : (a : ℕ) → stack a < W
 
 abbrev pub area : Bank → Entry → Map
-area words e = record { image = words; base = e.bias; low = e.regs 27; high = e.top }
+area words e = record { image = words; base = e.bias; low = e.regs 27; high = e.top; extra = e.extra }
 
 abbrev pub space : Entry → Map
 space = area image

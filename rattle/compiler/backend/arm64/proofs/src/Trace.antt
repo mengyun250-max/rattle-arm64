@@ -1,0 +1,217 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- A closed execution of the actual contract PIE, including the allocator.
+-- argv = ["/app"], envp = []. These initial conditions and the responses
+-- below are explicit, reproducible inputs, not axioms about Linux.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
+from native.Bool use eqb, leb
+from std.Bool use Bool, false, cond, ◌&&◌, ◌||◌
+from std.Path use refl, ◌≡◌
+from A64.Word use W
+from A64.Machine use Map, State, Result, Bank, put, Svc, Brk, run, forward
+from A64.ContractImage use offset, info, addend, image
+
+abbrev pub bias : ℕ
+bias = 0x4000
+
+abbrev pub sp : ℕ
+sp = 0x80000000
+
+abbrev pub arg : ℕ
+arg = 0x80001000
+
+abbrev pub name : ℕ
+name = 0x7070612f
+
+abbrev pub initial_memory : Bank
+initial_memory a =
+    cond (eqb a sp) 1 (
+    cond (eqb a (sp + 8)) arg (
+    cond (eqb a arg) name (
+    cond (eqb a (bias + 0x4000)) offset (
+    cond (eqb a (bias + 0x4008)) info (
+    cond (eqb a (bias + 0x4010)) addend 0)))))
+
+abbrev pub initial : State
+initial = record {
+    pc = bias + 0xc050; sp = sp;
+    r = λ k. cond (eqb k 18) 0x12345678 0; mem = initial_memory;
+    nzcv = record { n = false; z = false; c = false; v = false };
+}
+
+abbrev range : ℕ → ℕ → ℕ → Bool
+range a start end = leb start a && leb (a + 8) end
+
+-- Each successful mmap makes its new range accessible, mprotect removes
+-- the guard. All other memory outside the process stack is inaccessible.
+abbrev pub memory : ℕ → Map
+memory phase = record {
+    base = bias; image = image; low = sp - 0x4000; high = sp + 0x4000;
+    extra = λ load a.
+        (load && range a bias (bias + 0xc000)) ||
+        range a (bias + 0x18000) (bias + 0x10028000) ||
+        (leb 2 phase && range a 0x20000000 0x20004000) ||
+        (leb 3 phase && range a 0x21000000 0x21004000) ||
+        (leb 5 phase && range a (cond (leb 6 phase) 0x30004000 0x30000000) 0x30820000);
+}
+
+-- A projection is tied back to its exact Svc constructor in each proof.
+-- A fault, breakpoint, wrong immediate or a wrong step count cannot pass.
+abbrev captured : Result → State
+captured (Svc k s) = s
+captured _ = initial
+
+abbrev one : Result
+one = run (memory 0) 50 initial
+
+abbrev s1 : State
+s1 = captured one
+
+pub prlimit : (one ≡ Svc 0 s1) × (s1.pc ≡ bias + 0xc1ac) × (s1.r 8 ≡ 261) ×
+    (s1.r 0 ≡ 0) × (s1.r 1 ≡ 3) × (s1.r 2 ≡ 0) × (s1.r 3 ≡ sp - 112) ×
+    (s1.r 4 ≡ 0) × (s1.r 5 ≡ 0) × (s1.r 18 ≡ 0x12345678)
+prlimit = (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl)
+
+-- Resume only at PC+4. The process is single-threaded. Inputs model
+-- success with an 8 MiB stack limit and zero-filled anonymous mappings.
+abbrev reply : State → ℕ → State
+reply s raw = record (forward s) { r = put s.r 0 raw }
+
+abbrev limits : State
+limits = record (reply s1 0) { mem = put (put s1.mem (sp - 112) 0x800000) (sp - 104) (W - 1) }
+
+abbrev two : Result
+two = run (memory 1) 14 limits
+
+abbrev s2 : State
+s2 = captured two
+
+abbrev Mmap : Result → ℕ → ℕ → Type 0
+Mmap r site length =
+    let s = captured r in
+    (r ≡ Svc 0 s) × (s.pc ≡ bias + site) × (s.r 8 ≡ 222) × (s.r 0 ≡ 0) ×
+    (s.r 1 ≡ length) × (s.r 2 ≡ 3) × (s.r 3 ≡ 0x22) × (s.r 4 ≡ W - 1) ×
+    (s.r 5 ≡ 0) × (s.r 18 ≡ 0x12345678)
+
+pub exit_stack : Mmap two 0xc1e4 16384
+exit_stack = (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl)
+
+abbrev three : Result
+three = run (memory 2) 52 (reply s2 0x20000000)
+
+abbrev s3 : State
+s3 = captured three
+
+pub argument_storage : Mmap three 0xc3d4 30
+argument_storage = (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl)
+
+abbrev four : Result
+four = run (memory 3) 67 (reply s3 0x21000000)
+
+abbrev s4 : State
+s4 = captured four
+
+pub ignore_pipe : (four ≡ Svc 0 s4) × (s4.pc ≡ bias + 0xc480) × (s4.r 8 ≡ 134) ×
+    (s4.r 0 ≡ 13) × (s4.r 1 ≡ sp - 144) × (s4.r 2 ≡ 0) × (s4.r 3 ≡ 8) ×
+    (s4.r 4 ≡ 0) × (s4.r 5 ≡ 0) × (s4.r 18 ≡ 0x12345678) ×
+    (s4.mem (sp - 144) ≡ 1) × (s4.mem (sp - 136) ≡ 0) ×
+    (s4.mem (sp - 128) ≡ 0) × (s4.mem (sp - 120) ≡ 0) ×
+    (s4.mem 0x21000000 ≡ 0x21000018) × (s4.mem 0x21000008 ≡ 0) ×
+    (s4.mem 0x21000010 ≡ 0) × (s4.mem 0x21000018 ≡ name)
+ignore_pipe = (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl,
+               refl, refl, refl, refl, refl, refl, refl, refl)
+
+abbrev five : Result
+five = run (memory 4) 13 (reply s4 0)
+
+abbrev s5 : State
+s5 = captured five
+
+pub stack : Mmap five 0xc4b4 0x81d000
+stack = (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl)
+
+abbrev six : Result
+six = run (memory 5) 11 (reply s5 0x30000000)
+
+abbrev s6 : State
+s6 = captured six
+
+pub protect : (six ≡ Svc 0 s6) × (s6.pc ≡ bias + 0xc4e0) × (s6.r 8 ≡ 226) ×
+    (s6.r 0 ≡ 0x30000000) × (s6.r 1 ≡ 0x4000) × (s6.r 2 ≡ 0) ×
+    (s6.r 3 ≡ 0) × (s6.r 4 ≡ 0) × (s6.r 5 ≡ 0) × (s6.r 18 ≡ 0x12345678)
+protect = (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl)
+
+abbrev seven : Result
+seven = run (memory 6) 57 (reply s6 0)
+
+abbrev final : State
+final = captured seven
+
+pub exit_group : (seven ≡ Svc 0 final) × (final.pc ≡ bias + 0xc134) ×
+    (final.r 8 ≡ 94) × (final.r 0 ≡ 7) × (final.r 6 ≡ 7) ×
+    (final.sp ≡ 0x3081d000) × (final.r 27 ≡ 0x3001d000) ×
+    (final.r 18 ≡ 0x12345678) × (final.r 22 ≡ sp - 96) ×
+    (final.mem (bias + offset) ≡ bias + addend) ×
+    (final.mem (bias + 0x1c000) ≡ bias + 0x1c080) ×
+    (final.mem (bias + 0x1c008) ≡ 0x10000000)
+exit_group = (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl)
+
+-- One theorem pins the entire event sequence to the same executions.
+-- Each run begins with precisely the prior state, modified only by the
+-- specified response and access map. No successful event is skipped.
+pub from_entry :
+    (one ≡ Svc 0 s1) × (s1.r 8 ≡ 261) ×
+    (two ≡ Svc 0 s2) × (s2.r 8 ≡ 222) ×
+    (three ≡ Svc 0 s3) × (s3.r 8 ≡ 222) ×
+    (four ≡ Svc 0 s4) × (s4.r 8 ≡ 134) ×
+    (five ≡ Svc 0 s5) × (s5.r 8 ≡ 222) ×
+    (six ≡ Svc 0 s6) × (s6.r 8 ≡ 226) ×
+    (seven ≡ Svc 0 final) × (final.r 8 ≡ 94) × (final.r 0 ≡ 7) ×
+    (50 + 14 + 52 + 67 + 13 + 11 + 57 ≡ 264)
+from_entry = (prlimit.0, prlimit.2, exit_stack.0, exit_stack.2, argument_storage.0, argument_storage.2,
+              ignore_pipe.0, ignore_pipe.2, stack.0, stack.2, protect.0, protect.2,
+              exit_group.0, exit_group.2, exit_group.3, refl)
+
+-- Selected error returns at the same boundaries. The failure runs share
+-- the previously checked prefixes. None merely checks a non-success exit.
+abbrev failed : Result → State
+failed (Brk k s) = s
+failed _ = initial
+
+abbrev Stops : Result → Type 0
+Stops r =
+    let t = failed r in
+    (r ≡ Brk 0 t) × (t.pc ≡ bias + 0xc540) × (t.r 0 ≡ 0) × (t.r 1 ≡ 0) ×
+    (t.sp ≡ sp - 96) × (t.r 18 ≡ 0x12345678) × (t.mem (bias + offset) ≡ 0)
+
+pub no_exit_stack : Stops (run (memory 1) 11 (reply s2 (W - 12)))
+no_exit_stack = (refl, refl, refl, refl, refl, refl, refl)
+
+pub no_arguments : Stops (run (memory 2) 10 (reply s3 (W - 12)))
+no_arguments = (refl, refl, refl, refl, refl, refl, refl)
+
+pub no_sigaction : Stops (run (memory 3) 8 (reply s4 (W - 1)))
+no_sigaction = (refl, refl, refl, refl, refl, refl, refl)
+
+pub no_stack : Stops (run (memory 4) 15 (reply s5 (W - 12)))
+no_stack = (refl, refl, refl, refl, refl, refl, refl)
+
+abbrev unmap : Result
+unmap = run (memory 5) 10 (reply s6 (W - 13))
+
+abbrev cleanup : State
+cleanup = captured unmap
+
+pub no_protection : (unmap ≡ Svc 0 cleanup) ×
+    (cleanup.pc ≡ bias + 0xc508) × (cleanup.r 8 ≡ 215) ×
+    (cleanup.r 0 ≡ 0x30000000) × (cleanup.r 1 ≡ 0x81d000) ×
+    Stops (run (memory 4) 13 (reply cleanup 0))
+no_protection = (refl, refl, refl, refl, refl, (refl, refl, refl, refl, refl, refl, refl))
+
+-- prlimit64 may fail. The checked-in program then chooses its 8 MiB
+-- fallback and continues to the first mmap with exactly that setting.
+abbrev fallback : Result
+fallback = run (memory 1) 14 (reply s1 (W - 1))
+
+pub no_limit : Mmap fallback 0xc1e4 16384 ×
+    ((captured fallback).mem (bias + 0x1c010) ≡ 0x800000)
+no_limit = ((refl, refl, refl, refl, refl, refl, refl, refl, refl, refl), refl)

@@ -1,17 +1,18 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- Single-threaded EL0 fragment. Code is immutable, data are aligned 8-byte
 -- cells with explicit bounds. A load cannot silently read a missing cell.
-from Prim.Native.Nat use ℕ, bit_xor, suc, zero, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌
+from Prim.Native.Nat use ℕ, bit_xor, bit_and, bit_or, ◌^◌, suc, zero, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌
 from native.Bool use eqb, leb
-from std.Bool use Bool, false, cond, not, beq, ◌&&◌, ◌||◌
+from std.Bool use Bool, false, true, cond, not, beq, ◌&&◌, ◌||◌
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 from A64.Word use W, H, wrap, signed_add
 from A64.Relocation use keep
 from A64.Flags use Flags, holds, arithmetic, add_word, as_bit, cmp
 from A64.Decode use Inst, Bad, Nop, Direct, Conditional, CompareZero, TestBit, Indirect, Return,
-    Page, MoveZ, MoveK, MoveR, Offset, RegOp, CarryOp, CmpImm, Select01, InsertByte, ExtractByte,
-    MaskByte, PairSP, Unscaled, Scaled,
-    ReadFlags, FlipBit29, WriteFlags, Supervisor, Breakpoint, set, decode
+    Page, MoveZ, MoveK, MoveR, Offset, RegOp, CarryOp, SelectX, CondCmp, CmpImm, Select01, InsertByte, ExtractByte,
+    MaskByte, PairSP, SaveSP, AddScaled, Unscaled, Scaled,
+    ReadFlags, FlipBit29, WriteFlags, MoveN, OrHigh, OrRight, SumFlags, Indexed,
+    BytePost, StorePost, Left3, Increment, TestLow, RoundMask, Supervisor, Breakpoint, set, decode
 
 abbrev pub Bank : Type 0
 Bank = ℕ → ℕ
@@ -39,6 +40,7 @@ pub record Map : Type 0 where
     pub base : ℕ
     pub low : ℕ
     pub high : ℕ
+    pub extra : Bool → ℕ → Bool                 -- other mapped cells by load/store
 
 pub data Result : Type 0 where
     Next : State → Result
@@ -48,6 +50,12 @@ pub data Result : Type 0 where
 
 abbrev pub cell : Map → ℕ → Bool
 cell map a = eqb (a % 8) 0 && leb map.low a && leb (a + 8) map.high && leb (a + 8) W
+
+-- Extra permissions describe known data outside the managed stack.
+-- They never bypass alignment, address width, or fetch permission.
+abbrev pub allowed : Map → Bool → ℕ → Bool
+allowed map load a = cell map a ||
+    (eqb (a % 8) 0 && leb (a + 8) W && map.extra load a)
 
 abbrev pub aligned_sp : State → ℕ → Bool
 aligned_sp s n = not (eqb n 31) || eqb (s.sp % 16) 0
@@ -75,7 +83,7 @@ abbrev pub move_pair : Map → State → Bool → ℕ → ℕ → ℕ → Result
 move_pair map s load d e updated =
     let a = cond load s.sp updated in
     let b = wrap (a + 8) in
-    let ok = aligned_sp s 31 && cell map a && cell map b in
+    let ok = aligned_sp s 31 && allowed map load a && allowed map load b in
     let out = record (forward s) { sp = updated } in
     let stored = put (put s.mem a (read s.r d)) b (read s.r e) in
     let loaded = write (write s.r d (s.mem a)) e (s.mem b) in
@@ -83,7 +91,7 @@ move_pair map s load d e updated =
 
 abbrev pub transfer : Map → State → Bool → ℕ → ℕ → ℕ → Result
 transfer map s load d n a =
-    cond (aligned_sp s n && cell map a)
+    cond (aligned_sp s n && allowed map load a)
         (Next (cond load (assign s d (s.mem a))
             (record (forward s) { mem = put s.mem a (read s.r d) }))) Fault
 
@@ -103,6 +111,29 @@ unpack n = record { n = set n 31; z = set n 30; c = set n 29; v = set n 28 }
 
 abbrev pub width : Bool → ℕ → ℕ
 width x value = cond x value (value % 4294967296)
+
+-- Byte transfers use the very same little-endian cells as 64-bit loads.
+-- A store replaces exactly the selected byte. In this fragment mappings
+-- are in complete aligned cells, even on a byte access.
+abbrev pub unit8 : ℕ → ℕ
+unit8 a = 2 ^ (8 * (a % 8))
+
+abbrev pub extract8 : ℕ → ℕ → ℕ
+extract8 x unit = x / unit % 256
+
+abbrev pub insert8 : ℕ → ℕ → ℕ → ℕ
+insert8 x value unit = x % unit + (value % 256 + x / (unit * 256) * 256) * unit
+
+abbrev pub post_byte : Map → State → Bool → ℕ → ℕ → Result
+post_byte map s load d n =
+    let a = read s.r n in
+    let base = a / 8 * 8 in
+    let v = s.mem base in
+    let next = assign s n (wrap (a + 1)) in
+    let u = unit8 a in
+    cond (allowed map load base)
+        (Next (cond load (record next { r = write next.r d (extract8 v u) })
+            (record next { mem = put s.mem base (insert8 v (read s.r d) u) }))) Fault
 
 -- The exception state records the PC of the trapping instruction. No
 -- assumption about kernel services or host exits is included in this model.
@@ -125,18 +156,49 @@ execute map s (Offset sub d n imm) =
     let v = wrap (cond sub (src + W - imm) (src + imm)) in
     Next (cond (eqb d 31) (record (forward s) { sp = v }) (assign s d v))
 execute map s (RegOp sub flags d n m) = compute s sub flags sub d n m
+execute map s (AddScaled d n m) =
+    Next (assign s d (wrap (read s.r n + 8 * read s.r m)))
 execute map s (CarryOp sub flags d n m) = compute s sub flags s.nzcv.c d n m
+execute map s (CondCmp n m flags c) =
+    Next (record (forward s) { nzcv = cond (holds s.nzcv c)
+        (cmp (read s.r n) (read s.r m)) (unpack (flags * 268435456)) })
+execute map s (SelectX d n m c) =
+    Next (assign s d (cond (holds s.nzcv c) (read s.r n) (read s.r m)))
 execute map s (CmpImm n imm) = Next (record (forward s) { nzcv = cmp (base_reg s n) imm })
 execute map s (Select01 d c) = Next (assign s d (cond (holds s.nzcv c) 0 1))
 execute map s (InsertByte d n) = Next (assign s d (read s.r d / 256 * 256 + read s.r n % 256))
 execute map s (ExtractByte d n) = Next (assign s d (read s.r n % 256))
 execute map s (MaskByte d n) = Next (assign s d (read s.r n % 256))
 execute map s (PairSP load d e imm) = move_pair map s load d e (signed_add s.sp imm 64 8)
+execute map s (SaveSP d e imm) =
+    let a = signed_add s.sp imm 64 8 in
+    let b = wrap (a + 8) in
+    let valid = aligned_sp s 31 && allowed map false a && allowed map false b in
+    let data_out = put (put s.mem a (read s.r d)) b (read s.r e) in
+    cond valid (Next (record (forward s) { mem = data_out })) Fault
 execute map s (Unscaled load d n imm) = transfer map s load d n (signed_add (base_reg s n) imm 256 1)
 execute map s (Scaled load d n imm) = transfer map s load d n (wrap (base_reg s n + 8 * imm))
 execute map s (ReadFlags d) = Next (assign s d (pack s.nzcv))
 execute map s (FlipBit29 d n) = Next (assign s d (bit_xor (read s.r n % 4294967296) 0x20000000))
 execute map s (WriteFlags d) = Next (record (forward s) { nzcv = unpack (read s.r d) })
+execute map s (MoveN d i u) = Next (assign s d (W - 1 - i * u))
+execute map s (OrHigh d n) = Next (assign s d (bit_or (read s.r n) 0xffffff0000000000))
+execute map s (OrRight d n m) = Next (assign s d (bit_or (read s.r n) (read s.r m / 1099511627776)))
+execute map s (SumFlags n i) = Next (record (forward s) { nzcv = arithmetic H (base_reg s n) i false })
+execute map s (Indexed d n m) = transfer map s true d n (wrap (base_reg s n + 8 * read s.r m))
+execute map s (BytePost load d n) = post_byte map s load d n
+execute map s (StorePost d n) =
+    let a = read s.r n in
+    cond (allowed map false a)
+        (Next (record (assign s n (wrap (a + 8))) { mem = put s.mem a (read s.r d) })) Fault
+execute map s (Left3 d n) = Next (assign s d (wrap (read s.r n * 8)))
+execute map s (Increment d n m c) =
+    Next (assign s d (cond (holds s.nzcv c) (read s.r n) (wrap (read s.r m + 1))))
+execute map s (TestLow n) =
+    Next (record (forward s) {
+        nzcv = record { n = false; z = eqb (read s.r n % 2) 0; c = false; v = false };
+    })
+execute map s (RoundMask d n) = Next (assign s d (bit_and (read s.r n) 0x7fffffffff0))
 execute map s (Supervisor k) = Svc k s
 execute map s (Breakpoint k) = Brk k s
 

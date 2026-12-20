@@ -446,7 +446,7 @@ abbrev pub inputs : (a b : ℕ) → a < W → b < W → Entry
 inputs a b ha hb = record {
     bias = 0x4000; top = 0x20080;
     regs = λ i. cond (eqb i 0) a (cond (eqb i 1) b 0x20000);
-    stack = λ _. 0; flags = record { n = false; z = true; c = false; v = true };
+    stack = λ _. 0; extra = λ _ _. false; flags = record { n = false; z = true; c = false; v = true };
     page = refl; aligned = refl; lower_half = omega; reserved = omega; separate = omega;
     reg64 = λ i. grind_qf; data64 = λ _. omega;
 }

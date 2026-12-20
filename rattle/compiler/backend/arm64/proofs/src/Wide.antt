@@ -442,7 +442,7 @@ inputs x y a b = record {
     bias = 0x4000; top = 0x30090;
     regs = λ i. cond (eqb i 0) (x % W) (cond (eqb i 1) (x / W)
         (cond (eqb i 2) (y % W) (cond (eqb i 3) (y / W) 0x30000)));
-    stack = λ _. 0; flags = record { n = false; z = true; c = false; v = false };
+    stack = λ _. 0; extra = λ _ _. false; flags = record { n = false; z = true; c = false; v = false };
     page = refl; aligned = refl; lower_half = omega; reserved = omega; separate = omega;
     reg64 = λ i. grind_qf; data64 = λ _. omega;
 }
