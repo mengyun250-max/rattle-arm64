@@ -213,7 +213,7 @@ def survey(helper, work, source, main):
     if plan.startswith("L.missing "):
         return int(plan.split()[1])
     if plan == "L.exhausted":
-        raise ValueError("reachability limit of 2048 function instances exceeded")
+        raise ValueError("reachability limit of 8192 function instances exceeded")
     if not plan.startswith("L.visits "):
         raise ValueError(f"unknown reachability result: {plan[:100]}")
     entries = re.findall(r"\((record \{id = \d+; generic_args = .*?\}), (\d+)\)", plan)

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // The checker returns a permutation. All pages use the *same* order,
 // including retries after an individual normalization hit its work limit.
-use crate::{Buffer, CAP, NAME, ORDER, OUTPUT, REPLY, TOTAL, add, append, buffer,
+use crate::{Buffer, CAP, MAX_FUNCTIONS, NAME, ORDER, OUTPUT, REPLY, TOTAL, add, append, buffer,
     byte, decimal, digits, error, evidence, find, literal, load, matches, number,
     ptr, report, send, set, text, value};
 use crate::channel::{Worker, idle, start, get, finish};
@@ -13,7 +13,7 @@ pub fn order(p: *mut u8, n: usize) -> usize {
     let mut count = 0usize;
     let mut i = 10usize;
     while !matches(s, i, n, b"[])") {
-        if count >= 2048 || !matches(s, i, n, b"(record {id = ") { return 0; }
+        if count >= MAX_FUNCTIONS || !matches(s, i, n, b"(record {id = ") { return 0; }
         let from = i + 1;
         i += 14;
         let id = digits(s, i, n);
@@ -29,7 +29,7 @@ pub fn order(p: *mut u8, n: usize) -> usize {
         if depth != 0 || !matches(s, i, n, b", ") { return 0; }
         let j = digits(s, i + 2, n);
         let index = value(s, i + 2, j);
-        if index >= 2048 || !matches(s, j, n, b") \xe2\x88\xb7 ") { return 0; }
+        if index >= MAX_FUNCTIONS || !matches(s, j, n, b") \xe2\x88\xb7 ") { return 0; }
         let key = ORDER + 2 * index;
         if load(p, key) != 0 { return 0; }
         set(p, key, REPLY + from);

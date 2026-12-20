@@ -8,6 +8,7 @@ use crate::layout::{Kind, Layouts, Shape, Tag};
 use std::collections::BTreeMap;
 pub type Res<T> = Result<T, String>;
 pub const MAX_ARGS: usize = 256;
+const MAX_FUNCTIONS: u64 = 8192;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Ty(pub u16);
@@ -520,6 +521,9 @@ pub fn decode(words: &[u64]) -> Res<Program> {
         return Err("unsupported MIR wire version".into());
     }
     let main = s.n()?;
+    if main >= MAX_FUNCTIONS {
+        return Err("invalid main function index".into());
+    }
     let mut statics = Vec::new();
     for index in 0..s.count()? {
         let writable = match s.n()? {
@@ -535,7 +539,11 @@ pub fn decode(words: &[u64]) -> Res<Program> {
     }
     s.3 = statics;
     let mut functions = BTreeMap::new();
-    for _ in 0..s.count()? {
+    let count = s.count()?;
+    if count as u64 > MAX_FUNCTIONS {
+        return Err(format!("too many functions, maximum {MAX_FUNCTIONS}"));
+    }
+    for _ in 0..count {
         match s.n()? {
             1 => {}
             996 => {
@@ -549,11 +557,18 @@ pub fn decode(words: &[u64]) -> Res<Program> {
                     "missing or unspecializable function from item {id} ({name:?})"
                 ));
             }
-            998 => return Err("reachability limit of 2048 function instances exceeded".into()),
+            998 => {
+                return Err(format!(
+                    "reachability limit of {MAX_FUNCTIONS} function instances exceeded"
+                ));
+            }
             997 => return Err("could not resolve static initializers in the library index".into()),
             _ => return Err("unsupported MIR definition".into()),
         }
         let id = s.n()?;
+        if id >= MAX_FUNCTIONS {
+            return Err(format!("invalid function index {id}"));
+        }
         if s.n()? != 0 {
             return Err(format!("generic function {id} requires specialization"));
         }
@@ -612,7 +627,7 @@ mod tests {
         let missing = decode(&[4, 0, 0, 1, 996, 31, 3, 102, 111, 111]).unwrap_err();
         assert!(missing.contains("item 31") && missing.contains("foo"));
         assert!(decode(&[4, 0, 0, 1, 996, 31, 3, 102]).is_err());
-        assert!(decode(&[4, 0, 0, 1, 998]).unwrap_err().contains("2048"));
+        assert!(decode(&[4, 0, 0, 1, 998]).unwrap_err().contains("8192"));
     }
     #[test]
     fn checks_header_and_truncation() {

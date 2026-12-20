@@ -28,6 +28,9 @@ const RO_SIZE: usize = 11;
 const RW_SIZE: usize = 12;
 const STATIC_COUNT: usize = 13;
 const MAX_ARGS: usize = 256;
+// Slots 0..8191 are reserved for functions. Internal branch labels
+// start at MAX_FUNCTIONS and are checked against PATCH - LABEL.
+const MAX_FUNCTIONS: usize = 8192;
 const LOCAL: usize = 512;
 const STACK: usize = 4608;
 const HOME: usize = 8192;
@@ -1749,7 +1752,7 @@ fn expression(p: *mut u8, dst: usize) {
     else if tag == 30 { select_variant(p, arg(p, 10)); }
     else if tag == 60 {
         let id = next(p);
-        if id >= 2048 { fail(p, 79, id); }
+        if id >= MAX_FUNCTIONS { fail(p, 79, id); }
         branch(p, 0xd2800009, id);
         emit(p, 0);
     } else if tag == 10 { mem(p, place(p, 0), true); }
@@ -1832,7 +1835,7 @@ fn call(p: *mut u8, indirect: bool) {
     else { id = next(p); }
     let count = next(p);
     if count > MAX_ARGS { fail(p, 32, count); }
-    if id >= 2048 { fail(p, 32, id); }
+    if id >= MAX_FUNCTIONS { fail(p, 32, id); }
     let mut space = 0usize;
     let mut base = 31usize;
     if count > 8 {
@@ -1957,7 +1960,7 @@ fn function(p: *mut u8, main_id: usize) {
     let tag = next(p);
     if tag != 1 { fail(p, 35, tag); }
     let id = next(p);
-    if id >= 2048 || next(p) != 0 { fail(p, 36, id); }
+    if id >= MAX_FUNCTIONS || next(p) != 0 { fail(p, 36, id); }
     let result = ty(p);
     put(p, RESULT, result);
     let args = next(p);
@@ -2073,11 +2076,11 @@ fn main() -> u8 {
     let version = next(p);
     if version != 4 { fail(p, 40, version); }
     let entry = next(p);
-    if entry >= 2048 { fail(p, 41, entry); }
+    if entry >= MAX_FUNCTIONS { fail(p, 41, entry); }
     objects(p);
     let count = next(p);
-    if count == 0 || count > 2048 { fail(p, 43, count); }
-    put(p, NEXT_LABEL, 2048);
+    if count == 0 || count > MAX_FUNCTIONS { fail(p, 43, count); }
+    put(p, NEXT_LABEL, MAX_FUNCTIONS);
     entry_inputs(p);
     branch(p, 0x94000000, entry);
     imm(p, 8, 93);

@@ -59,7 +59,7 @@ If you move the binary, set `RATTLE_A64_ROOT` to this directory.
   by address. Floating conversions to or from these types, saturating
   128-bit arithmetic and 128-bit atomic operations remain unsupported.
 - Reachability and monomorphization for direct calls and statically resolved
-  methods, including array destructors. The worklist stops at 2048 instances.
+  methods, including array destructors. The worklist stops at 8192 instances.
   Function pointers can be taken and called via the internal convention.
   [Trait objects](examples/dyn.rt) support borrowing distinct implementations
   at one call site. [Mutable receivers](examples/dyn_mut.rt) also support
@@ -147,7 +147,7 @@ and switches to the selected implementation, trapping on an unexpected
 index. The internal representation cannot be exchanged with foreign
 vtables or dynamically loaded code.
 
-Each distinct descriptor takes one of the 2048 function slots. The same
+Each distinct descriptor takes one of the 8192 function slots. The same
 index is used for the standalone and paged MIR encoders. Sites with a
 dynamic method or layout query reserve one extra machine word in their
 frame. A method must have statically known extra generic arguments.
@@ -568,7 +568,7 @@ produced an executable matching the 11 OBJ cases and error test above.
 Its file layout and instruction sequences differ from the default backend.
 
 The Rattle compiler reserves a 192 MiB anonymous mapping and touches pages
-as needed. It accepts less than 32 MiB of decimal input, up to 2048 functions
+as needed. It accepts less than 32 MiB of decimal input, up to 8192 functions
 and 4096 eight-byte slots per frame. Text, read-only data and writable data
 each have a 16 MiB address range. Type descriptors for local layouts are
 reused between functions. Anonymous mapping, instruction cache behavior
@@ -654,7 +654,12 @@ Allow several GiB for the checker. In addition to the main driver,
 the staging tool reserves 304 MiB of virtual address space. The index
 is limited to 131072 items. Library terms together, application IR,
 each query and each answer must each fit in 64 MiB. The final MIR
-must fit in 32 MiB. The reference survey limit is 2048 function instances.
+must fit in 32 MiB. The reference survey limit is 8192 function instances.
+Use `python3 tests/function-limit.py path/to/rattle-aarch64 path/to/rattle-a64-seed`
+to exercise a forward call to the last slot and the three rejected overflow
+cases in both backends. This small synthetic MIR test isolates the index
+limit. Source-level programs can reach the normalization and memory limits
+before reaching that many instances.
 The native mode does not persist intermediate results.
 Sculta-Rattle e6a02c60fc92 produced 1,416 function instances using 1,363
 precomputed library items. On the Linux AArch64 development host both
