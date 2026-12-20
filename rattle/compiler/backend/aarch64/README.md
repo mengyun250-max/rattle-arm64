@@ -190,6 +190,17 @@ The three test programs return 46, 80 and 42 on both backends.
 The negative cases reject a missing implementation and a hidden field,
 preserving the existing executable.
 
+## Compiler crate check
+
+From this directory in a complete source checkout, run
+`bash tests/compiler-limits.sh "$bundle/bin/rattle-native"`. This passes
+the upstream `compiler/limits/src/lib.rt` and its module tree to the port
+unchanged, then executes a program using `CompilationConfig`. It checks
+the default, zero and maximum depths, including saturating multiplication.
+The bridge accepts the crate's original `targets` attribute as metadata.
+It checks source bodies but emits code only for reachable functions.
+This does not build the full upstream driver or validate its proofs.
+
 ## Optional Sculta-Rattle kernel check
 
 With an existing trusted Sculta-Rattle source tree and reference CLI, run

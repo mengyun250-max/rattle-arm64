@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: Apache-2.0
+use limits::CompilationConfig;
+
+fn main() -> u8 {
+    let default = CompilationConfig::default();
+    if default.max_type_depth() != 128 { return 4; }
+    if default.max_held_types() != 65536 { return 5; }
+    if CompilationConfig::new(0).max_held_types() != 512 { return 6; }
+    if CompilationConfig::new(u32::MAX).max_held_types() != u32::MAX { return 7; }
+    if !default.is_same(CompilationConfig::new(128)) { return 8; }
+    61
+}
