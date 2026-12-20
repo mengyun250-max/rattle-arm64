@@ -78,3 +78,17 @@ The full application and its standard-library calls are outside this check.
 ELF 程序。请只编译可信源码，并显式传入 `--unproved`。目前可运行的范围
 以 `examples/` 和 `tests/smoke.sh` 为准。原版 Sculta-Rattle、完整标准库、
 编译器自举和 ARM 机器码证明仍待完成。
+
+## Distributing a Linux ARM64 build
+
+From a clean checkout, after building the matching driver and AnTT on
+AArch64, run the following with Python 3.11+, Cargo and Rust on PATH.
+
+    python3 tools/package.py target/release/rattle-aarch64 "$ANTT" /tmp/dist
+
+This collects the native executables, source mounts, port code, examples and
+third-party notices. The tarball includes SHA256SUMS. Extract it on a Linux
+filesystem and run bin/rattle-aarch64. No host Rust installation is needed
+to use the bundled compiler. The host binaries use glibc. This is a CLI
+distribution for Linux, including a Linux environment on an Android device.
+It contains no Android app or system-wide changes.

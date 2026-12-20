@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""Build a relocatable Linux AArch64 bundle from a clean, built checkout."""
+import argparse
+import gzip
+import hashlib
+import io
+import os
+from pathlib import Path
+import re
+import subprocess
+import tarfile
+import tomllib
+
+backend = Path(__file__).resolve().parents[1]
+root = backend.parents[3]
+parser = argparse.ArgumentParser()
+parser.add_argument("driver", type=Path)
+parser.add_argument("antt", type=Path)
+parser.add_argument("output", type=Path)
+args = parser.parse_args()
+
+def output(*cmd, cwd=root):
+    return subprocess.check_output(cmd, cwd=cwd, text=True).strip()
+
+version = tomllib.loads((backend/"Cargo.toml").read_text())["package"]["version"]
+tag = f"rattle-aarch64-{version}-linux-arm64"
+commit = output("git", "rev-parse", "HEAD")
+files = {}
+
+def add(name, value, executable=False):
+    files[str(name)] = (value, executable)
+
+def include_tree(path, prefix, predicate):
+    # Materialize symlinks in the project's mount tree. A distribution is
+    # self-contained and doesn't need symlink support on shared storage.
+    for directory, dirs, names in os.walk(path, followlinks=True):
+        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d not in ("target", "__pycache__"))
+        for name in sorted(names):
+            file = Path(directory)/name
+            if predicate(file):
+                add(Path(prefix)/file.relative_to(path), file, file.suffix in (".sh", ".py"))
+
+for exe in (args.driver, args.antt):
+    head = exe.read_bytes()[:20]
+    if head[:6] != b"\x7fELF\x02\x01" or head[18:20] != b"\xb7\0":
+        raise SystemExit(f"expected AArch64 Linux binaries: {exe}")
+if not output(str(args.driver.absolute()), "--version").startswith("rattle-aarch64 " + version + " "):
+    raise SystemExit("driver version differs from Cargo.toml")
+
+add("bin/antt",args.antt,True)
+add("libexec/rattle-aarch64",args.driver,True)
+add("bin/rattle-aarch64",b'''#!/bin/sh
+set -eu
+base=$(dirname "$(dirname "$(readlink -f "$0")")")
+export RATTLE_A64_ROOT="$base/rattle/compiler/backend/aarch64"
+export ANTT="$base/bin/antt"
+exec "$base/libexec/rattle-aarch64" "$@"
+''',True)
+for tree in ["rattle/antt/lib", "rattle/reference", "rattle/logic/semantics", "rattle/logic/guarantees/typecheck"]:
+    include_tree(root/tree, tree, lambda f: f.suffix==".antt" or f.name=="antt-project.json")
+for rel in output("git","ls-files",cwd=backend).splitlines():
+    file=backend/rel
+    if file.suffix in {".md",".lock",".toml",".rt",".rs",".antt",".sh",".py",".json"}:
+        add(file.relative_to(root),file,file.suffix in (".sh",".py"))
+        if rel.startswith("examples/"):
+            add(rel,file)
+add("PORT.md", backend/"README.md")
+add("REVISION", (commit+"\n").encode())
+add("README.txt", f"""Rattle ARM64 {version} · Linux AArch64 / glibc
+Experimental unproved target. Trusted source files only.
+Source https://github.com/mengyun250-max/rattle-arm64/tree/{commit}
+Includes AnTT and reference modules. No network, Cargo or Git needed to run.
+Extract to an executable Linux filesystem. From this folder run
+
+  ./bin/rattle-aarch64 --unproved examples/calls.rt -o ./calls
+  ./calls
+  echo "$?"    # 73
+  ./bin/rattle-aarch64 --unproved examples/echo.rt -o ./echo
+  printf 'Rattle ARM64\\n' | ./echo
+
+仅适用于 Linux ARM64 glibc 环境。请解压到可执行的 Linux 目录。
+使用 --unproved 编译可信源码。完整标准库、编译器自举与 ARM 指令证明尚未完成。
+详见 PORT.md 和 rattle/compiler/backend/aarch64/。
+""".encode())
+
+def notice(path):
+    return path.name.upper().startswith(("LICENCE","LICENSE","UNLICENSE","COPYRIGHT","COPYING","AUTHORS","NOTICE"))
+
+for f in ["LICENSE","NOTICE","antt/NOTICE.md","antt/LICENSE","rattle/LICENSE","rattle/NOTICE"]:
+    add(f,root/f)
+for tree in ["rattle/third_party","rattle/library/third_party","antt/third_party"]:
+    include_tree(root/tree,tree,notice)
+registry=Path(os.environ.get("CARGO_HOME",Path.home()/".cargo"))/"registry/src"
+packages=output("cargo","tree","-p","antt","--locked","--offline","--prefix","none","--format","{p}", cwd=root/"antt")
+for name,vers in set(re.findall(r"^([\w-]+) v(\S+)(?: \(\*\))?$",packages,re.MULTILINE)):
+    crate=f"{name}-{vers}"
+    folder=next(registry.glob("*/"+crate))
+    include_tree(folder,"notices/crates/"+crate,notice)
+    if not any(k.startswith("notices/crates/"+crate+"/") for k in files):
+        raise SystemExit(f"missing license for {crate}")
+rust=Path(output("rustc","--print","sysroot"))/"share/doc/rust/COPYRIGHT-library.html"
+add("notices/rust/"+rust.name,rust)
+
+def write_entry(tar,path,data,mode):
+    info=tarfile.TarInfo(tag+"/"+path)
+    info.size=len(data)
+    info.mode=mode
+    info.mtime=0
+    tar.addfile(info,io.BytesIO(data))
+
+args.output.mkdir(parents=True,exist_ok=True)
+artifact=args.output/(tag+".tar.gz")
+with artifact.open("wb") as file, gzip.GzipFile(filename="",mode="wb",fileobj=file,mtime=0,compresslevel=5) as zipfile:
+    with tarfile.open(mode="w|", fileobj=zipfile) as tar:
+        manifest=[]
+        for path,(part,mode) in sorted(files.items()):
+            data=part if isinstance(part,bytes) else part.read_bytes()
+            manifest.append(hashlib.sha256(data).hexdigest()+"  "+path+"\n")
+            write_entry(tar,path,data,0o755 if mode else 0o644)
+        write_entry(tar,"SHA256SUMS","".join(manifest).encode(),0o644)
+digest=hashlib.sha256(artifact.read_bytes()).hexdigest()
+artifact.with_name(artifact.name+".sha256").write_text(digest+"  "+artifact.name+"\n")
+print(artifact, artifact.stat().st_size, digest)
