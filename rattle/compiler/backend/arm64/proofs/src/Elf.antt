@@ -52,17 +52,24 @@ load f len i perms start disk mem =
 
 -- All seven program headers are accounted for. There is no interpreter
 -- or fourth mapping. The stack request is non-executable.
-abbrev pub shape : Bank → ℕ → ℕ → ℕ → Bool
-shape f len start data_at =
+abbrev pub layout_at : Bank → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bool
+layout_at f len start code_at data_at writable mapped =
     header f start &&
     eqb (kind f 0) 6 && eqb (pos f 0) 64 && eqb (filesz f 0) (7 * 56) &&
-    load f len 1 4 0 0xc000 0xc000 &&
-    load f len 2 5 0xc000 (data_at - 0xc000) (data_at - 0xc000) &&
-    load f len 3 6 data_at 0x4000 0x10010000 &&
+    leb 0x4000 code_at && load f len 1 4 0 code_at code_at &&
+    load f len 2 5 code_at (data_at - code_at) (data_at - code_at) &&
+    load f len 3 6 data_at writable mapped && leb 0x4000 writable &&
+    eqb (writable % 16384) 0 && eqb (mapped % 16384) 0 &&
+    leb (data_at + mapped) 18446744073709551616 &&
     eqb (kind f 4) 2 && eqb (flags f 4) 4 && eqb (va f 4) 0x208 &&
     eqb (pos f 4) 0x208 && eqb (filesz f 4) 0xa0 && eqb (memsz f 4) 0xa0 &&
     eqb (kind f 5) 0x6474e551 && eqb (flags f 5) 6 && eqb (kind f 6) 4 &&
-    leb 0xc000 start && leb (start + 4) data_at && eqb (start % 4) 0
+    leb code_at start && leb (start + 4) data_at && eqb (start % 4) 0
+
+-- Small examples use three read-only pages. An application may have
+-- additional .rodata pages before its executable segment.
+abbrev pub shape : Bank → ℕ → ℕ → ℕ → Bool
+shape f len start data_at = layout_at f len start 0xc000 data_at 0x4000 0x10010000
 
 abbrev pub address : Bank → ℕ → ℕ
 address f a = pos f 2 + (a - va f 2)

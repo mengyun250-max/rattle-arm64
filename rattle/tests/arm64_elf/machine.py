@@ -72,7 +72,7 @@ WIDE_TABLES = (
 CASES = {
     "contract": Case(
         "contract", "arm64_contract", 0xc050,
-        ((0xc010, 0xc044), (0xc050, 0xc138), (0xc140, 0xc544)),
+        ((0xc010, 0xc044), (0xc050, 0xc13c), (0xc140, 0xc544)),
         ((0x10, 0x10000, "A64.Loader"), (0x218, 1, "A64.Loader"),
          (0xc02c, 32, "A64.Literal"), (0xc020, 1, "A64.Frame"),
          (0xc128, 1, "A64.Frame"), (0xc134, 32, "A64.Body"),
@@ -177,7 +177,7 @@ def words(elf, case):
         off = mapped(va, size, perms)
         return elf[off:off + size]
 
-    # In these three PIEs p_offset equals p_vaddr. Preserve the actual
+    # In these PIEs p_offset equals p_vaddr. Preserve the actual
     # file offsets for an independent ELF header and mapping proof in AnTT.
     result = {i: block(i, 4, 4) for i in range(0, 0x1c8, 4)}
     for i in range(0x208, 0x2a8, 4):
@@ -188,12 +188,14 @@ def words(elf, case):
             result[pc] = block(pc, 4, 5)
     if len(dynamic) != 1:
         raise ValueError("expected one PT_DYNAMIC")
-    # Extract every Elf64_Rela consumed by _start, including its type.
-    count, data_at, span = {"contract": (1, 0x18000, 16), "minimum": (2, 0x18000, 32),
-                            "wide": (43, 0x20000, 0x700)}[case.name]
     va, off, size = dynamic[0]
     if not 0 < size <= 4096 or size % 16 or mapped(va, size, 4) != off:
         raise ValueError("invalid PT_DYNAMIC mapping")
+    if case.name == "startup":
+        return Image(len(elf), result)
+    # Extract every Elf64_Rela consumed by _start, including its type.
+    count, data_at, span = {"contract": (1, 0x18000, 16), "minimum": (2, 0x18000, 32),
+                            "wide": (43, 0x20000, 0x700)}[case.name]
     tags = {}
     for tag, val in struct.iter_unpack("<QQ", block(va, size, 4)):
         if tag == 0:
@@ -270,7 +272,7 @@ def antt_report(*args):
 def expect_mismatch(src, module):
     # Recheck only the named theorem file with its full import closure.
     # A crash, timeout, parse failure, or an unrelated rejection is not evidence.
-    path = src / (module.rsplit(".", 1)[-1] + ".antt")
+    path = src / ("Lib.antt" if "." not in module else module.rsplit(".", 1)[-1] + ".antt")
     proc = antt_report(str(path))
     result = json.loads(proc.stdout)
     failures = [row["name"] for row in result.get("declarations", [])
@@ -362,6 +364,51 @@ INSTANCE_CAPTION = "One verdict MIR file and one instruction from the correspond
 
 def literal_table(mir, instruction):
     return render_mir({"candidate": mir, "instruction": instruction}, INSTANCE_CAPTION)
+
+
+STARTUP_REQUIRED = {
+    "A64Startup": {"layout", "backed", "launcher", "helper", "traps",
+                   "launcher_step", "helper_step", "call_helper", "after_main"},
+    "A64Startup.Image": {"file", "length", "image"},
+}
+
+
+def verify_startup(path, work, report, negative):
+    """Instantiate the register and exit proofs on a Rattle application."""
+    if report and report.exists() and path.samefile(report):
+        raise ValueError("report must not replace an input")
+    elf = path.read_bytes()
+    if len(elf) < 64:
+        raise ValueError("short ELF header")
+    start, = struct.unpack_from("<Q", elf, 24)
+    if start % 4 or start + 0x4f4 > len(elf):
+        raise ValueError("invalid startup location")
+    ranges = ((start, start + 0xec), (start + 0xf0, start + 0x4f4))
+    case = Case("startup", "", start, ranges, (), "")
+    code = words(elf, case)
+    src = project_files(PROJECT / "startup", work / "startup")
+    table = render(code, case)
+    (src / "Image.antt").write_text(table, encoding="utf-8")
+    result = check_tree(src, STARTUP_REQUIRED)
+    print(f"AnTT accepted 316 startup instruction sites at entry {start:#x}, x18 and the exit ABI")
+    rejected = []
+    if negative:
+        # Former backend's LDRB W18,[X15]. This changes the helper only.
+        offset = start + 0xf0
+        code.words[offset] = (0x394001f2).to_bytes(4, "little")
+        (src / "Image.antt").write_text(render(code, case), encoding="utf-8")
+        failures = expect_mismatch(src, "A64Startup")
+        if "helper" not in failures:
+            raise ValueError("expected x18 violation in helper")
+        rejected.append(dict(offset=offset, replacement=0x394001f2, failures=failures))
+        print("AnTT rejected LDRB W18,[X15] in the actual helper slice")
+    if report:
+        result["arm64_startup"] = dict(
+            entry=start, sha256=hashlib.sha256(elf).hexdigest(), file_size=len(elf),
+            instruction_words=316, text_ranges=ranges, rejected_mutations=rejected,
+            antt_image_sha256=hashlib.sha256(table.encode()).hexdigest(),
+        )
+        publish(report, result)
 
 
 def check_types():
@@ -567,8 +614,8 @@ def verify(inputs, work, report=None, negative=False, mir_dir=None, crate_dir=No
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--case", choices=[*CASES, "literal", "contracts", "all"], default="contract",
-                        help="select a program, a byte literal, both source contracts, or all three")
+    parser.add_argument("--case", choices=[*CASES, "startup", "literal", "contracts", "all"], default="contract",
+                        help="check a program, an application startup, a literal, both contracts, or all three")
     inputs_group = parser.add_mutually_exclusive_group()
     inputs_group.add_argument("--elf", type=Path, help="read this already built PIE, never execute it")
     inputs_group.add_argument("--elf-dir", type=Path, help="read PIEs named contract, minimum, wide")
@@ -599,6 +646,12 @@ def main():
         return
     if args.literal_mir:
         parser.error("--literal-mir requires --case literal")
+    if args.case == "startup":
+        if not args.elf:
+            parser.error("--case startup requires --elf")
+        with tempfile.TemporaryDirectory() as tmp:
+            verify_startup(args.elf, Path(tmp), args.report, args.negative)
+        return
     if args.sdk and (args.sdk / "bin/antt").is_file():
         os.environ.setdefault("ANTT", str((args.sdk / "bin/antt").resolve()))
     cases = CASES.values() if refinement else [CASES[args.case]]

@@ -1,0 +1,106 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Check the _start and allocator slices of a Rattle-generated application
+-- at its own ELF entry. No assumption about a particular main function.
+pub mod Image
+from Image use file, length, image
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌*◌, ◌-◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb
+from std.Bool use true, ◌&&◌
+from std.Path use ap, refl, ◌≡◌, ◌∙◌
+from A64.Elf use read64, va, filesz, memsz, layout_at, readable, address
+from A64.Word use W, wrap, signed_add
+from A64.Machine use Map, State, Result, Next, Svc, step, fetch, execute, put, run, compose
+from A64.Decode use Inst, decode, Direct, MoveZ, MaskByte, Supervisor, Breakpoint
+from A64.Platform use scan, checked, observed, preserve
+
+abbrev pub start : ℕ
+start = read64 file 24
+
+pub layout : (layout_at file length start (va file 2) (va file 3) (filesz file 3) (memsz file 3) ≡ true) ×
+    (start + 0x4f4 ≤ va file 3) × (start % 4 ≡ 0)
+layout = (refl, omega, refl)
+
+pub backed : (a : ℕ) → start ≤ a → a + 4 ≤ start + 0x4f4 →
+    (address file a ≡ a) × (readable file length a ≡ true) × (image a ≡ file a)
+backed a lo hi =
+    let offset : address file a ≡ a = omega in
+    let read : readable file length a ≡ true = grind_qf in
+    (offset, read, rw (read, offset) refl)
+
+-- Skip only the single padding word immediately before the helper.
+pub launcher : scan image start 59 ≡ true
+launcher = refl
+
+pub helper : scan image (start + 0xf0) 257 ≡ true
+helper = refl
+
+pub traps : (decode (image (start + 0xe8)) ≡ Breakpoint 0) ×
+    (decode (image (start + 0x4f0)) ≡ Breakpoint 0)
+traps = (refl, refl)
+
+abbrev pub mapped : Map → Map
+mapped m = record m { image = image }
+
+abbrev pub Valid : Map → Type 0
+Valid m = (m.base % 16384 ≡ 0) × (m.base + (start + 0x4f4) ≤ W)
+
+pub fetched : (m : Map) → Valid m → (a : ℕ) → a % 4 ≡ 0 → a + 4 ≤ start + 0x4f4 →
+    fetch (mapped m) (m.base + a) ≡ decode (image a)
+fetched m valid a aligned bound =
+    let ok : eqb ((m.base + a) % 4) 0 && leb m.base (m.base + a) && leb (m.base + a + 4) W ≡ true =
+        grind_qf (valid.0, valid.1) in
+    let relative : m.base + a - m.base ≡ a = omega in
+    rw (ok, relative) refl
+
+pub safe : (m : Map) (s : State) → Valid m → (base n i : ℕ) →
+    scan image base n ≡ true → i < n → base % 4 ≡ 0 → base + 4 * n ≤ start + 0x4f4 →
+    s.pc ≡ m.base + (base + 4 * i) → observed s (step (mapped m) s) ≡ s.r 18
+safe m s v base n i pass bound align end pc =
+    let word = ap (fetch (mapped m)) pc ∙ fetched m v (base + 4 * i) (omega) (omega) in
+    ap (λ op. observed s (execute (mapped m) s op)) word ∙
+        preserve (mapped m) s (decode (image (base + 4 * i))) (checked image base n i bound pass)
+
+pub launcher_step : (m : Map) (s : State) → Valid m → (i : ℕ) → i < 59 →
+    s.pc ≡ m.base + (start + 4 * i) → observed s (step (mapped m) s) ≡ s.r 18
+launcher_step m s v i bound = safe m s v start 59 i launcher bound refl (omega)
+
+pub helper_step : (m : Map) (s : State) → Valid m → (i : ℕ) → i < 257 →
+    s.pc ≡ m.base + (start + 0xf0 + 4 * i) → observed s (step (mapped m) s) ≡ s.r 18
+helper_step m s v i bound = safe m s v (start + 0xf0) 257 i helper bound refl (omega)
+
+at : (m : Map) → Valid m → (s : State) (a : ℕ) (op : Inst) (out : Result) →
+    s.pc ≡ m.base + a → a % 4 ≡ 0 → a + 4 ≤ start + 0x4f4 → decode (image a) ≡ op →
+    execute (mapped m) s op ≡ out → step (mapped m) s ≡ out
+at m v s a op out pc align bound dec exec =
+    ap (execute (mapped m) s) (ap (fetch (mapped m)) pc ∙ fetched m v a align bound ∙ dec) ∙ exec
+
+abbrev pub called : Map → State → State
+called m s = record s { pc = m.base + (start + 0xf0); r = put s.r 30 (m.base + (start + 0x64)) }
+
+pub call_helper : (m : Map) (s : State) → Valid m → s.pc ≡ m.base + (start + 0x60) →
+    step (mapped m) s ≡ Next (called m s)
+call_helper m s v pc =
+    let dst : signed_add s.pc 36 33554432 4 ≡ m.base + (start + 0xf0) = omega v.1 in
+    let link : wrap (s.pc + 4) ≡ m.base + (start + 0x64) = omega v.1 in
+    at m v s (start + 0x60) (Direct true 36) _ pc refl (omega) refl (rw (dst, link) refl)
+
+abbrev masked : Map → State → State
+masked m s = record s { pc = m.base + (start + 0xe0); r = put s.r 0 (s.r 6 % 256) }
+
+abbrev pub exit : Map → State → State
+exit m s = record (masked m s) { pc = m.base + (start + 0xe4); r = put (masked m s).r 8 94 }
+
+-- Conditional on main returning to this site. This does not prove that
+-- the application terminates, or that all entry paths reach main.
+pub after_main : (m : Map) (s : State) → Valid m → s.pc ≡ m.base + (start + 0xdc) →
+    (run (mapped m) 3 s ≡ Svc 0 (exit m s)) × ((exit m s).r 0 ≡ s.r 6 % 256) ×
+    ((exit m s).r 8 ≡ 94) × ((exit m s).r 18 ≡ s.r 18)
+after_main m s v pc =
+    let next : wrap (s.pc + 4) ≡ m.base + (start + 0xe0) = omega v.1 in
+    let end : wrap ((masked m s).pc + 4) ≡ m.base + (start + 0xe4) = omega v.1 in
+    (compose (mapped m) 2 s (masked m s) _
+        (at m v s (start + 0xdc) (MaskByte 0 6) _ pc refl (omega) refl (rw next refl))
+        (compose (mapped m) 1 _ (exit m s) _
+            (at m v (masked m s) (start + 0xe0) (MoveZ 8 94 1) _ refl refl (omega) refl (rw end refl))
+            (at m v (exit m s) (start + 0xe4) (Supervisor 0) _ refl refl (omega) refl refl)),
+     refl, refl, refl)
