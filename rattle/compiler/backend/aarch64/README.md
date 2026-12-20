@@ -33,6 +33,9 @@ If you move the binary, set `RATTLE_A64_ROOT` to this directory.
 - Integer scalars through 64 bits, bool, control flow, direct calls, simple
   scoped storage and scalar loads and stores. Eight parameters and a 32 KiB
   frame are the current limits.
+- Reachability and monomorphization for direct calls and statically resolved
+  methods, including array destructors. The worklist stops at 2048 instances.
+  Dynamic dispatch and indirect calls are unsupported.
 - Structs, arrays, fields, checked array indexes, nested value copies and
   aggregate returns. The bridge uses RattleLanguage.Layout to choose field
   offsets. Cross-function aggregate transfers use a private by-address ABI,
@@ -47,9 +50,10 @@ If you move the binary, set `RATTLE_A64_ROOT` to this directory.
 - No full standard library, ownership or contract verification, optimizing
   passes, self-hosting or ARM machine proof. Strict add, subtract, multiply,
   divide and shift faults branch to an undefined-instruction trap. This is
-  a debugging aid. There are no guarantees for invalid
-  programs. The reference compiler's scalar layout assumptions are still
-  shared with its original little-endian 64-bit target.
+  a debugging aid. There are no guarantees for invalid programs.
+- The bridge rechecks layouts using its ARM64 profile. The original reference
+  front end also performs its initial checks and constant handling with its
+  own little-endian 64-bit assumptions. No x86 code generator is involved.
 - The driver executes AnTT in a private directory and passes the original
   source bytes as data. It does not translate the program to a host language.
   The frontend currently uses the native nat, char and string extensions.
@@ -57,6 +61,16 @@ If you move the binary, set `RATTLE_A64_ROOT` to this directory.
 - On a native Linux AArch64 host the first two examples returned 42 and 73.
   The error-path check preserves an existing binary on invalid input.
   Original Sculta-Rattle `src/main.rt` still needs `std::io` and other features.
+
+## Optional Sculta-Rattle kernel check
+
+With an existing trusted Sculta-Rattle source tree and reference CLI, run
+`python3 tests/sculta.py /path/to/sculta-rattle/src/main.rt`. This compiles the
+original dialect header, Point and corners declarations plus a small Linux
+output harness. The test compares all eight vertices of one rectangular
+frustum with the original CLI. It leaves the source tree untouched. Tested
+against Sculta-Rattle e6a02c60fc92 and its Rust compatibility build.
+The full application and its standard-library calls are outside this check.
 
 ## 概况
 

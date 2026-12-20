@@ -1,0 +1,70 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Assign a small code index to each reachable (function, concrete arguments)
+-- pair, including built-in glue such as an array destructor. Resolve methods
+-- with the denotation's own witness lookup. No dynamic table dispatch yet.
+from RattleDenotation.Expressions use method_of
+from RattleDenotation.Program use Program
+from RattleLanguage.Options use bind, traverse
+use RattleLanguage.Syntax as M
+from RattleLanguage.Types use Concrete, Declarations, Environment, instantiate, lookup
+from RattleLanguage.Value use Callee, same_callee
+from RattleReference.Prelude use
+    List, Option, [], any, distinct, filter, filter_map, none, not, position, some, suc, zero, ℕ,
+    ◌++◌, ◌∷◌
+
+abbrev known_arg : Environment → M.GenericArg → Option Concrete
+known_arg env (M.known i) = lookup env i
+known_arg _ _ = none
+
+mod _ (decl : Declarations) (env : Environment) where
+  abbrev pub resolve : M.FunctionRef → Option Callee
+  resolve (M.function id args) = bind (traverse (known_arg env) args)
+      λ known. some (record { id = id; generic_args = known })
+  resolve (M.method source trait index args) =
+      bind (known_arg env source) λ witness.
+      bind (traverse (known_arg env) args) (method_of decl witness trait index)
+  resolve _ = none
+
+abbrev mutual
+  references : M.Body → List M.FunctionRef
+  references M.skip = []
+  references (M.seq s rest) = called s ++ references rest
+
+  called : M.Statement → List M.FunctionRef
+  called (M.call _ f _) = [ f ]
+  called (M.with_storage _ _ b) = references b
+  called (M.cond _ left right) = references left ++ references right
+  called (M.block b) = references b
+  called (M.loop b) = references b
+  called (M.switch _ arms) = branches arms
+  called _ = []
+
+  branches : M.Arms → List M.FunctionRef
+  branches (M.otherwise b) = references b
+  branches (M.arm _ b rest) = references b ++ branches rest
+
+abbrev pub instance : Program → Callee → Option (M.Function × Environment)
+instance program target =
+    bind (program.functions target.id) λ f.
+    bind (instantiate program.declarations f.generics target.generic_args)
+        λ env. some (f, env)
+
+-- Only newly discovered instances are visited. Recursive edges and duplicate
+-- calls resolve to an existing index. Refuse runaway polymorphic recursion.
+abbrev discover : Program → ℕ → List Callee → List Callee → Option (List Callee)
+discover _ _ seen [] = some seen
+discover _ zero _ (_ ∷ _) = none
+discover program (suc fuel) seen (target ∷ rest) =
+    bind (instance program target) λ (f, env).
+    let uses = filter_map (resolve program.declarations env) (references f.body) in
+    let fresh = filter (λ item. not (any (same_callee item) seen)) (distinct same_callee uses) in
+    discover program fuel (seen ++ fresh) (rest ++ fresh)
+
+abbrev pub reachable : Program → ℕ → Option (List Callee)
+reachable program main =
+    let start : Callee = record { id = main; generic_args = [] } in
+    discover program 2048 [ start ] [ start ]
+
+abbrev pub index_of :
+    Declarations → Environment → List Callee → M.FunctionRef → Option ℕ
+index_of decl env seen ref = bind (resolve decl env ref) λ target. position (same_callee target) seen

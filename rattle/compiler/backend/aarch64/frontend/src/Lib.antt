@@ -13,6 +13,7 @@ from RattleLanguage.Types use Declarations
 
 pub mod Layout
 
+pub mod Specialize
 pub mod Wire
 
 pub data Translation : Type 0 where
@@ -40,10 +41,11 @@ pub data Output : Type 0 where
 abbrev words : Text → Text → Result (List ℕ)
 words prelude source = do
   (main, app) ← lower prelude source
-  let original = (link (λ _. none) app).declarations
+  let base = link (λ _. none) app
+  let original = base.declarations
   let decl : Declarations = record original { target = Layout.arm64 }
   check_layouts decl app.definitions
-  pure (Wire.encode decl main app.definitions)
+  pure (Wire.encode (record base { declarations = decl }) main)
 
 abbrev pub emit : Text → Text → Output
 emit prelude source = elim (words prelude source tt) [

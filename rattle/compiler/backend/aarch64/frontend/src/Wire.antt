@@ -5,12 +5,14 @@ from Prim.Native.Nat use Ordering
 from Prim.Native.String use String, compare
 use RattleLanguage.Syntax as M
 from RattleA64.Layout use Words, describe
-from RattleLanguage.Types use Declarations, instantiate
-from RattleReference.Encoding.BuiltIn use Definition, of_code, of_type, of_impl
+from RattleA64.Specialize use instance, index_of, reachable
+from RattleDenotation.Program use Program
+from RattleLanguage.Types use Environment, a_const, lookup
+from RattleLanguage.Value use Callee
 from RattleReference.Prelude use
-    List, [], filter, flat_map, length, some, true, false, zero, ℕ, ◌++◌, ◌∷◌
+    List, Option, [], flat_map, length, numbered, some, zero, ℕ, ◌++◌, ◌∷◌
 
-mod _ (ty : M.Ty → Words) where
+mod _ (ty : M.Ty → Words) (env : Environment) (callee : M.FunctionRef → Option ℕ) where
   abbrev arg : M.Operand → Words
   arg (M.copy i) = [ 0, i ]
   arg (M.constant t n) = 1 ∷ (ty t ++ [ n ])
@@ -78,6 +80,10 @@ mod _ (ty : M.Ty → Words) where
   expr (M.rounding_cast M.strict s t a) = 15 ∷ (ty s ++ ty t ++ arg a)
   expr (M.construct t zero args) = 16 ∷ (ty t ++ (length args ∷ flat_map arg args))
   expr (M.extract a zero index) = 17 ∷ index ∷ arg a
+  expr (M.const_value index) = elim (lookup env index) [
+    | some (a_const n) ↦ [ 1, 1, 64, n ]
+    | _ ↦ [ 999 ]
+  ]
   expr _ = [ 999 ]
 
   abbrev mutual
@@ -92,7 +98,10 @@ mod _ (ty : M.Ty → Words) where
     statement (M.block b) = 4 ∷ body b
     statement (M.loop b) = 5 ∷ body b
     statement (M.exit depth) = [ 6, depth ]
-    statement (M.call i (M.function f []) args) = 7 ∷ i ∷ f ∷ length args ∷ flat_map arg args
+    statement (M.call i target args) = elim (callee target) [
+      | some f ↦ 7 ∷ i ∷ f ∷ length args ∷ flat_map arg args
+      | _ ↦ [ 999 ]
+    ]
     statement (M.abort _) = [ 8 ]
     statement M.unreachable = [ 9 ]
     statement (M.switch a cases) = 10 ∷ (arg a ++ arms cases)
@@ -104,18 +113,19 @@ mod _ (ty : M.Ty → Words) where
     arms (M.otherwise b) = 0 ∷ body b
     arms (M.arm keys b rest) = 1 ∷ length keys ∷ (keys ++ body b ++ arms rest)
 
-abbrev definition : Declarations → Definition → Words
-definition decl (of_code id f) = elim (instantiate decl f.generics []) [
-  | some env ↦
-    let tag = describe decl env in
-    1 ∷ id ∷ f.generics.parameter_count ∷ (tag f.result ++
+abbrev definition : Program → List Callee → (ℕ × Callee) → Words
+definition program seen (i, target) = elim (instance program target) [
+  | some (f, env) ↦
+    let tag = describe program.declarations env in
+    let resolve = index_of program.declarations env seen in
+    1 ∷ i ∷ 0 ∷ (tag f.result ++
         (length f.parameters ∷ length f.variables ∷
-         (flat_map tag (M.local_types f) ++ body tag f.body)))
+         (flat_map tag (M.local_types f) ++ body tag env resolve f.body)))
   | _ ↦ [ 999 ]
 ]
-definition _ _ = [ 999 ]
 
-abbrev pub encode : Declarations → ℕ → List Definition → Words
-encode decl main definitions =
-    let code = filter (elim [ of_type _ _ ↦ false | of_impl _ _ ↦ false | _ ↦ true ]) definitions in
-    2 ∷ main ∷ length code ∷ flat_map (definition decl) code
+abbrev pub encode : Program → ℕ → Words
+encode program main = elim (reachable program main) [
+  | some seen ↦ 2 ∷ 0 ∷ length seen ∷ flat_map (definition program seen) (numbered seen)
+  | _ ↦ [ 2, 0, 1, 999 ]
+]
