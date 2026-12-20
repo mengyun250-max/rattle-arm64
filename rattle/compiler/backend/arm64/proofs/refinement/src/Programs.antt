@@ -1,0 +1,61 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The same return value is observed in Rattle's function tree and in the
+-- register sent to exit_group. The kernel replies are the A64.Script ones.
+from Prim.Native.Nat use ℕ
+from std.Bool use cond
+from native.Bool use ltb
+from std.Logic use inr
+from std.List use [], ◌∷◌
+from std.Path use ◌≡◌, ◌∙◌, ap, sym
+from RattleDenotation.Context use Context
+from RattleDenotation.Denotation use run_function
+from RattleTrees.Tree use pure, node, op
+from A64.Frame use Entry
+from A64.Machine use State, run, Svc, Next
+from A64.Script use Started, Program, memory, after_guard, captured
+use A64.Trace as Direct
+use A64.MinimumRun as WithCall
+use A64.Minimum as Min
+from Arm64Proof.Bodies use simple, callee, caller
+from Arm64Proof.Execute use byte, word, simple_result, minimum_result
+from Arm64Proof.Call use caller_request, callee_reply, accepted, request, resume
+
+-- No hypothesis about the MIR return value, or even about a particular
+-- pair of arguments. The witnesses are the states of the ELF computation.
+pub function_agrees : (c : Context) (e : Entry) → Min.enough e →
+    let x = e.regs 0 in
+    let y = e.regs 1 in
+    (s : State) ×
+    (run (Min.env e) (cond (ltb x y) 29 27) (Min.before e) ≡ Next s) ×
+    (run_function c callee [ word x, word y ] ≡ pure (word (s.r 6))) ×
+    (s.sp ≡ e.top) × (s.r 18 ≡ e.regs 18)
+function_agrees c e ok =
+    let proof = Min.minimum e ok in
+    (proof.0, proof.1, minimum_result c (e.regs 0) (e.regs 1) (e.reg64 0) (e.reg64 1)
+        ∙ ap (λ n. pure (word n)) (sym proof.2),
+     proof.6, proof.9 18 (omega) (λ h. omega) (λ h. omega) (λ h. omega))
+
+abbrev pub Exits : Program → ℕ → State → Type 0
+Exits program n s = Started program ×
+    (run (memory program 6) n (after_guard program) ≡ Svc 0 s) ×
+    (s.r 8 ≡ 94) × (s.r 0 ≡ 7)
+
+pub direct_agrees : (c : Context) → (s : State) × Exits Direct.program 57 s ×
+    (run_function c simple [] ≡ pure (byte (s.r 0)))
+direct_agrees c =
+    let proof = Direct.from_entry in
+    (captured (run (memory Direct.program 6) 57 (after_guard Direct.program)),
+     (proof.0, proof.1, proof.2, proof.3),
+     simple_result c ∙ ap (λ n. pure (byte n)) (sym proof.3))
+
+pub call_agrees : (c : Context) → (s : State) × Exits WithCall.program 109 s ×
+    (run_function c caller [] ≡ node (op (inr request) (resume c))) ×
+    (run_function c callee [ word 7, word 10 ] ≡ pure (word (s.r 6))) ×
+    (resume c (word (s.r 6)) ≡ pure (byte (s.r 0)))
+call_agrees c =
+    let proof = WithCall.from_entry in
+    let result = WithCall.exit_group.4 in
+    (captured (run (memory WithCall.program 6) 109 (after_guard WithCall.program)),
+     (proof.0, proof.1, proof.2, proof.3), caller_request c,
+     callee_reply c ∙ ap (λ n. pure (word n)) (sym result),
+     ap (λ n. resume c (word n)) result ∙ accepted c ∙ ap (λ n. pure (byte n)) (sym proof.3))

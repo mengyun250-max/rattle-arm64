@@ -1,0 +1,45 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Rattle's run_function leaves a call as an operation with a continuation.
+-- Expose the actual request, its callee and the continuation on its reply.
+from std.List use [], ◌∷◌
+from native.List use get_elem?
+from std.Logic use inr
+from std.Path use ◌≡◌
+from RattleDenotation.Context use Context
+from RattleDenotation.Denotation use run_function, run_body, finish_with, and_then,
+    or_fault, returned_value
+from RattleDenotation.Operations use Op, Call, Invocation, call
+from RattleTrees.Proofs.Tree use pure-bind, trigger-bind, node-bind
+from RattleTrees.Tree use Tree, pure, node, op, ◌⊕◌, ◌>>=◌
+from RattleLanguage.Syntax use Body, seq, skip, local_types, int, u64
+from RattleLanguage.Value use Value
+from RattleLanguage.Types use scalar
+from Arm64Proof.Bodies use caller, callee, invoke, target, calls
+from Arm64Proof.Execute use byte, word, minimum_result
+
+abbrev pub request : Invocation
+request = call (record { id = target; generic_args = [] }) [ word 7, word 10 ] (scalar (int u64))
+
+abbrev tail : Body → Body
+tail skip = skip
+tail (seq _ rest) = rest
+
+abbrev pub resume : Context → Value → Tree (Op ⊕ Call) Value
+resume c result =
+    let types = local_types invoke in
+    (finish_with c types (get_elem? []) 2 result >>= and_then (run_body c types (tail invoke.body)))
+        >>= λ flow. or_fault (returned_value c invoke.result flow)
+
+pub caller_request : (c : Context) →
+    run_function c caller [] ≡ node (op (inr request) (resume c))
+caller_request c = rw calls (simp (pure-bind, trigger-bind, node-bind))
+
+pub callee_reply : (c : Context) →
+    run_function c callee [ word 7, word 10 ] ≡ pure (word 7)
+callee_reply c = minimum_result c 7 10 (omega) (omega)
+
+pub accepted : (c : Context) → resume c (word 7) ≡ pure (byte 7)
+accepted c = simp (pure-bind)
+
+pub rejected : (c : Context) → resume c (word 10) ≡ pure (byte 1)
+rejected c = simp (pure-bind)

@@ -1,0 +1,72 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Translation validation at the function boundary. These statements
+-- mention BOTH the actual Rattle integer operators and execution of the
+-- fetched instructions. The Entry includes arbitrary other registers,
+-- incoming flags and an arbitrary well-formed stack.
+from Prim.Native.Nat use ℕ, ◌+◌
+from native.Bool use ltb
+from std.Bool use Bool, true, false, cond
+from std.Option use some
+from std.Path use refl, ap, sym, ◌≡◌, ◌∙◌
+from RattleIntegers.Integer use pos
+from RattleLanguage.Syntax use lt, min, strict, add, sub, wrapping, u64, u128
+from RattleLanguage.Value use int, bool
+from RattleLanguage.Operators use binary_value
+from A64.Machine use State, run, Next
+from A64.Frame use Entry
+from A64.Minimum use minimum as callee, enough as fits_min, before as min_start, env as min_map
+from A64.Wide use wrapping as wide_call, enough as fits_wide, before as wide_start, env as wide_map
+from A64.Arithmetic use join, bounded
+from Arm64Proof.Operators use compare, plus, minus
+
+commute : (p : Bool) (x y : ℕ) → cond p (pos x) (pos y) ≡ pos (cond p x y)
+commute true x y = refl
+commute false x y = refl
+
+pub smaller : (e : Entry) → fits_min e →
+    let x = e.regs 0 in
+    let y = e.regs 1 in
+    (take : Bool) × (s : State) ×
+    (binary_value lt (int u64 (pos x)) (int u64 (pos y)) ≡ some (bool take)) ×
+    (run (min_map e) (cond take 29 27) (min_start e) ≡ Next s) ×
+    (s.r 6 ≡ cond take x y) ×
+    (binary_value (min strict) (int u64 (pos x)) (int u64 (pos y)) ≡ some (int u64 (pos (s.r 6)))) ×
+    (s.sp ≡ e.top) × (s.pc ≡ e.bias + 0xc0c8)
+smaller e ok =
+    let x = e.regs 0 in
+    let y = e.regs 1 in
+    let proof = callee e ok in
+    let same : cond (ltb (y + 0) (x + 0)) y x ≡ cond (ltb x y) x y = grind_qf in
+    (ltb x y, proof.0, compare x y, proof.1, proof.2,
+        ap (λ z. some (int u64 z)) (commute (ltb (y + 0) (x + 0)) y x) ∙
+        ap (λ z. some (int u64 (pos z))) (same ∙ sym proof.2), proof.6, proof.7)
+
+abbrev pub left : Entry → ℕ
+left e = join (e.regs 0) (e.regs 1)
+
+abbrev pub right : Entry → ℕ
+right e = join (e.regs 2) (e.regs 3)
+
+abbrev pub result : State → ℕ
+result s = join (s.r 6) (s.r 2)
+
+pub wrapping_add : (e : Entry) → fits_wide e false → (s : State) ×
+    (run (wide_map e false) 28 (wide_start e false) ≡ Next s) ×
+    (binary_value (add wrapping) (int u128 (pos (left e))) (int u128 (pos (right e))) ≡
+        some (int u128 (pos (result s)))) × (s.sp ≡ e.top) × (s.pc ≡ e.bias + 0x11210)
+wrapping_add e ok =
+    let proof = wide_call e false ok in
+    (proof.0, proof.1,
+     plus (left e) (right e) ∙ ap (λ z. some (int u128 (pos z))) (sym proof.2), proof.4, proof.5)
+
+pub wrapping_sub : (e : Entry) → fits_wide e true → (s : State) ×
+    (run (wide_map e true) 28 (wide_start e true) ≡ Next s) ×
+    (binary_value (sub wrapping) (int u128 (pos (left e))) (int u128 (pos (right e))) ≡
+        some (int u128 (pos (result s)))) × (s.sp ≡ e.top) × (s.pc ≡ e.bias + 0x112c0)
+wrapping_sub e ok =
+    let proof = wide_call e true ok in
+    let x = bounded (e.regs 0) (e.regs 1) (e.reg64 0) (e.reg64 1) in
+    let y = bounded (e.regs 2) (e.regs 3) (e.reg64 2) (e.reg64 3) in
+    (proof.0, proof.1,
+     minus (left e) (right e) x y ∙ ap (λ z. some (int u128 (pos z))) (sym proof.2),
+     proof.4, proof.5)

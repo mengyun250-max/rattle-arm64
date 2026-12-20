@@ -1,0 +1,58 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Import the real Rattle MIR operator definitions. Do not reimplement
+-- comparison or wrapping integer arithmetic in the proof harness.
+from Prim.Native.Nat use ℕ, zero, suc, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.Bool use leb, ltb
+from std.Logic use inl, inr, ◌⊎◌
+from std.Bool use true, false
+from std.Option use some
+from std.Path use ap, refl, ◌≡◌, ◌∙◌
+from RattleIntegers.Integer use pos, modulo, ◌-ℤ◌, ◌+ℤ◌
+from RattleLanguage.Syntax use lt, add, sub, wrapping, u64, u128
+from RattleLanguage.Value use int, bool, fits, from_bits
+from RattleLanguage.Operators use binary_value, wrap
+from A64.Arithmetic use D
+
+pub compare : (x y : ℕ) →
+    binary_value lt (int u64 (pos x)) (int u64 (pos y)) ≡ some (bool (ltb x y))
+compare x y =
+    let l : x + 0 ≡ x = omega in
+    let r : y + 0 ≡ y = omega in
+    rw (l, r) refl
+
+pub valid : (x : ℕ) → x < D → from_bits u128 x ≡ pos x
+valid x small =
+    let ok : fits u128 (pos x) ≡ true = grind_qf in
+    rw ok refl
+
+pub wrap_plus : (x y : ℕ) → wrap u128 (pos x +ℤ pos y) ≡ pos ((x + y) % D)
+wrap_plus x y = valid ((x + y) % D) (omega)
+
+pub plus : (x y : ℕ) →
+    binary_value (add wrapping) (int u128 (pos x)) (int u128 (pos y)) ≡
+    some (int u128 (pos ((x + y) % D)))
+plus x y = ap (λ z. some (int u128 z)) (wrap_plus x y)
+
+-- Integer subtraction in Rattle returns an actual signed integer before
+-- wrapping. Cover both signs and the zero subtrahend explicitly.
+pub difference_bits : (x y : ℕ) → x < D → y < D →
+    modulo (pos x -ℤ pos y) D ≡ (x + D - y) % D
+difference_bits x zero hx hy = omega
+difference_bits x (suc y) hx hy =
+    let cases : (suc y ≤ x) ⊎ (x < suc y) = omega in
+    elim cases [
+        inl positive ↦ let test : leb (suc y) x ≡ true = grind_qf in
+            rw test omega
+      | inr negative ↦ let test : leb (suc y) x ≡ false = grind_qf in
+            rw test omega
+    ]
+
+pub wrap_minus : (x y : ℕ) → x < D → y < D →
+    wrap u128 (pos x -ℤ pos y) ≡ pos ((x + D - y) % D)
+wrap_minus x y a b =
+    ap (from_bits u128) (difference_bits x y a b) ∙ valid ((x + D - y) % D) (omega)
+
+pub minus : (x y : ℕ) → x < D → y < D →
+    binary_value (sub wrapping) (int u128 (pos x)) (int u128 (pos y)) ≡
+    some (int u128 (pos ((x + D - y) % D)))
+minus x y a b = ap (λ z. some (int u128 z)) (wrap_minus x y a b)

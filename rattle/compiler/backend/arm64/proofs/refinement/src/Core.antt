@@ -1,0 +1,70 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Link the SDK functions by their item ids. The source here is per-crate
+-- MIR, not a verdict. No source proof of the Rust-dialect crate is assumed.
+from Prim.Native.Nat use ℕ
+from std.List use [], ◌∷◌
+from std.Bool use Bool, true, false, cond
+from std.Path use refl, ◌≡◌
+from native.List use drop, length
+use Rattle.mir.specs.Internal.Parser as P
+use Rattle.mir.specs.Internal.Grammar as G
+from Rattle.mir.specs.Bodies use body_of
+from Rattle.mir.specs.Internal.Nesting use nested
+from Rattle.mir.specs.Internal.Parser use parse, u64, four_bytes, ◌>>=◌
+use RattleLanguage.Syntax as S
+from RattleLanguage.Syntax use ◌⨾◌
+from Arm64Proof.CoreImages use wrappers, methods
+from Arm64Proof.Bodies use chunk, read, plain, hidden, ret
+
+abbrev pub symbol : Bool → ℕ
+symbol sub = parse u64 (drop (cond sub 125 0) methods)
+
+abbrev pub library : Bool → S.Function
+library sub = read methods (cond sub 190 65)
+
+abbrev pub wrapper : Bool → S.Function
+wrapper sub = read wrappers (cond sub 114 25)
+
+abbrev pub large : S.Ty
+large = S.int S.u128
+
+abbrev pub forward : Bool → S.Function
+forward sub = plain [ large, large ] large (large ∷ hidden)
+    (S.call 2 (S.function (symbol sub) []) [ S.copy 0, S.copy 1 ] ⨾ ret 2)
+
+abbrev pub operation : Bool → S.BinaryOp
+operation sub = cond sub (S.sub S.wrapping) (S.add S.wrapping)
+
+abbrev pub method : Bool → S.Function
+method sub = record {
+    generics = record { parameter_count = 0; terms = [ S.type_term large ] };
+    parameters = [ large, large ]; result = large; variables = large ∷ hidden;
+    body = S.assign 2 (S.binary (operation sub) large (S.copy 0) (S.copy 1)) ⨾ ret 2;
+}
+
+pub sizes : (length wrappers ≡ 177) × (length methods ≡ 250) ×
+    (symbol false ≡ 0x965dd95e6cc94f22) × (symbol true ≡ 0xede253c9439fe99d) ×
+    (length (chunk wrappers 25) ≡ 59) × (length (chunk wrappers 114) ≡ 59) ×
+    (length (chunk methods 65) ≡ 56) × (length (chunk methods 190) ≡ 56) ×
+    ((G.function.run (chunk wrappers 25)).1 ≡ []) ×
+    ((G.function.run (chunk wrappers 114)).1 ≡ []) ×
+    ((G.function.run (chunk methods 65)).1 ≡ []) ×
+    ((G.function.run (chunk methods 190)).1 ≡ [])
+unfolding body_of nested G.function G.generics G.ty G.int_ty G.entry G.statement G.rvalue G.operand
+    G.binary_op G.term G.mode G.function_ref P.return ◌>>=◌ P.take_bytes P.byte four_bytes P.u32 u64
+    P.one_of P.counted_bytes P.raw P.items P.list
+sizes = (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl)
+
+pub delegation : (sub : Bool) → wrapper sub ≡ forward sub
+unfolding body_of nested G.function G.generics G.ty G.int_ty G.entry G.statement G.rvalue G.operand
+    G.binary_op G.term G.mode G.function_ref P.return ◌>>=◌ P.take_bytes P.byte four_bytes P.u32 u64
+    P.one_of P.counted_bytes P.raw P.items P.list
+delegation false = refl
+delegation true = refl
+
+pub implementation : (sub : Bool) → library sub ≡ method sub
+unfolding body_of nested G.function G.generics G.ty G.int_ty G.entry G.statement G.rvalue G.operand
+    G.binary_op G.term G.mode G.function_ref P.return ◌>>=◌ P.take_bytes P.byte four_bytes P.u32 u64
+    P.one_of P.counted_bytes P.raw P.items P.list
+implementation false = refl
+implementation true = refl

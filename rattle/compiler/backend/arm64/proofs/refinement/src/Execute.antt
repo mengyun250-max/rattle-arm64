@@ -1,0 +1,43 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Evaluate the actual decoded functions in Rattle's denotational semantics.
+from Prim.Native.Nat use ℕ, ◌<◌
+from std.Bool use true, false, Bool, cond
+from native.Bool use ltb
+from std.List use [], ◌∷◌
+from std.Path use refl, ◌≡◌
+from RattleDenotation.Context use Context, has_type
+from RattleDenotation.Denotation use run_function
+from RattleTrees.Proofs.Tree use pure-bind
+from RattleTrees.Tree use pure
+from RattleIntegers.Integer use pos, ltb_ℤ
+from RattleLanguage.Syntax use int, u8, u64
+use RattleLanguage.Value as V
+from Arm64Proof.Bodies use simple, initial, callee, branches
+from A64.Word use W
+
+abbrev pub byte : ℕ → V.Value
+byte n = V.int u8 (pos n)
+
+abbrev pub word : ℕ → V.Value
+word n = V.int u64 (pos n)
+
+pub valid8 : (c : Context) → has_type c (byte 7) (int u8) ≡ true
+valid8 c = refl
+
+pub valid64 : (c : Context) (x : ℕ) → x < W → has_type c (word x) (int u64) ≡ true
+valid64 c x ok = grind_qf
+
+pub simple_result : (c : Context) → run_function c simple [] ≡ pure (byte 7)
+simple_result c = rw initial (simp (pure-bind))
+
+decide : (c : Context) (x y : ℕ) → has_type c (word x) (int u64) ≡ true →
+    has_type c (word y) (int u64) ≡ true → (p : Bool) → ltb_ℤ (pos x) (pos y) ≡ p →
+    run_function c callee [ word x, word y ] ≡ pure (word (cond p x y))
+decide c x y a b true case = rw branches (simp (a, b, pure-bind, case))
+decide c x y a b false case = rw branches (simp (a, b, pure-bind, case))
+
+pub minimum_result : (c : Context) (x y : ℕ) → x < W → y < W →
+    run_function c callee [ word x, word y ] ≡ pure (word (cond (ltb x y) x y))
+minimum_result c x y hx hy =
+    let order : ltb_ℤ (pos x) (pos y) ≡ ltb x y = grind_qf in
+    decide c x y (valid64 c x hx) (valid64 c y hy) (ltb x y) order

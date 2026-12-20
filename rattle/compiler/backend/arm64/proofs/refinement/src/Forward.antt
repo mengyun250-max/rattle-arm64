@@ -1,0 +1,63 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The wrapper asks for exactly the library method whose body is checked.
+-- Both program arguments and the result are arbitrary 128-bit values.
+from Prim.Native.Nat use ℕ, ◌<◌
+from std.List use [], ◌∷◌
+from std.Bool use Bool
+from native.List use get_elem?
+from std.Logic use inr
+from std.Path use ◌≡◌
+from RattleDenotation.Context use Context
+from RattleDenotation.Denotation use run_function, run_body, finish_with, and_then,
+    or_fault, returned_value
+from RattleDenotation.Operations use Op, Call, Invocation, call
+from RattleTrees.Proofs.Tree use pure-bind, trigger-bind, node-bind
+from RattleTrees.Tree use Tree, pure, node, op, ◌⊕◌, ◌>>=◌
+from RattleLanguage.Syntax use local_types
+from RattleLanguage.Value use Value
+from RattleLanguage.Types use scalar
+from A64.Arithmetic use D, bounded
+from A64.Frame use Entry
+from A64.Machine use State, run, Next
+use A64.Wide as Elf
+from Arm64Proof.Bodies use ret
+from Arm64Proof.Core use large, wrapper, forward, symbol, delegation, library
+from Arm64Proof.Methods use uint, valid128, sdk_agrees
+from Arm64Proof.Results use left, right, result
+
+abbrev pub request : Bool → ℕ → ℕ → Invocation
+request sub x y = call (record { id = symbol sub; generic_args = [] })
+    [ uint x, uint y ] (scalar large)
+
+abbrev pub resume : Context → Bool → ℕ → ℕ → Value → Tree (Op ⊕ Call) Value
+resume c sub x y z =
+    let types = local_types (forward sub) in
+    let argv = get_elem? [ uint x, uint y ] in
+    (finish_with c types argv 2 z >>= and_then (run_body c types (ret 2)))
+        >>= λ flow. or_fault (returned_value c large flow)
+
+pub invokes : (c : Context) (sub : Bool) (x y : ℕ) → x < D → y < D →
+    run_function c (wrapper sub) [ uint x, uint y ] ≡ node (op (inr (request sub x y)) (resume c sub x y))
+invokes c sub x y hx hy =
+    let a = valid128 c x hx in
+    let b = valid128 c y hy in
+    rw (delegation sub) (simp (a, b, pure-bind, trigger-bind, node-bind))
+
+pub forwards : (c : Context) (sub : Bool) (x y z : ℕ) → z < D →
+    resume c sub x y (uint z) ≡ pure (uint z)
+forwards c sub x y z ok =
+    let good = valid128 c z ok in simp (good, pure-bind)
+
+pub agrees : (c : Context) (e : Entry) (sub : Bool) → Elf.enough e sub →
+    let x = left e in
+    let y = right e in
+    (s : State) × (run (Elf.env e sub) 28 (Elf.before e sub) ≡ Next s) ×
+    (run_function c (wrapper sub) [ uint x, uint y ] ≡ node (op (inr (request sub x y)) (resume c sub x y))) ×
+    (run_function c (library sub) [ uint x, uint y ] ≡ pure (uint (result s))) ×
+    (resume c sub x y (uint (result s)) ≡ pure (uint (result s)))
+agrees c e sub ok =
+    let proof = sdk_agrees c e sub ok in
+    let a = bounded (e.regs 0) (e.regs 1) (e.reg64 0) (e.reg64 1) in
+    let b = bounded (e.regs 2) (e.regs 3) (e.reg64 2) (e.reg64 3) in
+    (proof.0, proof.1, invokes c sub (left e) (right e) a b,
+     proof.2, forwards c sub (left e) (right e) (result proof.0) proof.5)

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Use the original proof steps, once per process. Each checks a MIR contract.
 # The semantics and program statement come from the upstream Linux model.
-# RATTLE_ARM64_MACHINE=1 also checks two linked code slices in AnTT.
+# RATTLE_ARM64_MACHINE=1 also relates both MIR outputs to their linked code in AnTT.
 # It proves no general MIR-to-ELF translation theorem.
 set -euo pipefail
 if (( $# == 0 )); then
@@ -55,10 +55,6 @@ check_program() {
     grep -Fx 'returned 7' "$out/exit-status"
     "${runner[@]}" build --unproved "${plain[@]}" --output "$out/contract-exe" \
         "$crate=$testdir/src/main.rt"
-    if [[ ${RATTLE_ARM64_MACHINE:-0} == 1 ]]; then
-        python3 tests/arm64_elf/machine.py --case "$name" --elf "$out/contract-exe" \
-            --report "$out/arm64-slice.json"
-    fi
     "$out/contract-exe" || status=$?
     if [[ $status != 7 ]]; then
         echo "Expected exit 7 from the unproved ARM64 build, got $status" >&2
@@ -70,4 +66,6 @@ check_program() {
 check_program contract arm64_contract "$out"
 if [[ ${RATTLE_ARM64_MACHINE:-0} == 1 ]]; then
     check_program minimum arm64_min "$out/minimum"
+    python3 tests/arm64_elf/machine.py --case contracts --mir-dir "$out" \
+        --report "$out/arm64-slice.json"
 fi

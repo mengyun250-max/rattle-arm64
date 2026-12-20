@@ -1,0 +1,57 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Translation validation of both SDK methods and their callers. Rattle's
+-- tree semantics checks argument, local and return types during execution.
+from Prim.Native.Nat use ℕ, ◌<◌, ◌+◌, ◌-◌, ◌%◌
+from std.Bool use true, false, Bool, cond
+from std.List use [], ◌∷◌
+from std.Path use sym, ap, ◌≡◌, ◌∙◌
+from RattleDenotation.Context use Context, has_type
+from RattleDenotation.Denotation use run_function
+from RattleTrees.Proofs.Tree use pure-bind
+from RattleTrees.Tree use pure
+from RattleIntegers.Integer use pos
+from RattleLanguage.Syntax use u128
+from RattleLanguage.Value use Value, int
+from A64.Arithmetic use D, bounded
+from A64.Frame use Entry
+from A64.Machine use State, run, Next
+use A64.Wide as Elf
+from Arm64Proof.Core use large, implementation, library
+from Arm64Proof.Operators use wrap_plus, wrap_minus
+from Arm64Proof.Results use left, right, result
+
+abbrev pub uint : ℕ → Value
+uint n = int u128 (pos n)
+
+pub valid128 : (c : Context) (x : ℕ) → x < D → has_type c (uint x) large ≡ true
+valid128 c x ok = grind_qf
+
+abbrev pub answer : Bool → ℕ → ℕ → ℕ
+answer sub x y = cond sub (x + D - y) (x + y) % D
+
+pub execute : (c : Context) (sub : Bool) (x y : ℕ) → x < D → y < D →
+    run_function c (library sub) [ uint x, uint y ] ≡ pure (uint (answer sub x y))
+execute c false x y hx hy =
+    let a = valid128 c x hx in
+    let b = valid128 c y hy in
+    let r = valid128 c ((x + y) % D) (omega) in
+    let add = wrap_plus x y in
+    rw (implementation false) (simp (a, b, add, r, pure-bind))
+execute c true x y hx hy =
+    let a = valid128 c x hx in
+    let b = valid128 c y hy in
+    let r = valid128 c ((x + D - y) % D) (omega) in
+    let subtract = wrap_minus x y hx hy in
+    rw (implementation true) (simp (a, b, subtract, r, pure-bind))
+
+pub sdk_agrees : (c : Context) (e : Entry) (sub : Bool) → Elf.enough e sub →
+    (s : State) × (run (Elf.env e sub) 28 (Elf.before e sub) ≡ Next s) ×
+    (run_function c (library sub) [ uint (left e), uint (right e) ] ≡ pure (uint (result s))) ×
+    (s.sp ≡ e.top) × (s.r 18 ≡ e.regs 18) × (result s < D)
+sdk_agrees c e sub ok =
+    let proof = Elf.wrapping e sub ok in
+    let a = bounded (e.regs 0) (e.regs 1) (e.reg64 0) (e.reg64 1) in
+    let b = bounded (e.regs 2) (e.regs 3) (e.reg64 2) (e.reg64 3) in
+    (proof.0, proof.1, execute c sub (left e) (right e) a b
+        ∙ ap (λ n. pure (uint n)) (sym proof.2), proof.4,
+     proof.7 18 (omega) (λ h. omega) (λ h. omega) (λ h. omega) (λ h. omega) (λ h. omega), rw proof.2 omega)

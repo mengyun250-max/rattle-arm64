@@ -1,0 +1,103 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Use Rattle's own parser for a function, and its interpretation of the
+-- packed function, including the raw lists nested under each conditional.
+from Prim.Native.Nat use ℕ
+from std.List use List, [], ◌∷◌
+from std.Path use refl, ◌≡◌
+from native.List use take, drop, length
+use Rattle.mir.specs.Internal.Parser as P
+use Rattle.mir.specs.Internal.Grammar as G
+from Rattle.mir.specs.Bodies use body_of
+from Rattle.mir.specs.Internal.Nesting use nested
+from Rattle.mir.specs.Internal.Grammar use function as parser
+from Rattle.mir.specs.Internal.Parser use parse, u64, four_bytes, ◌>>=◌
+from Rattle.mir.specs.Items use function_of
+use RattleLanguage.Syntax as S
+from RattleLanguage.Syntax use ◌⨾◌
+from Arm64Proof.Images use contract, minimum
+
+abbrev pub chunk : List ℕ → ℕ → List ℕ
+chunk file at =
+    let bytes = drop at file in take (parse four_bytes bytes) (drop 4 bytes)
+
+abbrev pub read : List ℕ → ℕ → S.Function
+read file at = function_of (parse parser (chunk file at))
+
+abbrev pub simple : S.Function
+simple = read contract 43
+
+abbrev pub callee : S.Function
+callee = read minimum 41
+
+abbrev pub caller : S.Function
+caller = read minimum 141
+
+-- Pin the item ids, the entry selection, the declared byte counts and
+-- exact end of each function, in addition to its parsed contents.
+abbrev pub target : ℕ
+target = 0x4b977113abf9c804
+
+pub boundaries :
+    (length contract ≡ 126) × (length minimum ≡ 312) ×
+    (parse u64 (drop 4 contract) ≡ parse u64 (drop 14 contract)) ×
+    (parse u64 (drop 4 minimum) ≡ parse u64 (drop 117 minimum)) ×
+    (parse u64 (drop 14 minimum) ≡ target) ×
+    (length (chunk contract 43) ≡ 44) × (length (chunk minimum 41) ≡ 72) ×
+    (length (chunk minimum 141) ≡ 132) ×
+    ((parser.run (chunk contract 43)).1 ≡ []) ×
+    ((parser.run (chunk minimum 41)).1 ≡ []) ×
+    ((parser.run (chunk minimum 141)).1 ≡ [])
+unfolding body_of nested parser G.generics G.ty G.int_ty G.entry G.statement G.rvalue G.operand
+    G.binary_op G.function_ref P.return ◌>>=◌ P.take_bytes P.byte four_bytes P.u32 u64
+    P.one_of P.counted_bytes P.raw P.items P.list
+boundaries = (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl)
+
+abbrev pub plain : List S.Ty → S.Ty → List S.Ty → S.Body → S.Function
+plain args result locals body = record {
+    generics = record { parameter_count = 0; terms = [] };
+    parameters = args; result = result; variables = locals; body = body;
+}
+
+abbrev pub hidden : List S.Ty
+hidden = [ S.non_null, S.non_null, S.usize, S.int S.u32, S.unit, S.raw_pointer, S.non_null, S.non_null ]
+
+abbrev pub set8 : ℕ → S.Statement
+set8 n = S.assign 0 (S.operand (S.constant (S.int S.u8) n))
+
+abbrev pub ret : ℕ → S.Body
+ret i = S.return (S.copy i) ⨾ S.skip
+
+abbrev pub choice : ℕ → S.Body
+choice i = S.assign 2 (S.operand (S.copy i)) ⨾ S.skip
+
+abbrev pub straight : S.Function
+straight = plain [] (S.int S.u8) (S.int S.u8 ∷ hidden) (set8 7 ⨾ ret 0)
+
+abbrev pub smaller : S.Function
+smaller = plain [ S.int S.u64, S.int S.u64 ] (S.int S.u64) (S.int S.u64 ∷ S.bool ∷ hidden)
+    (S.assign 3 (S.binary S.lt (S.int S.u64) (S.copy 0) (S.copy 1)) ⨾
+     S.cond (S.copy 3) (choice 0) (choice 1) ⨾ ret 2)
+
+abbrev pub invoke : S.Function
+invoke = plain [] (S.int S.u8) (S.int S.u8 ∷ S.bool ∷ S.int S.u64 ∷ hidden)
+    (S.call 2 (S.function target []) [ S.constant (S.int S.u64) 7, S.constant (S.int S.u64) 10 ] ⨾
+     S.assign 1 (S.binary S.eq (S.int S.u64) (S.copy 2) (S.constant (S.int S.u64) 7)) ⨾
+     S.cond (S.copy 1) (set8 7 ⨾ S.skip) (set8 1 ⨾ S.skip) ⨾ ret 0)
+
+pub initial : simple ≡ straight
+unfolding body_of nested parser G.generics G.ty G.int_ty G.entry G.statement G.rvalue G.operand
+    G.binary_op G.function_ref P.return ◌>>=◌ P.take_bytes P.byte four_bytes P.u32 u64
+    P.one_of P.counted_bytes P.raw P.items P.list
+initial = refl
+
+pub branches : callee ≡ smaller
+unfolding body_of nested parser G.generics G.ty G.int_ty G.entry G.statement G.rvalue G.operand
+    G.binary_op G.function_ref P.return ◌>>=◌ P.take_bytes P.byte four_bytes P.u32 u64
+    P.one_of P.counted_bytes P.raw P.items P.list
+branches = refl
+
+pub calls : caller ≡ invoke
+unfolding body_of nested parser G.generics G.ty G.int_ty G.entry G.statement G.rvalue G.operand
+    G.binary_op G.function_ref P.return ◌>>=◌ P.take_bytes P.byte four_bytes P.u32 u64
+    P.one_of P.counted_bytes P.raw P.items P.list
+calls = refl

@@ -4,6 +4,7 @@
 
 This program reads the load map, not a disassembly. Only bounded integer
 literals cross from the executable into AnTT. The theorem checks every fetch.
+The contracts and all cases also check MIR against Rattle's semantics.
 Run from rattle/. The input ELF is never executed.
 """
 import argparse
@@ -259,14 +260,17 @@ def render(code, case):
     return "\n".join(lines) + "\n"
 
 
-ANTT = ["antt", "report", "--no-cache", "--memory-limit", "1920MiB", "--arena-nodes", "48000000"]
+def antt_report(*args):
+    command = [os.environ.get("ANTT", "antt"), "report", "--no-cache",
+               "--memory-limit", "1920MiB", "--arena-nodes", "48000000"]
+    return subprocess.run([*command, *args], stdout=subprocess.PIPE)
 
 
 def expect_mismatch(src, module):
     # Recheck only the named theorem file with its full import closure.
     # A crash, timeout, parse failure, or an unrelated rejection is not evidence.
-    path = src / (module.removeprefix("A64.") + ".antt")
-    proc = subprocess.run([*ANTT, str(path)], stdout=subprocess.PIPE)
+    path = src / (module.rsplit(".", 1)[-1] + ".antt")
+    proc = antt_report(str(path))
     result = json.loads(proc.stdout)
     failures = [row["name"] for row in result.get("declarations", [])
                 if any(e["kind"] == "TypeMismatch" for e in row["errors"])]
@@ -276,8 +280,8 @@ def expect_mismatch(src, module):
     return failures
 
 
-def check_tree(src):
-    proc = subprocess.run([*ANTT, "--declared", "-j", "2", str(src)], stdout=subprocess.PIPE)
+def check_tree(src, required_modules=REQUIRED, extensions=("nat",)):
+    proc = antt_report("--declared", "-j", "2", str(src))
     if not proc.stdout:
         raise ValueError(f"AnTT supplied no verdict (status {proc.returncode})")
     result = json.loads(proc.stdout)
@@ -286,11 +290,12 @@ def check_tree(src):
         bad = [n for n, r in modules.items() if r["counts"]["rejected"]]
         raise ValueError("AnTT did not accept the machine proof: " + result["verdict"] + " " + ", ".join(bad))
     trust = result["trust"]
-    if (trust["assumed"] or trust["native_extensions"] != ["nat"] or trust["on_trust_by_module"]
+    if (result["caught"] or result["sums"]["modules_at_a_limit"]
+            or result["sums"]["modules_stopped_early"] or trust["assumed"] or trust["native_extensions"] != list(extensions) or trust["on_trust_by_module"]
             or trust["cached_with_natives"] or result["sums"]["libraries_unchecked"]
             or result["sums"]["not_admitted"] or result["sums"]["files_that_are_no_modules"]):
         raise ValueError("unexpected trust assumptions or incomplete proof")
-    for name, required in REQUIRED.items():
+    for name, required in required_modules.items():
         if name not in modules or not required.issubset(result["declared"].get(name, [])):
             raise ValueError(f"missing theorem or byte table in {name}")
     for name, module in modules.items():
@@ -299,6 +304,122 @@ def check_tree(src):
                 or any(module["counts"][k] for k in ("axioms", "admitted_by_signature", "rejected", "undetermined"))):
             raise ValueError(f"incomplete or unchecked module {name}")
     return result
+
+
+BRIDGE = PROJECT / "refinement"
+MIR_REQUIRED = {
+    "Arm64Proof.Images": {"contract", "minimum"},
+    "Arm64Proof.CoreImages": {"wrappers", "methods"},
+    "Arm64Proof.Bodies": {"boundaries", "initial", "branches", "calls"},
+    "Arm64Proof.Core": {"sizes", "implementation", "delegation"},
+    "Arm64Proof.Execute": {"simple_result", "minimum_result"},
+    "Arm64Proof.Call": {"caller_request", "callee_reply", "accepted", "rejected"},
+    "Arm64Proof.Operators": {"compare", "plus", "minus"},
+    "Arm64Proof.Results": {"smaller", "wrapping_add", "wrapping_sub"},
+    "Arm64Proof.Programs": {"function_agrees", "direct_agrees", "call_agrees"},
+    "Arm64Proof.Methods": {"execute", "sdk_agrees"},
+    "Arm64Proof.Forward": {"invokes", "forwards", "agrees"},
+}
+MIR_CAPTION = "Whole verdict --mir images. Regenerated in scratch by machine.py --mir-dir."
+CORE_CAPTION = "Function records from the matching SDK and arm64_wide crate MIR."
+# Include both the id and length-prefixed name of each function.
+CORE_RECORDS = {
+    "wrappers": ("wide.mir", 59, 236),
+    "methods": ("core.mir", 2186832, 2187082),
+}
+
+
+def render_mir(images, caption):
+    lines = [
+        "-- SPDX-License-Identifier: Apache-2.0",
+        "-- " + caption,
+        "from Prim.Native.Nat use ℕ",
+        "from std.List use List, [], ◌∷◌",
+    ]
+    for name, blob in images.items():
+        lines += ["", f"abbrev pub {name} : List ℕ", name + " = ["]
+        rows = [", ".join(map(str, blob[i:i + 16])) for i in range(0, len(blob), 16)]
+        lines.append("    " + ",\n    ".join(rows) + " ]")
+    return "\n".join(lines) + "\n"
+
+
+def project_files(original, root, **overrides):
+    root.mkdir()
+    settings = json.loads((original / "antt-project.json").read_text(encoding="utf-8"))
+    settings["mounts"] = {k: str(overrides.get(k, original / v).resolve())
+                          for k, v in settings["mounts"].items()}
+    (root / "antt-project.json").write_text(json.dumps(settings), encoding="utf-8")
+    shutil.copytree(original / "src", root / "src")
+    return root / "src"
+
+
+def checked_mir(root, mir_dir, crate_dir, report, negative):
+    # Mount the SAME scratch ELF images used by the machine checker.
+    # Type declarations are extracted from Rattle source, never from input MIR.
+    from mir_types import declarations
+    if (BRIDGE / "types/src/Lib.antt").read_text(encoding="utf-8") != declarations():
+        raise ValueError("standalone Rattle.mir.types does not match compiler/mir/src")
+    src = project_files(BRIDGE, root / "refinement", A64=root)
+    tables, metadata = {}, {}
+
+    def read(path, key, length=None, start=0, end=None):
+        if report and report.exists() and path.samefile(report):
+            raise ValueError("report and MIR paths must differ")
+        if length is not None and path.stat().st_size != length:
+            raise ValueError(f"unexpected size for {path}, expected {length}")
+        raw = path.read_bytes()
+        if end is not None and len(raw) < end:
+            raise ValueError(f"short MIR file: {path}")
+        data = raw[start:end]
+        metadata[key] = dict(file=path.name, file_sha256=hashlib.sha256(raw).hexdigest(),
+                             range=[start, start + len(data)], sha256=hashlib.sha256(data).hexdigest())
+        return data
+
+    if mir_dir:
+        tables["Images"] = (MIR_CAPTION, {
+            "contract": read(mir_dir / "main.mir", "contract", 126),
+            "minimum": read(mir_dir / "minimum" / "main.mir", "minimum", 312),
+        })
+    if crate_dir:
+        tables["CoreImages"] = (CORE_CAPTION, {
+            key: read(crate_dir / name, key, start=a, end=b)
+            for key, (name, a, b) in CORE_RECORDS.items()
+        })
+    for name, (caption, data) in tables.items():
+        (src / (name + ".antt")).write_text(render_mir(data, caption), encoding="utf-8")
+
+    checked = check_tree(src, MIR_REQUIRED, ["nat", "char", "string"])
+    for name in tables:
+        path = src / (name + ".antt")
+        if path.read_bytes() != (BRIDGE / "src" / path.name).read_bytes():
+            raise ValueError(f"checked {name} differs from reviewed MIR bytes")
+    print(f"AnTT accepted {checked['sums']['admitted']} refinement declarations, native nat/char/string")
+    for name in ("Images", "CoreImages"):
+        print(f"{name}: " + ("external MIR" if name in tables else "checked-in MIR"), flush=True)
+    rejected = []
+    if negative:
+        # Mutate after file ingestion. Require the precise source-level
+        # equality to break in AnTT, not a checksum or parser rejection.
+        for name, key, index, xor, module, theorem in (
+            ("Images", "minimum", 84, 2, "Arm64Proof.Bodies", "branches"),   # lt -> eq
+            ("CoreImages", "methods", 114, 1, "Arm64Proof.Core", "implementation"),  # add -> sub
+        ):
+            if name not in tables:
+                continue
+            caption, blobs = tables[name]
+            changed = bytearray(blobs[key])
+            changed[index] ^= xor
+            path = src / (name + ".antt")
+            path.write_text(render_mir({**blobs, key: changed}, caption), encoding="utf-8")
+            failures = expect_mismatch(src, module)
+            if theorem not in failures:
+                raise ValueError(f"expected {module}.{theorem} to fail")
+            path.write_text(render_mir(blobs, caption), encoding="utf-8")
+            offset = metadata[key]["range"][0] + index
+            rejected.append(dict(case=key, offset=offset, xor=xor, module=module, failures=failures))
+            print(f"AnTT rejected {key} MIR change at byte {offset} in {module}.{theorem}", flush=True)
+    checked["mir_binding"] = {"external": metadata, "rejected_mutations": rejected}
+    return checked
 
 
 def build(case, work, sdk):
@@ -322,16 +443,12 @@ def build(case, work, sdk):
     return path
 
 
-def verify(inputs, work, report=None, negative=False):
+def verify(inputs, work, report=None, negative=False, mir_dir=None, crate_dir=None,
+           refinement=False, negative_mir=False):
     # Only the selected byte tables are regenerated. All theorem text
     # stays unchanged, including when checking deliberate mutations.
     root = work / "proofs"
-    root.mkdir()
-    settings = json.loads((PROJECT / "antt-project.json").read_text())
-    settings["mounts"] = {k: str((PROJECT / v).resolve()) for k, v in settings["mounts"].items()}
-    (root / "antt-project.json").write_text(json.dumps(settings), encoding="utf-8")
-    src = root / "src"
-    shutil.copytree(PROJECT / "src", src)
+    src = project_files(PROJECT, root)
     images, binding = {}, {}
     for case, path in inputs.items():
         if report and report.exists() and path.samefile(report):
@@ -352,8 +469,11 @@ def verify(inputs, work, report=None, negative=False):
         if (src / case.image).read_bytes() != (PROJECT / "src" / case.image).read_bytes():
             raise ValueError(f"checked {case.name} image differs from the reviewed slice")
     print(f"AnTT accepted {result['sums']['admitted']} project declarations, no axioms, holes or cache; native nat")
+    print("ELF inputs checked this run: " + ", ".join(binding))
     for case in images:
         print(f"{case.crate}: {case.result}", flush=True)
+    if refinement:
+        result["arm64_refinement"] = checked_mir(root, mir_dir, crate_dir, report, negative or negative_mir)
     rejected = []
     if negative:
         for case, code in images.items():
@@ -370,30 +490,53 @@ def verify(inputs, work, report=None, negative=False):
     if report:
         # Publish a positive report only after every requested check passes.
         result["arm64_binding"] = {"images": binding, "rejected_mutations": rejected}
-        report.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        with tempfile.TemporaryDirectory(dir=report.parent) as output_dir:
+            temporary = Path(output_dir) / "report.json"
+            temporary.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            temporary.replace(report)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--case", choices=[*CASES, "all"], default="contract",
-                        help="select a program, or build and check all three together")
+    parser.add_argument("--case", choices=[*CASES, "contracts", "all"], default="contract",
+                        help="select a program, the two source contracts, or all three")
     inputs_group = parser.add_mutually_exclusive_group()
     inputs_group.add_argument("--elf", type=Path, help="read this already built PIE, never execute it")
     inputs_group.add_argument("--elf-dir", type=Path, help="read PIEs named contract, minimum, wide")
     inputs_group.add_argument("--sdk", type=Path, help="build from the ARM64 SDK (bin/rattle and lib/)")
+    parser.add_argument("--mir-dir", type=Path,
+                        help="bind verdict outputs main.mir and minimum/main.mir (contracts or all)")
+    parser.add_argument("--crate-mir-dir", type=Path,
+                        help="bind SDK core.mir and wide.mir function records (all)")
+    parser.add_argument("--negative-mir", action="store_true", help="mutate only the supplied MIR inputs")
     parser.add_argument("--report", type=Path, help="write the AnTT JSON report plus ELF bindings")
     parser.add_argument("--negative", action="store_true", help="also check deliberate byte changes")
     args = parser.parse_args()
-    if args.case == "all" and args.elf:
+    refinement = args.case in ("contracts", "all")
+    if args.mir_dir and not refinement:
+        parser.error("--mir-dir requires --case contracts or all")
+    if args.crate_mir_dir and args.case != "all":
+        parser.error("--crate-mir-dir requires --case all")
+    if args.negative_mir and not (args.mir_dir or args.crate_mir_dir):
+        parser.error("--negative-mir requires a MIR input directory")
+    if refinement and args.elf:
         parser.error("--elf requires a single case")
-    cases = CASES.values() if args.case == "all" else [CASES[args.case]]
+    if args.sdk and (args.sdk / "bin/antt").is_file():
+        os.environ.setdefault("ANTT", str((args.sdk / "bin/antt").resolve()))
+    cases = CASES.values() if refinement else [CASES[args.case]]
+    if args.case == "contracts":
+        cases = [CASES["contract"], CASES["minimum"]]
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         if args.elf_dir:
             inputs = {case: args.elf_dir / case.name for case in cases}
+        elif args.case == "contracts" and args.mir_dir and not args.sdk:
+            inputs = {CASES["contract"]: args.mir_dir / "contract-exe",
+                      CASES["minimum"]: args.mir_dir / "minimum" / "contract-exe"}
         else:
             inputs = {case: args.elf or build(case, work, args.sdk) for case in cases}
-        verify(inputs, work, args.report, args.negative)
+        verify(inputs, work, args.report, args.negative, args.mir_dir, args.crate_mir_dir,
+               refinement, args.negative_mir)
 
 
 if __name__ == "__main__":

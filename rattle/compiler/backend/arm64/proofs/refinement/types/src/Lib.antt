@@ -1,0 +1,339 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+-- Derived from compiler/mir/src by tests/arm64_elf/mir_types.py.
+-- Data declarations only. Grammar, meaning and denotation come from Rattle.
+from Prim.Native.Nat use ℕ
+from RattleIntegers.Integer use ℤ
+from std.Bool use Bool as Boolean
+from std.Option use Option
+
+pub data ty-IntTy : Type 0 where
+  U8 : ty-IntTy
+  U16 : ty-IntTy
+  U32 : ty-IntTy
+  U64 : ty-IntTy
+  U128 : ty-IntTy
+  I8 : ty-IntTy
+  I16 : ty-IntTy
+  I32 : ty-IntTy
+  I64 : ty-IntTy
+  I128 : ty-IntTy
+
+pub data ty-Format : Type 0 where
+  Binary32 : ty-Format
+  Binary64 : ty-Format
+
+pub data ty-Ty : Type 0 where
+  Unit : ty-Ty
+  Bool : ty-Ty
+  Usize : ty-Ty
+  Isize : ty-Ty
+  RawPointer : ty-Ty
+  NonNull : ty-Ty
+  Int : ty-IntTy → ty-Ty
+  Float : ty-Format → ty-Ty
+  MaybeNan : ty-Format → ty-Ty
+  Term : ℕ → ty-Ty
+
+pub data ty-Term (List : Type 0 → Type 0) : Type 0 where
+  «Type» : ty-Ty → ty-Term List
+  FixedArray : ty-Ty → ℕ → ty-Term List
+  FixedSimd : ty-Ty → ℕ → ty-Term List
+  MaybeUninit : ty-Ty → ty-Term List
+  Named : ℕ → (List ℕ) → ty-Term List
+  Const : ℕ → ty-Term List
+  Array : ℕ → ℕ → ty-Term List
+  Simd : ℕ → ℕ → ty-Term List
+  Impl : ℕ → (List ℕ) → ty-Term List
+  Part : ℕ → ℕ → ty-Term List
+  Apply : ℕ → (List ℕ) → ty-Term List
+
+pub data operator-Mode : Type 0 where
+  Strict : operator-Mode
+  Wrapping : operator-Mode
+  Saturating : operator-Mode
+  AnyNan : operator-Mode
+
+pub data operator-Rounding : Type 0 where
+  TowardZero : operator-Rounding
+  TowardNegative : operator-Rounding
+  TowardPositive : operator-Rounding
+  TiesAway : operator-Rounding
+  TiesEven : operator-Rounding
+
+pub data operator-UnaryOp : Type 0 where
+  Neg : operator-UnaryOp
+  Not : operator-UnaryOp
+  Abs : operator-Mode → operator-UnaryOp
+  LeadingZeros : operator-UnaryOp
+  TrailingZeros : operator-UnaryOp
+  CountOnes : operator-UnaryOp
+  SwapBytes : operator-UnaryOp
+  ReverseBits : operator-UnaryOp
+  IsNan : operator-UnaryOp
+  Canonical : operator-UnaryOp
+  Sqrt : operator-Mode → operator-UnaryOp
+  ToWhole : operator-Mode → operator-Rounding → operator-UnaryOp
+
+pub data operator-BinaryOp : Type 0 where
+  Add : operator-Mode → operator-BinaryOp
+  Sub : operator-Mode → operator-BinaryOp
+  Mul : operator-Mode → operator-BinaryOp
+  Div : operator-Mode → operator-BinaryOp
+  Rem : operator-Mode → operator-BinaryOp
+  Min : operator-Mode → operator-BinaryOp
+  Max : operator-Mode → operator-BinaryOp
+  Minimum : operator-Mode → operator-BinaryOp
+  Maximum : operator-Mode → operator-BinaryOp
+  CopySign : operator-BinaryOp
+  BitAnd : operator-BinaryOp
+  BitOr : operator-BinaryOp
+  BitXor : operator-BinaryOp
+  BitNand : operator-BinaryOp
+  Shl : operator-Mode → operator-BinaryOp
+  Shr : operator-Mode → operator-BinaryOp
+  RotateLeft : operator-BinaryOp
+  RotateRight : operator-BinaryOp
+  BitDeposit : operator-BinaryOp
+  BitExtract : operator-BinaryOp
+  CarrylessMul : operator-BinaryOp
+  Eq : operator-BinaryOp
+  Ne : operator-BinaryOp
+  Lt : operator-BinaryOp
+  Le : operator-BinaryOp
+  Gt : operator-BinaryOp
+  Ge : operator-BinaryOp
+  ThreeWay : operator-BinaryOp
+
+pub data operator-WideOp : Type 0 where
+  OverflowingAdd : operator-WideOp
+  OverflowingSub : operator-WideOp
+  OverflowingMul : operator-WideOp
+  WideningMul : operator-WideOp
+  WideningCarrylessMul : operator-WideOp
+
+pub data operator-BulkOp : Type 0 where
+  CopyBytes : operator-BulkOp
+  CopyNonoverlapping : operator-BulkOp
+  FillBytes : operator-BulkOp
+  CompareBytes : operator-BulkOp
+
+pub data operator-Ordering : Type 0 where
+  AcquireRelease : operator-Ordering
+  SeqCst : operator-Ordering
+
+pub data operator-Intrinsic (SystemCall : Type 0) : Type 0 where
+  Wide : operator-WideOp → ty-Ty → operator-Intrinsic SystemCall
+  FunnelShl : operator-Intrinsic SystemCall
+  FunnelShr : operator-Intrinsic SystemCall
+  Select : ty-Ty → operator-Intrinsic SystemCall
+  Repeat : ty-Ty → operator-Intrinsic SystemCall
+  BlackBox : ty-Ty → operator-Intrinsic SystemCall
+  Transmute : ty-Ty → ty-Ty → operator-Intrinsic SystemCall
+  Prefetch : operator-Intrinsic SystemCall
+  SpinLoop : operator-Intrinsic SystemCall
+  Offset : operator-Intrinsic SystemCall
+  Distance : operator-Intrinsic SystemCall
+  Addr : operator-Intrinsic SystemCall
+  WithAddr : operator-Intrinsic SystemCall
+  ExposeProvenance : operator-Intrinsic SystemCall
+  WithExposedProvenance : operator-Intrinsic SystemCall
+  MapPages : operator-Intrinsic SystemCall
+  UnmapPages : operator-Intrinsic SystemCall
+  AtomicLoad : operator-Ordering → ty-Ty → operator-Intrinsic SystemCall
+  AtomicStore : operator-Ordering → ty-Ty → operator-Intrinsic SystemCall
+  Swap : operator-Ordering → ty-Ty → operator-Intrinsic SystemCall
+  CompareExchange : operator-Ordering → ty-Ty → operator-Intrinsic SystemCall
+  Fetch : operator-BinaryOp → operator-Ordering → ty-Ty → operator-Intrinsic SystemCall
+  Fence : operator-Intrinsic SystemCall
+  Spawn : operator-Intrinsic SystemCall
+  Wait : operator-Intrinsic SystemCall
+  Wake : operator-Intrinsic SystemCall
+  SystemCall : SystemCall → operator-Intrinsic SystemCall
+  RemapPages : operator-Intrinsic SystemCall
+
+pub data rvalue-Operand : Type 0 where
+  Copy : ℕ → rvalue-Operand
+  Constant : ty-Ty → ℕ → rvalue-Operand
+  WideConstant : ty-Ty → ℕ → rvalue-Operand
+
+pub data rvalue-Projection : Type 0 where
+  Field : ℕ → ℕ → rvalue-Projection
+  Element : rvalue-Operand → rvalue-Projection
+  Further : rvalue-Operand → rvalue-Projection
+  Unaligned : rvalue-Projection
+
+pub record rvalue-Place (List : Type 0 → Type 0) : Type 0 where
+  pub pointer : rvalue-Operand
+  pub ty : ty-Ty
+  pub projections : (List rvalue-Projection)
+
+pub data rvalue-GenericArg : Type 0 where
+  Known : ℕ → rvalue-GenericArg
+  FromTable : rvalue-Operand → rvalue-GenericArg
+  TablePart : rvalue-Operand → ℕ → rvalue-GenericArg
+
+pub data rvalue-FunctionRef (List : Type 0 → Type 0) : Type 0 where
+  Function : ℕ → (List rvalue-GenericArg) → rvalue-FunctionRef List
+  Method : rvalue-GenericArg → ℕ → ℕ → (List rvalue-GenericArg) → rvalue-FunctionRef List
+  Indirect : rvalue-Operand → rvalue-FunctionRef List
+  IndirectC : rvalue-Operand → rvalue-FunctionRef List
+
+pub data rvalue-Rvalue (List : Type 0 → Type 0) (SystemCall : Type 0) : Type 0 where
+  Operand : rvalue-Operand → rvalue-Rvalue List SystemCall
+  Unary : operator-UnaryOp → ty-Ty → rvalue-Operand → rvalue-Rvalue List SystemCall
+  Binary : operator-BinaryOp → ty-Ty → rvalue-Operand → rvalue-Operand → rvalue-Rvalue List SystemCall
+  MulAdd : operator-Mode → ty-Ty → rvalue-Operand → rvalue-Operand → rvalue-Operand → rvalue-Rvalue List SystemCall
+  Cast : ty-Ty → ty-Ty → rvalue-Operand → rvalue-Rvalue List SystemCall
+  TruncatingCast : ty-Ty → ty-Ty → rvalue-Operand → rvalue-Rvalue List SystemCall
+  SaturatingCast : ty-Ty → ty-Ty → rvalue-Operand → rvalue-Rvalue List SystemCall
+  BitCast : ty-Ty → ty-Ty → rvalue-Operand → rvalue-Rvalue List SystemCall
+  RoundingCast : operator-Mode → ty-Ty → ty-Ty → rvalue-Operand → rvalue-Rvalue List SystemCall
+  ChooseBits : ty-Format → rvalue-Operand → rvalue-Rvalue List SystemCall
+  Construct : ty-Ty → ℕ → (List rvalue-Operand) → rvalue-Rvalue List SystemCall
+  Extract : rvalue-Operand → ℕ → ℕ → rvalue-Rvalue List SystemCall
+  VariantOf : rvalue-Operand → rvalue-Rvalue List SystemCall
+  Load : (rvalue-Place List) → rvalue-Rvalue List SystemCall
+  AddressOf : (rvalue-Place List) → rvalue-Rvalue List SystemCall
+  VariantAt : (rvalue-Place List) → rvalue-Rvalue List SystemCall
+  SizeOf : ty-Ty → rvalue-Rvalue List SystemCall
+  AlignOf : ty-Ty → rvalue-Rvalue List SystemCall
+  SizeFrom : rvalue-GenericArg → rvalue-Rvalue List SystemCall
+  AlignFrom : rvalue-GenericArg → rvalue-Rvalue List SystemCall
+  ConstValue : ℕ → rvalue-Rvalue List SystemCall
+  IsSame : rvalue-GenericArg → rvalue-GenericArg → rvalue-Rvalue List SystemCall
+  FunctionPointer : (rvalue-FunctionRef List) → rvalue-Rvalue List SystemCall
+  CFunctionPointer : ℕ → rvalue-Rvalue List SystemCall
+  TablePointer : ℕ → rvalue-Rvalue List SystemCall
+  StaticPointer : ℕ → rvalue-Rvalue List SystemCall
+  ThreadLocalPointer : ℕ → rvalue-Rvalue List SystemCall
+  Intrinsic : (operator-Intrinsic SystemCall) → (List rvalue-Operand) → rvalue-Rvalue List SystemCall
+
+pub data rvalue-Mask : Type 0 where
+  TrueLanes : rvalue-Operand → rvalue-Mask
+  TopBits : rvalue-Operand → rvalue-Mask
+  SetBits : rvalue-Operand → rvalue-Mask
+  FirstLanes : rvalue-Operand → rvalue-Mask
+
+pub data rvalue-VectorOp (List : Type 0 → Type 0) (SystemCall : Type 0) : Type 0 where
+  EachLane : (rvalue-Rvalue List SystemCall) → rvalue-VectorOp List SystemCall
+  AllOnesIf : (rvalue-Rvalue List SystemCall) → rvalue-VectorOp List SystemCall
+  LaneIndices : rvalue-VectorOp List SystemCall
+  Select : rvalue-Mask → rvalue-Operand → rvalue-Operand → rvalue-VectorOp List SystemCall
+  Fold : operator-BinaryOp → rvalue-Operand → rvalue-Operand → rvalue-VectorOp List SystemCall
+  GetLane : rvalue-Operand → rvalue-Operand → rvalue-VectorOp List SystemCall
+  SetLane : rvalue-Operand → rvalue-Operand → rvalue-Operand → rvalue-VectorOp List SystemCall
+  Shuffle : rvalue-Operand → rvalue-Operand → (List ℕ) → rvalue-VectorOp List SystemCall
+  ShuffleBy : rvalue-Operand → rvalue-Operand → rvalue-Operand → rvalue-VectorOp List SystemCall
+  Swizzle : (Option ℕ) → rvalue-Operand → rvalue-Operand → rvalue-VectorOp List SystemCall
+  ToBools : rvalue-Mask → rvalue-VectorOp List SystemCall
+  ToBitmask : rvalue-Operand → rvalue-VectorOp List SystemCall
+  FromArray : rvalue-Operand → rvalue-VectorOp List SystemCall
+  ToArray : rvalue-Operand → rvalue-VectorOp List SystemCall
+  Reinterpret : rvalue-Operand → rvalue-VectorOp List SystemCall
+  MaskedLoad : rvalue-Mask → rvalue-Operand → rvalue-Operand → rvalue-VectorOp List SystemCall
+  Gather : rvalue-Mask → rvalue-Operand → rvalue-Operand → rvalue-VectorOp List SystemCall
+  MaskedStore : rvalue-Mask → rvalue-Operand → rvalue-Operand → rvalue-VectorOp List SystemCall
+  Scatter : rvalue-Mask → rvalue-Operand → rvalue-Operand → rvalue-VectorOp List SystemCall
+  Sha256Rounds : rvalue-Operand → rvalue-Operand → rvalue-VectorOp List SystemCall
+  Sha256Schedule : rvalue-Operand → rvalue-VectorOp List SystemCall
+
+pub data constant-Constant (Constants : Type 0) (Repeated : Type 0) (List : Type 0 → Type 0) : Type 0 where
+  Scalar : ty-Ty → ℕ → constant-Constant Constants Repeated List
+  Aggregate : ty-Ty → ℕ → Constants → constant-Constant Constants Repeated List
+  Function : ℕ → (List ℕ) → constant-Constant Constants Repeated List
+  Table : ℕ → constant-Constant Constants Repeated List
+  Static : ℕ → ℕ → constant-Constant Constants Repeated List
+  Repeat : ty-Ty → ℕ → Repeated → constant-Constant Constants Repeated List
+
+pub record item-Generics (List : Type 0 → Type 0) : Type 0 where
+  pub parameter_count : ℕ
+  pub terms : (List (ty-Term List))
+
+pub data item-Entry (List : Type 0 → Type 0) : Type 0 where
+  Start : item-Entry List
+  Resume : (rvalue-Place List) → ℕ → ℕ → item-Entry List
+
+pub record item-Function (Body : Type 0) (List : Type 0 → Type 0) : Type 0 where
+  pub generics : (item-Generics List)
+  pub parameters : (List ty-Ty)
+  pub result : ty-Ty
+  pub variables : (List ty-Ty)
+  pub entry : (item-Entry List)
+  pub body : Body
+
+pub record item-Repr (List : Type 0 → Type 0) : Type 0 where
+  pub orders : (List (List ℕ))
+  pub discriminants : (List ℤ)
+  pub tag : (Option ty-IntTy)
+  pub align : ℕ
+  pub valid : (Option (ℕ × ℕ))
+
+pub record item-TypeDefinition (List : Type 0 → Type 0) : Type 0 where
+  pub generics : (item-Generics List)
+  pub variants : (List (List ty-Ty))
+  pub repr : (item-Repr List)
+  pub hides_niche : Boolean
+
+pub record item-Method (List : Type 0 → Type 0) : Type 0 where
+  pub function : ℕ
+  pub arguments : (List ℕ)
+
+pub data item-ImplConstant : Type 0 where
+  InStatic : ℕ → item-ImplConstant
+  Forwarded : ℕ → ℕ → ℕ → item-ImplConstant
+  ConstParameter : ℕ → item-ImplConstant
+
+pub record item-Impl (List : Type 0 → Type 0) : Type 0 where
+  pub trait_id : ℕ
+  pub generics : (item-Generics List)
+  pub parts : (List ℕ)
+  pub constants : (List item-ImplConstant)
+  pub methods : (List (item-Method List))
+
+pub record item-ThreadLocal (List : Type 0 → Type 0) : Type 0 where
+  pub terms : (List (ty-Term List))
+  pub ty : ty-Ty
+
+pub record item-Static (Constants : Type 0) (Repeated : Type 0) (List : Type 0 → Type 0) : Type 0 where
+  pub id : ℕ
+  pub terms : (List (ty-Term List))
+  pub ty : ty-Ty
+  pub initial : (constant-Constant Constants Repeated List)
+  pub writable : Boolean
+
+pub data item-Declaration (Constants : Type 0) (Repeated : Type 0) (List : Type 0 → Type 0) : Type 0 where
+  «Type» : (item-TypeDefinition List) → item-Declaration Constants Repeated List
+  Impl : (item-Impl List) → item-Declaration Constants Repeated List
+  ThreadLocal : (item-ThreadLocal List) → item-Declaration Constants Repeated List
+  Static : (item-Static Constants Repeated List) → item-Declaration Constants Repeated List
+
+pub data body-AbortKind : Type 0 where
+  UserAbort : body-AbortKind
+  StackOverflow : body-AbortKind
+  HeapOverflow : body-AbortKind
+  TypeOverflow : body-AbortKind
+  TableOverflow : body-AbortKind
+
+pub record body-Arm (Body : Type 0) (List : Type 0 → Type 0) : Type 0 where
+  pub keys : (List ℕ)
+  pub body : Body
+
+pub data body-Statement (Body : Type 0) (List : Type 0 → Type 0) (SystemCall : Type 0) : Type 0 where
+  Assign : ℕ → (rvalue-Rvalue List SystemCall) → body-Statement Body List SystemCall
+  Store : (rvalue-Place List) → rvalue-Operand → body-Statement Body List SystemCall
+  Vector : ℕ → (rvalue-VectorOp List SystemCall) → body-Statement Body List SystemCall
+  Bulk : ℕ → operator-BulkOp → (List rvalue-Operand) → body-Statement Body List SystemCall
+  Call : ℕ → (rvalue-FunctionRef List) → (List rvalue-Operand) → body-Statement Body List SystemCall
+  ReadConstant : ℕ → rvalue-GenericArg → ℕ → ℕ → body-Statement Body List SystemCall
+  WithStorage : ℕ → ty-Ty → Body → body-Statement Body List SystemCall
+  WithWitness : rvalue-Operand → ℕ → (List (ty-Term List)) → (List ty-Ty) → Body → body-Statement Body List SystemCall
+  Cond : rvalue-Operand → Body → Body → body-Statement Body List SystemCall
+  Switch : rvalue-Operand → (List (body-Arm Body List)) → Body → body-Statement Body List SystemCall
+  Block : Body → body-Statement Body List SystemCall
+  Loop : Body → body-Statement Body List SystemCall
+  Exit : ℕ → body-Statement Body List SystemCall
+  Return : rvalue-Operand → body-Statement Body List SystemCall
+  Label : ℕ → body-Statement Body List SystemCall
+  Abort : body-AbortKind → body-Statement Body List SystemCall
+  Unreachable : body-Statement Body List SystemCall
