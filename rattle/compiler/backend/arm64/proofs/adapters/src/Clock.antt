@@ -1,0 +1,87 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- time() becomes clock_gettime(CLOCK_REALTIME, sp). A negative reply
+-- bypasses the stack load. On success the second field is never read.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from std.Path use refl, ap, ◌≡◌
+from native.Bool use eqb
+from std.Bool use Bool, true, false, cond, beq
+from A64.Word use W, H, wrap
+from A64.Flags use Flags
+from A64.Decode use set
+from A64.Machine use State, Bank, Next, Svc, put
+from A64Adapters.Motion use base, entry, stopped, response, run
+from A64Adapters.Routes use registers
+from A64Adapters.Branch use state, End
+from A64Adapters.Cells use Seq, Empty, Access, Stack, result
+
+abbrev pub dst : State → ℕ
+dst t = wrap (t.sp + W - 32)
+
+abbrev pub path : State → ℕ → State
+path s off = record s { pc = base + off }
+
+abbrev pub loaded : State → ℕ → State
+loaded s off = path (state s (result s 1).0) off
+
+abbrev pub reply : State → ℕ → Bank → Flags → State
+reply t raw mem f = response (stopped t 25) raw mem f
+
+abbrev pub Reject : State → Type 0
+Reject t = (raw : ℕ) (mem : Bank) (f : Flags) → H ≤ raw → raw < W →
+    let s = reply t raw mem f in
+    let u = path s 0xba4 in
+    (run 1 s ≡ Next u) × ((result u 4).1 ≡ Empty) × End t u (result u 4).0 raw mem
+
+abbrev pub Read : State → Type 0
+Read t = (raw : ℕ) (mem : Bank) (f : Flags) → raw < H →
+    let s = reply t raw mem f in
+    let u = path s 0x8d4 in
+    let d = dst t in
+    let p = t.r 0 in
+    (run 1 s ≡ Next u) ×
+    ((p ≡ 0) →
+        let w = loaded u 0xba8 in
+        (result u 2 ≡ (Next w, Stack d Empty)) ×
+        ((result w 3).1 ≡ Empty) × End t w (result w 3).0 (mem d) mem) ×
+    (0 < p →
+        let w = loaded u 0x8dc in
+        (result u 2 ≡ (Next w, Stack d Empty)) ×
+        ((result w 5).1 ≡ Access false (p + 0) Empty) ×
+        End t w (result w 5).0 (mem d) (put mem (p + 0) (mem d)))
+
+abbrev pub Route : State → Type 0
+Route t =
+    let k = stopped t 25 in
+    (run 25 t ≡ Svc 0 k) × (k.pc ≡ base + 0x8cc) × (k.r 8 ≡ 113) ×
+    (registers k ≡ (0, dst t, 0, 0, 0, 0)) ×
+    (k.sp ≡ dst t) × (k.mem ≡ t.mem) × (k.r 18 ≡ t.r 18) ×
+    (k.r 30 ≡ t.r 30) × Reject t × Read t
+
+pub negative : (z : State) (lr : ℕ) → Reject (entry z 201 lr)
+negative z lr raw mem f low high =
+    let s = reply (entry z 201 lr) raw mem f in
+    let sign : beq true (set raw 63) ≡ true = grind_qf in
+    (ap (λ b. Next (record s { pc = cond b (base + 0xba4) (base + 0x8d4) })) sign,
+     refl, (refl, refl, refl, refl, refl, refl))
+
+pub success : (z : State) (lr : ℕ) → Read (entry z 201 lr)
+success z lr raw mem f low =
+    let t = entry z 201 lr in
+    let s = reply t raw mem f in
+    let u = path s 0x8d4 in
+    let sign : beq true (set raw 63) ≡ false = grind_qf in
+    let both : Bool → Seq = λ b. (Next (record (state u (result u 1).0) {
+        pc = cond b (base + 0xba8) (base + 0x8dc) }), Stack (dst t) Empty) in
+    (ap (λ b. Next (record s { pc = cond b (base + 0xba4) (base + 0x8d4) })) sign,
+     (λ ptr.
+        let skip : beq true (eqb (z.r 0) 0) ≡ true = rw ptr refl in
+        (ap both skip, refl, (refl, refl, refl, refl, refl, refl))),
+     λ ptr.
+        let store : beq true (eqb (z.r 0) 0) ≡ false = grind_qf in
+        (ap both store, refl, (refl, refl, refl, refl, refl, refl)))
+
+pub time : (z : State) (lr : ℕ) → Route (entry z 201 lr)
+time z lr =
+    let sp : wrap (dst (entry z 201 lr) + 0) ≡ dst (entry z 201 lr) = omega in
+    (refl, refl, refl, ap (λ p. (0, p, 0, 0, 0, 0)) sp, refl, refl, refl, refl,
+        negative z lr, success z lr)

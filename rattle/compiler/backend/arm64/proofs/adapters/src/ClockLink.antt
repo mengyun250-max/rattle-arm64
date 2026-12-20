@@ -1,0 +1,88 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌
+from std.Path use refl, ap, subst, sym, ◌≡◌, ◌∙◌
+from std.Bool use true, false
+from std.Logic use ◌⊎◌, inl, inr
+from A64.Word use W, H
+from A64.Machine use Bank, State, Map, allowed, put
+from A64.Flags use Flags
+from A64Calls.Stack use Intact, Room
+from A64Calls.Spill use entered, saved
+from A64Calls.Compat use jumped
+from A64Adapters.Bridge use mapped
+from A64Adapters.Image use target
+from A64Adapters.Site use Contract, Body, Linked, join
+from A64Adapters.Clock use Route, dst, path, loaded, reply, time
+from A64Adapters.Cells use Valid, Stack, Empty, Access, result
+from A64Adapters.Returns use Sent, send
+use A64Adapters.Slots as S
+
+-- A non-null successful output has one writable word outside the
+-- caller's saved frame and the scratch area. The failure path needs none.
+abbrev pub Output : Map → ℕ → ℕ → Type 0
+Output m b p = (allowed m false p ≡ true) × ((p + 8 ≤ b - 32) ⊎ (b + 192 ≤ p))
+
+pub store : (m : Map) (b p seconds : ℕ) (frame mem : Bank) →
+    32 ≤ b → Output m b p → Intact b frame mem →
+    Intact b frame (put mem (p + 0) seconds)
+store m b p seconds frame mem lo dest live i hi used =
+    let same : put mem (p + 0) seconds (b + 8 * i) ≡ mem (b + 8 * i) = disjoint dest.1 in
+    same ∙ live i hi used
+  where
+    disjoint : (p + 8 ≤ b - 32) ⊎ (b + 192 ≤ p) →
+        put mem (p + 0) seconds (b + 8 * i) ≡ mem (b + 8 * i)
+    disjoint (inl before) = grind_qf
+    disjoint (inr after) = grind_qf
+
+abbrev pub Verified : Contract
+Verified m b z v t =
+    let d = dst t in
+    let p = t.r 0 in
+    let frame = (saved b z v).cells in
+    Route t × (d ≡ b - 32) ×
+    ((raw : ℕ) (mem : Bank) (f : Flags) → H ≤ raw → raw < W → Intact b frame mem →
+        Sent m b z v t (path (reply t raw mem f) 0xba4) 4 raw mem) ×
+    ((raw : ℕ) (mem : Bank) (f : Flags) → raw < H → Intact b frame mem →
+        let u = path (reply t raw mem f) 0x8d4 in
+        (p ≡ 0 → Valid m (result u 2).1 ×
+            Sent m b z v t (loaded u 0xba8) 3 (mem d) mem) ×
+        (0 < p → Output m b p → Valid m (result u 2).1 ×
+            Sent m b z v t (loaded u 0x8dc) 5 (mem d) (put mem (p + 0) (mem d))))
+
+pub verify : Body 201 Verified
+verify rawmap b z v room spare bottom deliver =
+    let m = mapped rawmap in
+    let w = entered b z v in
+    let t = jumped m w 201 target in
+    let d = dst t in
+    let p = t.r 0 in
+    let route = time w (t.r 30) in
+    let address : d ≡ b - 32 = omega room.3 in
+    let low : 32 ≤ t.sp = omega in
+    let high : t.sp < W = omega room.3 in
+    let read : Valid m (Stack d Empty) =
+        rw address (omega room.0, grind_qf (room.0, room.2, room.3), refl) in
+    (route, address,
+     (λ raw mem f lo hi live.
+        let err = route.8 raw mem f lo hi in
+        send m b z v t (path (reply t raw mem f) 0xba4) 4 raw mem Empty
+            low high deliver live refl err.1 err.2),
+     λ raw mem f ok live.
+        let good = route.9 raw mem f ok in
+        let u = path (reply t raw mem f) 0x8d4 in
+        ((λ ptr.
+            let skip = good.1 ptr in
+            let access = subst (Valid m) (sym (ap (λ pair. pair.1) skip.0)) read in
+            (access, send m b z v t (loaded u 0xba8) 3 (mem d) mem Empty
+                 low high deliver live refl skip.1 skip.2)),
+         λ ptr dest.
+            let out = good.2 ptr in
+            let access = subst (Valid m) (sym (ap (λ pair. pair.1) out.0)) read in
+            let frame = store m b p (mem d) (saved b z v).cells mem (omega) dest live in
+            let addr : p + 0 ≡ p = omega in
+            (access, send m b z v t (loaded u 0x8dc) 5 (mem d) (put mem (p + 0) (mem d))
+                (Access false (p + 0) Empty) low high deliver frame
+                (rw addr dest.0, refl) out.1 out.2)))
+
+pub linked_time : Linked S.slot33 Verified
+linked_time = join S.slot33 Verified (omega, omega, omega) refl refl verify
