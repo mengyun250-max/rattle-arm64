@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# Use the original proof steps, once per process. This checks a MIR contract.
+# Use the original proof steps, once per process. Each checks a MIR contract.
 # The semantics and program statement come from the upstream Linux model.
-# RATTLE_ARM64_MACHINE=1 also checks the linked BL-to-trap slice in AnTT.
+# RATTLE_ARM64_MACHINE=1 also checks two linked code slices in AnTT.
 # It proves no general MIR-to-ELF translation theorem.
 set -euo pipefail
 if (( $# == 0 )); then
@@ -11,7 +11,6 @@ if (( $# == 0 )); then
 fi
 runner=("$@")
 export LC_ALL=C RATTLE_STACK_BYTES=${RATTLE_STACK_BYTES:-67108864}
-testdir=tests/arm64_elf/contract
 out=${RATTLE_CHECK_DIR:-"$PWD/build/arm64-contract"}
 mkdir -p "$out"
 if [[ ! -s build/compiler/proving/logic-hashes/src/lib.rt || ! -e build/call-table/src/Lib.antt ]]; then
@@ -30,32 +29,45 @@ while read -r dir name; do
     args+=(--logic "$name=$PWD/$dir/src")
 done < "$out/inputs" > "$out/hashes"
 "${runner[@]}" logic --crate-name logic "${args[@]}" --output "$out/checked"
-args+=(--checked-logic "$out/checked" --crate-name arm64_contract)
-"${runner[@]}" theorem "${args[@]}" --output "$out/main.theorem" \
-    --antt "Lib.antt=$testdir/proofs/Lib.antt" "$testdir/src/main.rt"
-"${runner[@]}" typing "${args[@]}" --output "$out/main.typed" "$out/main.theorem"
-"${runner[@]}" verdict --mir "${args[@]}" --output "$out/main.mir" "$out/main.typed"
-test -s "$out/main.mir"
-if "${runner[@]}" verdict "${args[@]}" --output "$out/unverified-exe" "$out/main.typed" > "$out/guard.log" 2>&1; then
-    echo 'The ARM64 target must reject an unsupported machine-code verdict' >&2
-    exit 1
-fi
-grep -F 'no ARM64 machine-code theorem' "$out/guard.log"
-test ! -e "$out/unverified-exe"
-# The interpreter reads per-crate MIR. The verifier writes a whole program.
-plain=(--crate-name arm64_contract --target aarch64-android --threads 1)
-"${runner[@]}" mir "${plain[@]}" --output "$out/crate.mir" "$testdir/src/main.rt"
-"${runner[@]}" interpret "${plain[@]}" --output "$out/exit-status" "$out/crate.mir"
-grep -Fx 'returned 7' "$out/exit-status"
-"${runner[@]}" build --unproved "${plain[@]}" --output "$out/contract-exe" \
-    "arm64_contract=$testdir/src/main.rt"
+args+=(--checked-logic "$out/checked")
+
+check_program() {
+    local name=$1 crate=$2 out=$3 status=0
+    local testdir="tests/arm64_elf/$name"
+    local -a proof_args=("${args[@]}" --crate-name "$crate")
+    local -a plain=(--crate-name "$crate" --target aarch64-android --threads 1)
+    mkdir -p "$out"
+    echo "Checking $crate"
+    "${runner[@]}" theorem "${proof_args[@]}" --output "$out/main.theorem" \
+        --antt "Lib.antt=$testdir/proofs/Lib.antt" "$testdir/src/main.rt"
+    "${runner[@]}" typing "${proof_args[@]}" --output "$out/main.typed" "$out/main.theorem"
+    "${runner[@]}" verdict --mir "${proof_args[@]}" --output "$out/main.mir" "$out/main.typed"
+    test -s "$out/main.mir"
+    if "${runner[@]}" verdict "${proof_args[@]}" --output "$out/unverified-exe" "$out/main.typed" > "$out/guard.log" 2>&1; then
+        echo 'The ARM64 target must reject an unsupported machine-code verdict' >&2
+        exit 1
+    fi
+    grep -F 'no ARM64 machine-code theorem' "$out/guard.log"
+    test ! -e "$out/unverified-exe"
+    # The interpreter reads per-crate MIR. The verifier writes a whole program.
+    "${runner[@]}" mir "${plain[@]}" --output "$out/crate.mir" "$testdir/src/main.rt"
+    "${runner[@]}" interpret "${plain[@]}" --output "$out/exit-status" "$out/crate.mir"
+    grep -Fx 'returned 7' "$out/exit-status"
+    "${runner[@]}" build --unproved "${plain[@]}" --output "$out/contract-exe" \
+        "$crate=$testdir/src/main.rt"
+    if [[ ${RATTLE_ARM64_MACHINE:-0} == 1 ]]; then
+        python3 tests/arm64_elf/machine.py --case "$name" --elf "$out/contract-exe" \
+            --report "$out/arm64-slice.json"
+    fi
+    "$out/contract-exe" || status=$?
+    if [[ $status != 7 ]]; then
+        echo "Expected exit 7 from the unproved ARM64 build, got $status" >&2
+        exit 1
+    fi
+    echo "Verified MIR written to $out/main.mir"
+}
+
+check_program contract arm64_contract "$out"
 if [[ ${RATTLE_ARM64_MACHINE:-0} == 1 ]]; then
-    python3 tests/arm64_elf/machine.py --elf "$out/contract-exe" --report "$out/arm64-slice.json"
+    check_program minimum arm64_min "$out/minimum"
 fi
-status=0
-"$out/contract-exe" || status=$?
-if [[ $status != 7 ]]; then
-    echo "Expected exit 7 from the unproved ARM64 build, got $status" >&2
-    exit 1
-fi
-echo "Verified MIR written to $out/main.mir"

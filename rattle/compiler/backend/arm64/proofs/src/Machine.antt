@@ -4,12 +4,13 @@
 from Prim.Native.Nat use ℕ, bit_xor, suc, zero, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌
 from native.Bool use eqb, leb
 from std.Bool use Bool, false, cond, not, beq, ◌&&◌, ◌||◌
-from std.Path use ap, ◌∙◌, ◌≡◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 from A64.Word use W, H, wrap, signed_add
 from A64.Relocation use keep
-from A64.Flags use Flags, holds, arithmetic, add_word, as_bit
+from A64.Flags use Flags, holds, arithmetic, add_word, as_bit, cmp
 from A64.Decode use Inst, Bad, Nop, Direct, Conditional, CompareZero, TestBit, Indirect, Return,
-    Page, MoveZ, MoveK, MoveR, Offset, RegOp, CarryOp, MaskByte, PairSP, Unscaled, Scaled,
+    Page, MoveZ, MoveK, MoveR, Offset, RegOp, CarryOp, CmpImm, Select01, InsertByte, ExtractByte,
+    MaskByte, PairSP, Unscaled, Scaled,
     ReadFlags, FlipBit29, WriteFlags, Supervisor, Breakpoint, set, decode
 
 abbrev pub Bank : Type 0
@@ -125,6 +126,10 @@ execute map s (Offset sub d n imm) =
     Next (cond (eqb d 31) (record (forward s) { sp = v }) (assign s d v))
 execute map s (RegOp sub flags d n m) = compute s sub flags sub d n m
 execute map s (CarryOp sub flags d n m) = compute s sub flags s.nzcv.c d n m
+execute map s (CmpImm n imm) = Next (record (forward s) { nzcv = cmp (base_reg s n) imm })
+execute map s (Select01 d c) = Next (assign s d (cond (holds s.nzcv c) 0 1))
+execute map s (InsertByte d n) = Next (assign s d (read s.r d / 256 * 256 + read s.r n % 256))
+execute map s (ExtractByte d n) = Next (assign s d (read s.r n % 256))
 execute map s (MaskByte d n) = Next (assign s d (read s.r n % 256))
 execute map s (PairSP load d e imm) = move_pair map s load d e (signed_add s.sp imm 64 8)
 execute map s (Unscaled load d n imm) = transfer map s load d n (signed_add (base_reg s n) imm 256 1)
@@ -155,3 +160,28 @@ run map n s = iterate map n (Next s)
 pub compose : (map : Map) (n : ℕ) (s t : State) (out : Result) →
     step map s ≡ Next t → run map n t ≡ out → run map (suc n) s ≡ out
 compose map n s t out h k = ap (iterate map n) h ∙ k
+
+fault : (map : Map) (n : ℕ) → iterate map n Fault ≡ Fault
+fault map zero = refl
+fault map (suc n) = refl
+
+pub sequence : (map : Map) (m n : ℕ) (r : Result) →
+    iterate map (m + n) r ≡ iterate map n (iterate map m r)
+sequence map zero n r = ap (λ k. iterate map k r) (omega)
+sequence map (suc m) n (Next s) =
+    let plus : suc m + n ≡ suc (m + n) = omega in
+    rw plus (sequence map m n (step map s))
+sequence map (suc m) n (Svc i s) =
+    let plus : suc m + n ≡ suc (m + n) = omega in
+    rw plus (sym (fault map n))
+sequence map (suc m) n (Brk i s) =
+    let plus : suc m + n ≡ suc (m + n) = omega in
+    rw plus (sym (fault map n))
+sequence map (suc m) n Fault =
+    let plus : suc m + n ≡ suc (m + n) = omega in
+    rw plus (sym (fault map n))
+
+pub chain : (map : Map) (m n : ℕ) (s t : State) (out : Result) →
+    run map m s ≡ Next t → run map n t ≡ out → run map (m + n) s ≡ out
+chain map m n s t out h k =
+    sequence map m n (Next s) ∙ ap (iterate map n) h ∙ k

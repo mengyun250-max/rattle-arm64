@@ -22,6 +22,10 @@ pub data Inst : Type 0 where
     Offset : Bool → ℕ → ℕ → ℕ → Inst            -- SUB/ADD Xd|SP, Xn|SP, imm
     RegOp : Bool → Bool → ℕ → ℕ → ℕ → Inst     -- sub, S, Rd, Rn, Rm, no shift
     CarryOp : Bool → Bool → ℕ → ℕ → ℕ → Inst   -- SBC/ADC, S, Rd, Rn, Rm
+    CmpImm : ℕ → ℕ → Inst                       -- SUBS XZR, Xn|SP, imm
+    Select01 : ℕ → ℕ → Inst                     -- CSINC Wd, WZR, WZR, cond
+    InsertByte : ℕ → ℕ → Inst                   -- BFM Xd, Xn, #0, #7
+    ExtractByte : ℕ → ℕ → Inst                  -- UBFM Xd, Xn, #0, #7
     MaskByte : ℕ → ℕ → Inst                     -- AND Wd,Wn,#0xff
     PairSP : Bool → ℕ → ℕ → ℕ → Inst            -- LDP post/STP pre, Rt, Rt2, imm7
     Unscaled : Bool → ℕ → ℕ → ℕ → Inst          -- LDUR/STUR X, Rt, Rn, imm9
@@ -73,6 +77,15 @@ memory w =
     cond (matches w 0xff800000 0xf9000000) (Scaled (set w 22) d n (w / 1024 % 4096)) (
     system w))))
 
+abbrev pub selection : ℕ → Inst
+selection w =
+    let imm = (w / 1024 % 4096) * cond (set w 22) 4096 1 in
+    cond (matches w 0xff80001f 0xf100001f) (CmpImm (rn w) imm) (
+    cond (matches w 0xffff0fe0 0x1a9f07e0) (Select01 (rd w) (w / 4096 % 16)) (
+    cond (matches w 0xfffffc00 0xb3401c00) (InsertByte (rd w) (rn w)) (
+    cond (matches w 0xfffffc00 0xd3401c00) (ExtractByte (rd w) (rn w)) (
+    memory w))))
+
 abbrev pub integer : ℕ → Inst
 integer w =
     let d = rd w in
@@ -88,7 +101,7 @@ integer w =
     cond (matches w 0xfffffc00 0x12001c00 && not (eqb d 31)) (MaskByte d n) (
     cond (matches w 0xfffffc00 0x52030000 && not (eqb d 31)) (FlipBit29 d n) (
     cond (matches w 0x9f000000 0x90000000) (Page d (page_field w)) (
-    memory w)))))))))
+    selection w)))))))))
 
 abbrev pub control : ℕ → Inst
 control w =

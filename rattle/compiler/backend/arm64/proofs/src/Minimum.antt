@@ -1,0 +1,455 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- A function theorem for arbitrary inputs, starting at the linked call to
+-- arm64_min::minimum with x0 and x1 supplied by the caller. State labels
+-- give the instruction addresses (with the common 0xc000 prefix omitted).
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from native.Bool use ltb, eqb
+from std.Bool use cond, true, false
+from std.Logic use ◌≢◌, ◌⊎◌, inl, inr
+from std.Path use refl, ◌≡◌, ap, ◌∙◌
+from A64.Word use W, wrap, signed_add
+from A64.Decode use Direct, PairSP, Offset, RegOp, Conditional, Breakpoint, MoveR, Unscaled,
+    Select01, InsertByte, ExtractByte, CmpImm, Return, Nop
+from A64.Flags use cmp, guard_pass, guard_fail, hs, holds, as_bit
+from A64.Machine use Map, State, Next, Brk, put, cell, step, run, compose, chain
+from A64.Frame use Entry, area, at_pc, pc_ok, advance, link_slot
+from A64.MinimumImage use image
+
+mod _ (e : Entry) where
+  abbrev pub env : Map
+  env = area image e
+
+  abbrev pub before : State
+  before = record { pc = e.bias + 0xc0c4; sp = e.top; r = e.regs; nzcv = e.flags; mem = e.stack }
+
+  abbrev pub enough : Type 0
+  enough = e.regs 27 ≤ e.top - 128
+
+  abbrev pub tight : Type 0
+  tight = e.top - 128 < e.regs 27
+
+  abbrev at : State → ℕ → State
+  at s a = record s { pc = e.bias + a }
+
+  abbrev set_reg : State → ℕ → ℕ → ℕ → State
+  set_reg s a n value = record (at s a) { r = put s.r n value }
+
+  abbrev spill : State → ℕ → ℕ → ℕ → State
+  spill s a displacement value = record (at s a) { mem = put s.mem (e.top - displacement) value }
+
+  abbrev s10 : State
+  s10 = set_reg before 0xc010 30 (e.bias + 0xc0c8)
+
+  call : step env before ≡ Next s10
+  call =
+      let to : signed_add (e.bias + 0xc0c4) 0x3ffffd3 33554432 4 ≡ e.bias + 0xc010 = omega (pc_ok e) in
+      at_pc image e before 0xc0c4 (Direct true 0x3ffffd3) _ refl refl (omega) refl
+          (rw (to, advance e 0xc0c4 (omega)) refl)
+
+  abbrev s14 : State
+  s14 = record (at s10 0xc014) {
+      sp = e.top - 16;
+      mem = put (put e.stack (e.top - 16) (e.regs 29)) (e.top - 8) (e.bias + 0xc0c8);
+  }
+
+  push : step env s10 ≡ Next s14
+  push =
+      let addr : signed_add e.top 126 64 8 ≡ e.top - 16 = omega (e.reserved, e.lower_half) in
+      let fp : cell env (e.top - 16) ≡ true = grind_qf (e.aligned, e.reserved, e.lower_half) in
+      let lr : cell env (e.top - 8) ≡ true = grind_qf (e.aligned, e.reserved, e.lower_half) in
+      at_pc image e s10 0xc010 (PairSP false 29 30 126) _ refl refl (omega) refl
+          (rw (addr, link_slot e, fp, lr, e.aligned, advance e 0xc010 (omega)) refl)
+
+  abbrev s18 : State
+  s18 = set_reg s14 0xc018 29 (e.top - 16)
+
+  fp_val : wrap (e.top - 16 + 0) ≡ e.top - 16
+  fp_val = omega e.lower_half
+
+  set_fp : step env s14 ≡ Next s18
+  set_fp = at_pc image e s14 0xc014 (Offset false 29 31 0) _ refl refl (omega) refl
+      (rw (fp_val, advance e 0xc014 (omega)) refl)
+
+  abbrev s1c : State
+  s1c = set_reg s18 0xc01c 6 (e.top - 128)
+
+  propose : step env s18 ≡ Next s1c
+  propose =
+      let sub : wrap (e.top - 16 + W - 112) ≡ e.top - 128 =
+              omega (e.lower_half, e.reserved, e.separate) in
+      at_pc image e s18 0xc018 (Offset true 6 29 112) _ refl refl (omega) refl
+          (rw (sub, advance e 0xc018 (omega)) refl)
+
+  abbrev s20 : State
+  s20 = record (at s1c 0xc020) { nzcv = cmp (e.top - 128) (e.regs 27) }
+
+  guard : step env s1c ≡ Next s20
+  guard = at_pc image e s1c 0xc01c (RegOp true true 31 6 27) _ refl refl (omega) refl
+      (rw (advance e 0xc01c (omega)) refl)
+
+  abbrev s24 : State
+  s24 = at s20 0xc024
+
+  abbrev failed : State
+  failed = at s24 0xc610
+
+  abbrev pub Trapped : Type 0
+  Trapped = (s : State) × (run env 8 before ≡ Brk 0 s) ×
+      (s.pc ≡ e.bias + 0xc610) × (s.sp ≡ e.top - 16) ×
+      ((a : ℕ) → a ≢ e.top - 8 → a ≢ e.top - 16 → s.mem a ≡ e.stack a)
+
+  pub stack_trap : tight → Trapped
+  stack_trap no_room =
+      let fail : step env s20 ≡ Next s24 =
+              at_pc image e s20 0xc020 (Conditional 10 2) _ refl refl (omega) refl
+                  (rw (guard_fail (e.top - 128) (e.regs 27) (omega (e.lower_half, e.reserved)) no_room,
+                       advance e 0xc020 (omega)) refl) in
+      let to : signed_add (e.bias + 0xc024) 0x17b 33554432 4 ≡ e.bias + 0xc610 = omega (pc_ok e) in
+      let jump : step env s24 ≡ Next failed =
+              at_pc image e s24 0xc024 (Direct false 0x17b) _ refl refl (omega) refl (rw to refl) in
+      let halt : step env failed ≡ Brk 0 failed =
+              at_pc image e failed 0xc610 (Breakpoint 0) _ refl refl (omega) refl refl in
+      let path : run env 8 before ≡ Brk 0 failed =
+              compose env 7 _ _ _ call (compose env 6 _ _ _ push (compose env 5 _ _ _ set_fp (
+              compose env 4 _ _ _ propose (compose env 3 _ _ _ guard (compose env 2 _ _ _ fail (
+              compose env 1 _ _ _ jump halt)))))) in
+      (failed, path, refl, refl, λ addr a b. grind_qf)
+
+  abbrev s28 : State
+  s28 = at s20 0xc028
+
+  allow : enough → step env s20 ≡ Next s28
+  allow fit =
+      let to : signed_add (e.bias + 0xc020) 2 262144 4 ≡ e.bias + 0xc028 = omega (pc_ok e) in
+      at_pc image e s20 0xc020 (Conditional 10 2) _ refl refl (omega) refl
+          (rw (guard_pass (e.top - 128) (e.regs 27) (omega e.lower_half) fit, to) refl)
+
+  abbrev s2c : State
+  s2c = record (at s28 0xc02c) { sp = e.top - 128 }
+
+  set_sp : step env s28 ≡ Next s2c
+  set_sp =
+      let sp : wrap (e.top - 128 + 0) ≡ e.top - 128 = omega e.lower_half in
+      at_pc image e s28 0xc028 (Offset false 31 6 0) _ refl refl (omega) refl
+          (rw (sp, advance e 0xc028 (omega)) refl)
+
+  -- A slot is a byte offset down from the caller's SP. Unscaled accesses
+  -- use FP = top - 16, so their signed field is (16 - d) modulo 512.
+  slot : (d : ℕ) → 40 ≤ d → d ≤ 64 →
+      signed_add (e.top - 16) (528 - d) 256 1 ≡ e.top - d
+  slot d lo hi = grind_qf (e.lower_half, e.reserved, e.separate)
+
+  accessible : (d : ℕ) → 40 ≤ d → d ≤ 64 → d % 8 ≡ 0 → enough → cell env (e.top - d) ≡ true
+  accessible d lo hi align fit = grind_qf (e.aligned, e.separate, e.lower_half)
+
+  abbrev x : ℕ
+  x = e.regs 0
+
+  abbrev y : ℕ
+  y = e.regs 1
+
+  abbrev s30 : State
+  s30 = set_reg s2c 0xc030 6 x
+
+  mov_x : step env s2c ≡ Next s30
+  mov_x = at_pc image e s2c 0xc02c (MoveR true 6 0) _ refl refl (omega) refl
+      (rw (advance e 0xc02c (omega)) refl)
+
+  abbrev s34 : State
+  s34 = spill s30 0xc034 40 x
+
+  save_x : enough → step env s30 ≡ Next s34
+  save_x fit = at_pc image e s30 0xc030 (Unscaled false 6 29 488) _ refl refl (omega) refl
+      (rw (slot 40 (omega) (omega), accessible 40 (omega) (omega) refl fit, advance e 0xc030 (omega)) refl)
+
+  abbrev s38 : State
+  s38 = set_reg s34 0xc038 6 y
+
+  mov_y : step env s34 ≡ Next s38
+  mov_y = at_pc image e s34 0xc034 (MoveR true 6 1) _ refl refl (omega) refl
+      (rw (advance e 0xc034 (omega)) refl)
+
+  abbrev s3c : State
+  s3c = spill s38 0xc03c 48 y
+
+  save_y : enough → step env s38 ≡ Next s3c
+  save_y fit = at_pc image e s38 0xc038 (Unscaled false 6 29 480) _ refl refl (omega) refl
+      (rw (slot 48 (omega) (omega), accessible 48 (omega) (omega) refl fit, advance e 0xc038 (omega)) refl)
+
+  abbrev s40 : State
+  s40 = set_reg s3c 0xc040 6 x
+
+  load_x : enough → step env s3c ≡ Next s40
+  load_x fit =
+      let read : s3c.mem (e.top - 40) ≡ x = grind_qf (e.reserved, e.separate) in
+      at_pc image e s3c 0xc03c (Unscaled true 6 29 488) _ refl refl (omega) refl
+          (rw (slot 40 (omega) (omega), accessible 40 (omega) (omega) refl fit, read,
+               advance e 0xc03c (omega)) refl)
+
+  abbrev s44 : State
+  s44 = set_reg s40 0xc044 17 y
+
+  load_y : enough → step env s40 ≡ Next s44
+  load_y fit =
+      let read : s40.mem (e.top - 48) ≡ y = grind_qf in
+      at_pc image e s40 0xc040 (Unscaled true 17 29 480) _ refl refl (omega) refl
+          (rw (slot 48 (omega) (omega), accessible 48 (omega) (omega) refl fit, read,
+               advance e 0xc040 (omega)) refl)
+
+  abbrev s48 : State
+  s48 = record (at s44 0xc048) { nzcv = cmp x y }
+
+  compare : step env s44 ≡ Next s48
+  compare = at_pc image e s44 0xc044 (RegOp true true 31 6 17) _ refl refl (omega) refl
+      (rw (advance e 0xc044 (omega)) refl)
+
+  -- CSINC W17,WZR,WZR,HS (alias CSET LO), followed by a byte insert
+  -- that retains the old upper bits and a zero extension that discards them.
+  abbrev bit : ℕ
+  bit = as_bit (ltb x y)
+
+  abbrev s4c : State
+  s4c = set_reg s48 0xc04c 17 bit
+
+  select : step env s48 ≡ Next s4c
+  select =
+      let value : cond (holds (cmp x y) 2) 0 1 ≡ bit = grind_qf (hs x y (e.reg64 0) (e.reg64 1)) in
+      at_pc image e s48 0xc048 (Select01 17 2) _ refl refl (omega) refl
+          (rw (value, advance e 0xc048 (omega)) refl)
+
+  abbrev s50 : State
+  s50 = set_reg s4c 0xc050 6 (x / 256 * 256 + bit % 256)
+
+  insert : step env s4c ≡ Next s50
+  insert = at_pc image e s4c 0xc04c (InsertByte 6 17) _ refl refl (omega) refl
+      (rw (advance e 0xc04c (omega)) refl)
+
+  abbrev s54 : State
+  s54 = set_reg s50 0xc054 6 bit
+
+  extract : step env s50 ≡ Next s54
+  extract =
+      let clear : (x / 256 * 256 + bit % 256) % 256 ≡ bit = grind_qf in
+      at_pc image e s50 0xc050 (ExtractByte 6 6) _ refl refl (omega) refl
+          (rw (clear, advance e 0xc050 (omega)) refl)
+
+  abbrev s58 : State
+  s58 = spill s54 0xc058 64 bit
+
+  save_bit : enough → step env s54 ≡ Next s58
+  save_bit fit = at_pc image e s54 0xc054 (Unscaled false 6 29 464) _ refl refl (omega) refl
+      (rw (slot 64 (omega) (omega), accessible 64 (omega) (omega) refl fit, advance e 0xc054 (omega)) refl)
+
+  abbrev s5c : State
+  s5c = set_reg s58 0xc05c 6 bit
+
+  load_bit : enough → step env s58 ≡ Next s5c
+  load_bit fit =
+      let read : s58.mem (e.top - 64) ≡ bit = grind_qf in
+      at_pc image e s58 0xc058 (Unscaled true 6 29 464) _ refl refl (omega) refl
+          (rw (slot 64 (omega) (omega), accessible 64 (omega) (omega) refl fit, read,
+               advance e 0xc058 (omega)) refl)
+
+  abbrev s60 : State
+  s60 = record (at s5c 0xc060) { nzcv = cmp bit 0 }
+
+  test : step env s5c ≡ Next s60
+  test = at_pc image e s5c 0xc05c (CmpImm 6 0) _ refl refl (omega) refl
+      (rw (advance e 0xc05c (omega)) refl)
+
+  abbrev chosen : ℕ
+  chosen = cond (ltb x y) x y
+
+  -- If x is smaller, Z is clear: fall through the NOP and take the
+  -- unconditional branch over the other arm.
+  abbrev s64 : State
+  s64 = at s60 0xc064
+
+  left : x < y → step env s60 ≡ Next s64
+  left lt =
+      let skip : holds (cmp bit 0) 0 ≡ false = grind_qf in
+      at_pc image e s60 0xc060 (Conditional 0 5) _ refl refl (omega) refl
+          (rw (skip, advance e 0xc060 (omega)) refl)
+
+  abbrev s68 : State
+  s68 = at s64 0xc068
+
+  nop : step env s64 ≡ Next s68
+  nop = at_pc image e s64 0xc064 Nop _ refl refl (omega) refl
+      (rw (advance e 0xc064 (omega)) refl)
+
+  abbrev s6c : State
+  s6c = set_reg s68 0xc06c 6 chosen
+
+  pick_x : enough → x < y → step env s68 ≡ Next s6c
+  pick_x fit lt =
+      let read : s68.mem (e.top - 40) ≡ chosen = grind_qf (e.reserved, e.separate) in
+      at_pc image e s68 0xc068 (Unscaled true 6 29 488) _ refl refl (omega) refl
+          (rw (slot 40 (omega) (omega), accessible 40 (omega) (omega) refl fit, read,
+               advance e 0xc068 (omega)) refl)
+
+  abbrev s70 : State
+  s70 = spill s6c 0xc070 56 chosen
+
+  spill_x : enough → step env s6c ≡ Next s70
+  spill_x fit = at_pc image e s6c 0xc06c (Unscaled false 6 29 472) _ refl refl (omega) refl
+      (rw (slot 56 (omega) (omega), accessible 56 (omega) (omega) refl fit, advance e 0xc06c (omega)) refl)
+
+  abbrev s7c : State
+  s7c = at s70 0xc07c
+
+  skip_y : step env s70 ≡ Next s7c
+  skip_y =
+      let addr : signed_add (e.bias + 0xc070) 3 33554432 4 ≡ e.bias + 0xc07c = omega (pc_ok e) in
+      at_pc image e s70 0xc070 (Direct false 3) _ refl refl (omega) refl (rw addr refl)
+
+  -- If y is smaller or equal, Z is set: take B.EQ directly to y.
+  abbrev s74 : State
+  s74 = at s60 0xc074
+
+  right : y ≤ x → step env s60 ≡ Next s74
+  right le =
+      let take : holds (cmp bit 0) 0 ≡ true = grind_qf in
+      let dest : signed_add (e.bias + 0xc060) 5 262144 4 ≡ e.bias + 0xc074 = omega (pc_ok e) in
+      at_pc image e s60 0xc060 (Conditional 0 5) _ refl refl (omega) refl (rw (take, dest) refl)
+
+  abbrev s78 : State
+  s78 = set_reg s74 0xc078 6 chosen
+
+  pick_y : enough → y ≤ x → step env s74 ≡ Next s78
+  pick_y fit le =
+      let read : s74.mem (e.top - 48) ≡ chosen = grind_qf (e.reserved, e.separate) in
+      at_pc image e s74 0xc074 (Unscaled true 6 29 480) _ refl refl (omega) refl
+          (rw (slot 48 (omega) (omega), accessible 48 (omega) (omega) refl fit, read,
+               advance e 0xc074 (omega)) refl)
+
+  spill_y : enough → step env s78 ≡ Next s7c
+  spill_y fit = at_pc image e s78 0xc078 (Unscaled false 6 29 472) _ refl refl (omega) refl
+      (rw (slot 56 (omega) (omega), accessible 56 (omega) (omega) refl fit, advance e 0xc078 (omega)) refl)
+
+  -- The paths rejoin with identical abstract register and memory expressions.
+  abbrev s80 : State
+  s80 = set_reg s7c 0xc080 6 chosen
+
+  load_min : enough → step env s7c ≡ Next s80
+  load_min fit =
+      let read : s7c.mem (e.top - 56) ≡ chosen = grind_qf in
+      at_pc image e s7c 0xc07c (Unscaled true 6 29 472) _ refl refl (omega) refl
+          (rw (slot 56 (omega) (omega), accessible 56 (omega) (omega) refl fit, read,
+               advance e 0xc07c (omega)) refl)
+
+  abbrev s84 : State
+  s84 = record (at s80 0xc084) { sp = e.top - 16 }
+
+  release : step env s80 ≡ Next s84
+  release = at_pc image e s80 0xc080 (Offset false 31 29 0) _ refl refl (omega) refl
+      (rw (fp_val, advance e 0xc080 (omega)) refl)
+
+  abbrev s88 : State
+  s88 = record (at s84 0xc088) {
+      sp = e.top;
+      r = put (put s84.r 29 (e.regs 29)) 30 (e.bias + 0xc0c8);
+  }
+
+  pop : step env s84 ≡ Next s88
+  pop =
+      let top : signed_add (e.top - 16) 2 64 8 ≡ e.top = omega (e.reserved, e.lower_half) in
+      let align : (e.top - 16) % 16 ≡ 0 = omega (e.aligned, e.reserved) in
+      let fp : cell env (e.top - 16) ≡ true = grind_qf (e.aligned, e.reserved, e.lower_half) in
+      let lr : cell env (e.top - 8) ≡ true = grind_qf (e.aligned, e.reserved, e.lower_half) in
+      let saved_fp : s84.mem (e.top - 16) ≡ e.regs 29 = grind_qf (e.reserved, e.separate) in
+      let saved_lr : s84.mem (e.top - 8) ≡ e.bias + 0xc0c8 = grind_qf (e.reserved, e.separate) in
+      at_pc image e s84 0xc084 (PairSP true 29 30 2) _ refl refl (omega) refl
+          (rw (link_slot e, align, fp, lr, saved_fp, saved_lr, top, advance e 0xc084 (omega)) refl)
+
+  abbrev result : State
+  result = at s88 0xc0c8
+
+  ret : step env s88 ≡ Next result
+  ret = at_pc image e s88 0xc088 (Return 30) _ refl refl (omega) refl refl
+
+  prefix : enough → run env 20 before ≡ Next s60
+  prefix fit =
+      compose env 19 _ _ _ call (
+      compose env 18 _ _ _ push (
+      compose env 17 _ _ _ set_fp (
+      compose env 16 _ _ _ propose (
+      compose env 15 _ _ _ guard (
+      compose env 14 _ _ _ (allow fit) (
+      compose env 13 _ _ _ set_sp (
+      compose env 12 _ _ _ mov_x (
+      compose env 11 _ _ _ (save_x fit) (
+      compose env 10 _ _ _ mov_y (
+      compose env 9 _ _ _ (save_y fit) (
+      compose env 8 _ _ _ (load_x fit) (
+      compose env 7 _ _ _ (load_y fit) (
+      compose env 6 _ _ _ compare (
+      compose env 5 _ _ _ select (
+      compose env 4 _ _ _ insert (
+      compose env 3 _ _ _ extract (
+      compose env 2 _ _ _ (save_bit fit) (
+      compose env 1 _ _ _ (load_bit fit) (test)))))))))))))))))))
+
+  suffix : enough → run env 4 s7c ≡ Next result
+  suffix fit = compose env 3 _ _ _ (load_min fit) (compose env 2 _ _ _ release (
+      compose env 1 _ _ _ pop ret))
+
+  path_lt : enough → x < y → run env 29 before ≡ Next result
+  path_lt fit lt =
+      let arm : run env 5 s60 ≡ Next s7c =
+              compose env 4 _ _ _ (left lt) (compose env 3 _ _ _ nop (
+              compose env 2 _ _ _ (pick_x fit lt) (compose env 1 _ _ _ (spill_x fit) skip_y))) in
+      chain env 20 9 _ _ _ (prefix fit) (chain env 5 4 _ _ _ arm (suffix fit))
+
+  path_ge : enough → y ≤ x → run env 27 before ≡ Next result
+  path_ge fit le =
+      let arm : run env 3 s60 ≡ Next s7c =
+              compose env 2 _ _ _ (right le) (compose env 1 _ _ _ (pick_y fit le) (spill_y fit)) in
+      chain env 20 7 _ _ _ (prefix fit) (chain env 3 4 _ _ _ arm (suffix fit))
+
+  -- The specification is independent of the transient register allocation.
+  -- Include a mathematical minimum property as well as the source contract.
+  abbrev pub ReturnsMin : Type 0
+  ReturnsMin = (s : State) ×
+      (run env (cond (ltb (e.regs 0) (e.regs 1)) 29 27) before ≡ Next s) ×
+      (s.r 6 ≡ cond (ltb (e.regs 0) (e.regs 1)) (e.regs 0) (e.regs 1)) ×
+      (s.r 6 ≤ e.regs 0) × (s.r 6 ≤ e.regs 1) ×
+      ((s.r 6 ≡ e.regs 0) ⊎ (s.r 6 ≡ e.regs 1)) ×
+      (s.sp ≡ e.top) × (s.pc ≡ e.bias + 0xc0c8) × (s.r 30 ≡ s.pc) ×
+      ((i : ℕ) → i < 31 → i ≢ 6 → i ≢ 17 → i ≢ 30 → s.r i ≡ e.regs i) ×
+      ((a : ℕ) → a ≢ e.top - 8 → a ≢ e.top - 16 → a ≢ e.top - 40 → a ≢ e.top - 48 →
+          a ≢ e.top - 56 → a ≢ e.top - 64 → s.mem a ≡ e.stack a)
+
+  pub minimum : enough → ReturnsMin
+  minimum fit =
+      let cases : (x < y) ⊎ (y ≤ x) = omega in
+      let path : run env (cond (ltb x y) 29 27) before ≡ Next result =
+              elim cases [
+                  inl lt ↦ let b : ltb x y ≡ true = grind_qf in
+                    ap (λ flag. run env (cond flag 29 27) before) b ∙ path_lt fit lt
+                | inr le ↦ let b : ltb x y ≡ false = grind_qf in
+                    ap (λ flag. run env (cond flag 29 27) before) b ∙ path_ge fit le
+              ] in
+      let member : (chosen ≡ x) ⊎ (chosen ≡ y) =
+              elim cases [ inl lt ↦ inl grind_qf | inr le ↦ inr grind_qf ] in
+      (result, path, refl, grind_qf, grind_qf, member, refl, refl, refl,
+       λ i valid a b c. grind_qf, λ addr a b c d f g. grind_qf)
+
+  pub classify : (enough × ReturnsMin) ⊎ (tight × Trapped)
+  classify =
+      let cases : (e.regs 27 ≤ e.top - 128) ⊎ (e.top - 128 < e.regs 27) = omega in
+      elim cases [ inl fit ↦ inl (fit, minimum fit) | inr short ↦ inr (short, stack_trap short) ]
+
+-- Every pair of u64 values is realizable with exactly one 128-byte frame,
+-- including inputs in different signed halves and equal operands.
+abbrev pub inputs : (a b : ℕ) → a < W → b < W → Entry
+inputs a b ha hb = record {
+    bias = 0x4000; top = 0x20080;
+    regs = λ i. cond (eqb i 0) a (cond (eqb i 1) b 0x20000);
+    stack = λ _. 0; flags = record { n = false; z = true; c = false; v = true };
+    page = refl; aligned = refl; lower_half = omega; reserved = omega; separate = omega;
+    reg64 = λ i. grind_qf; data64 = λ _. omega;
+}
+
+pub all_u64 : (a b : ℕ) (ha : a < W) (hb : b < W) → ReturnsMin (inputs a b ha hb)
+all_u64 a b ha hb = minimum (inputs a b ha hb) (omega)

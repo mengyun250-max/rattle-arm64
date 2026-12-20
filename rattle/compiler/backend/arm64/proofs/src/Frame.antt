@@ -25,8 +25,11 @@ pub record Entry : Type 0 where
     pub reg64 : (n : ℕ) → regs n < W
     pub data64 : (a : ℕ) → stack a < W
 
+abbrev pub area : Bank → Entry → Map
+area words e = record { image = words; base = e.bias; low = e.regs 27; high = e.top }
+
 abbrev pub space : Entry → Map
-space e = record { image = image; base = e.bias; low = e.regs 27; high = e.top }
+space = area image
 
 abbrev pub entry : Entry → State
 entry e = record { pc = e.bias + 0xc128; sp = e.top; r = e.regs; nzcv = e.flags; mem = e.stack }
@@ -38,19 +41,24 @@ pub advance : (e : Entry) (a : ℕ) → a < 0x18000 →
     wrap (e.bias + a + 4) ≡ e.bias + (a + 4)
 advance e a bound = omega (pc_ok e)
 
-pub fetch_at : (e : Entry) (a : ℕ) → a % 4 ≡ 0 → a < 0x18000 →
-    fetch (space e) (e.bias + a) ≡ decode (image a)
-fetch_at e a align small =
+pub fetch_at : (words : Bank) (e : Entry) (a : ℕ) → a % 4 ≡ 0 → a < 0x18000 →
+    fetch (area words e) (e.bias + a) ≡ decode (words a)
+fetch_at words e a align small =
     let ok : eqb ((e.bias + a) % 4) 0 && leb e.bias (e.bias + a) && leb (e.bias + a + 4) W ≡ true =
             grind_qf (e.page, pc_ok e) in
     let rel : e.bias + a - e.bias ≡ a = omega in
     rw (ok, rel) refl
 
+pub at_pc : (words : Bank) (e : Entry) (s : State) (a : ℕ) (inst : Inst) (out : Result) →
+    s.pc ≡ e.bias + a → a % 4 ≡ 0 → a < 0x18000 → decode (words a) ≡ inst →
+    execute (area words e) s inst ≡ out → step (area words e) s ≡ out
+at_pc words e s a inst out pc align small word exec =
+    ap (execute (area words e) s) (ap (fetch (area words e)) pc ∙ fetch_at words e a align small ∙ word) ∙ exec
+
 pub at_word : (e : Entry) (s : State) (a : ℕ) (inst : Inst) (out : Result) →
     s.pc ≡ e.bias + a → a % 4 ≡ 0 → a < 0x18000 → decode (image a) ≡ inst →
     execute (space e) s inst ≡ out → step (space e) s ≡ out
-at_word e s a inst out pc align small word exec =
-    ap (execute (space e) s) (ap (fetch (space e)) pc ∙ fetch_at e a align small ∙ word) ∙ exec
+at_word = at_pc image
 
 -- BL writes the address after the call, even though it jumps backwards.
 abbrev pub caller : Entry → Bank
