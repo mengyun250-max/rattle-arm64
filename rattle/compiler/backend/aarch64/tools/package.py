@@ -118,7 +118,11 @@ if args.elf_writer:
     optional.append("  ./bin/rattle-aarch64 --unproved --elf-writer ./bin/rattle-a64-elf examples/bytes.rt -o ./bytes")
     optional.append("  ./bin/rattle-aarch64 --unproved --linker ./bin/rattle-a64-elf "
                     "rattle/compiler/backend/aarch64/bootstrap/elf.rt -o ./second")
-    optional.append("  cmp ./bin/rattle-a64-elf ./second")
+    # The bundled ELF writer can itself come from either instruction
+    # selector. Compare two generations produced with the same selector.
+    optional.append("  ./bin/rattle-aarch64 --unproved --linker ./second "
+                    "rattle/compiler/backend/aarch64/bootstrap/elf.rt -o ./third")
+    optional.append("  cmp ./second ./third")
 if args.seed:
     add("bin/rattle-a64-seed", args.seed, True)
     optional.append("  ./bin/rattle-aarch64 --unproved --rattle-backend "
