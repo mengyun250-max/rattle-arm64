@@ -508,6 +508,8 @@ impl Reader<'_> {
                     self.arg()?,
                     (0..self.count()?).map(|_| self.arg()).collect::<Res<_>>()?,
                 ),
+                905 => return Err("no matching descriptor for a dynamic layout query".into()),
+                907 => return Err("unresolved generic argument or target of a dynamic call".into()),
                 t => return Err(format!("unsupported MIR statement {t}")),
             };
             body.push(stmt);

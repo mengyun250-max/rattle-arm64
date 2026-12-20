@@ -35,10 +35,18 @@ If you move the binary, set `RATTLE_A64_ROOT` to this directory.
   with zero. With the standard library, another result type can implement
   `std::process::Termination`. The checked entry adapter calls the original
   `report` method and `ExitCode::to_u8`, including the library's error
-  printing for `Result`. The unit and byte paths stay freestanding.
+  printing for `Result`. Both unit and byte entry points work without std.
   See [termination.rt](examples/termination.rt) and `tests/termination.sh`.
   A main with parameters, generics or an unsupported result is rejected.
-  This subset still skips std's `enter_main` and `leave_main` hooks.
+  A diverging `fn main() -> !` calls through a never-returning adapter.
+  With std available, unconfined entry points call its `enter_main` and
+  `leave_main`. The Rust dialect selects the unconfined prelude unless
+  `main` declares a contract. A `total` or `never_panics` declaration
+  can suppress buffering. This selection does not verify the contract.
+  See [buffered.rt](examples/buffered.rt) for normal, error and panic paths.
+- [Static callbacks](examples/static_fn.rt), including generic function
+  instances, arrays and repeats. Both generators resolve the addresses
+  after code layout, including callbacks reachable only from initializers.
 - Byte strings, static objects, interior address relocations and
   single-thread zeroed storage for promoted constants. ELF separates code,
   read-only data and writable data. No native thread creation is available.
@@ -145,7 +153,11 @@ appear after their callers. New methods can expose further witnesses.
 The worklist handles both directions. At run time the code reads the index
 and switches to the selected implementation, trapping on an unexpected
 index. The internal representation cannot be exchanged with foreign
-vtables or dynamically loaded code.
+vtables or dynamically loaded code. In a closed program, an optional
+callback can have no matching receiver at all. Its empty switch retains
+the trap for an invalid receiver. Missing method bodies and unknown
+extra generic arguments still fail compilation. See
+[dyn_none.rt](examples/dyn_none.rt) and the default std panic hook.
 
 Each distinct descriptor takes one of the 8192 function slots. The same
 index is used for the standalone and paged MIR encoders. Sites with a
@@ -182,13 +194,23 @@ transposes a rectangular matrix into a buffer with the original dimensions.
 The expected outcome is the 224-byte output file and a panic with status
 132. This is a runtime check. No safety proof is produced.
 
-Run the focused checks from the backend directory with a 0.15+ bundle.
+Run the focused checks from the backend directory with a 0.16+ bundle.
 
     bash tests/dyn.sh "$bundle/bin/rattle-aarch64" "$bundle/bin/rattle-a64-seed"
 
-The three test programs return 46, 80 and 42 on both backends.
+The four test programs return 46, 80, 42 and 43 on both backends.
 The negative cases reject a missing implementation and a hidden field,
 preserving the existing executable.
+
+With the 0.16+ Linux AArch64 bundle, check static function tables and
+stdout buffering from the same directory.
+
+    bash tests/static-fn.sh "$bundle/bin/rattle-aarch64" "$bundle/bin/rattle-a64-seed" "$bundle/bin/rattle-a64-elf"
+    bash tests/buffered.sh "$bundle/bin/rattle-native"
+
+The table check uses both code generators and the standalone ELF writer.
+Malformed relocations must fail and leave an existing executable intact.
+The stream check examines stdout, stderr and the process status separately.
 
 ## Compiler crate check
 
@@ -231,6 +253,8 @@ ELF 程序。请只编译可信源码，并显式传入 `--unproved`。目前可
 使用此版本的标准库时，请用新版 `tools/compact_index.py` 重建索引或使用随包索引。
 0.15 支持一部分 `dyn Trait` 动态调用，包括共享及可变引用、默认方法、
 方法重写和隐藏类型的大小与对齐查询。详见[示例](examples/dyn_mut.rt)。
+0.16 支持静态函数指针表、`main() -> !` 与实现 `Termination` 的入口返回值。
+启用标准库的非受限入口会在主函数前后调用流处理钩子。单次编译的函数实例上限为 8192。
 该入口仍使用上游 AnTT 前端。`bin/rattle-aarch64` 保留 Rust 后端和更多选项。
 完整标准库、完整编译器自举和 ARM 机器码证明仍待完成。
 
@@ -472,8 +496,14 @@ and a private working directory with several GiB of memory available.
     "$work/native" box 2 3 4 > "$work/box.obj"
     python3 tests/sculta-native.py "$app" "$work/native" --reference "$app/build/sculta-rattle"
 
-From an extracted ARM64 bundle including the query helper and standard
-library, Python 3.11+ is the only additional tool needed for staged mode.
+With a complete ARM64 bundle the Rattle driver can build the application
+directly. It uses the packaged AnTT worker and does not need Python.
+
+    work=$(mktemp -d)
+    ./bin/rattle-native --unproved --std /path/to/sculta-rattle/src/main.rt -o "$work/native"
+    "$work/native" box 2 3 4 > "$work/box.obj"
+
+For resumable staged mode, use the following command with Python 3.11+.
 
     work=$(mktemp -d)
     ./bin/rattle-aarch64 --unproved --core-index ./core-index --extern std \
@@ -755,7 +785,7 @@ boundary with a source checkout, run
 
     bash tests/stack-args.sh target/release/rattle-aarch64 /path/to/rattle-a64-seed
 
-## Checked branch displacement arithmetic
+## Checked branch and callback address arithmetic
 
 [proofs/src/Lib.antt](proofs/src/Lib.antt) proves an arithmetic model of
 the branch relocation formulas in [seed.rt](bootstrap/seed.rt),
@@ -783,6 +813,12 @@ given bounds on all the parts.
 | [B](https://www.scs.stanford.edu/~zyedidia/arm64/b_uncond.html), [BL](https://www.scs.stanford.edu/~zyedidia/arm64/bl.html) | 2²⁵ | 2²⁶ | 1 | 6 high bits |
 | [B.cond](https://www.scs.stanford.edu/~zyedidia/arm64/b_cond.html) | 2¹⁸ | 2¹⁹ | 32 | 8 high bits, zero bit 4 and a 4-bit condition |
 | [CBZ X](https://www.scs.stanford.edu/~zyedidia/arm64/cbz.html) | 2¹⁸ | 2¹⁹ | 32 | 8 high bits and a 5-bit register |
+
+[proofs/src/Callbacks.antt](proofs/src/Callbacks.antt) models a successful
+function label lookup. It relates the seed's one-based label to the other
+writer's zero-based word index. The pointer preserves four-byte alignment,
+recovers its instruction index and is distinct for distinct instruction
+indices. All four bytes lie within the text region for an in-range index.
 
 These lemmas concern unbounded natural-number arithmetic. Relating the
 source implementations to that model, proving machine execution semantics
