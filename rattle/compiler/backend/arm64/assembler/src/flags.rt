@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Modified for the ARMv8-A Android/Linux port.
 
 //! What A64's NZCV means in x86's terms. The backend above emits x86-shaped code, which sets flags in
 //! one instruction and tests them in a later one, so the assembler keeps them in NZCV and remembers how
@@ -18,10 +19,11 @@
 //! each kind against a model of x86 on this Mac.
 
 use crate::instruction::Condition;
-use arm64_encode::Cond;
+use arm64_encode::{Cond, Size, branch, data};
+use arm64_encode::data::Logic;
 
-/// CFINV (FEAT_FlagM, on every Apple core): inverts C, and nothing else.
-pub const CFINV: u32 = 0xD500_401F;
+// No Rattle register maps to x15. x16 and x17 may still hold operands.
+const NZCV_TEMP: u32 = 15;
 
 /// How the flags relate to x86's.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -43,7 +45,7 @@ pub enum Flags {
 impl Flags {
     /// The one A64 condition that tests x86's `condition` now. Below-or-equal and above test CF and
     /// ZF together, which only the inverse of C gives in one condition, so where C is CF this first
-    /// emits a CFINV, and the flags are SubLike after it with the same meaning.
+    /// inverts C, and the flags are SubLike after it with the same meaning.
     pub fn condition(&mut self, out: &mut Vec<u8>, condition: Condition) -> Cond {
         if *self == Flags::Unknown {
             unknown();
@@ -90,7 +92,7 @@ impl Flags {
     }
 
     /// Before an adcs (`want` AddLike, which adds C) or an sbcs (`want` SubLike, which takes away the
-    /// inverse of C), for x86's adc and sbb, which add and take away CF: emits a CFINV where C is the
+    /// inverse of C), for x86's adc and sbb, which add and take away CF: inverts C where C is the
     /// other way round. The flags are `want` after it.
     pub fn carry(&mut self, out: &mut Vec<u8>, want: Flags) {
         if *self == Flags::Unknown {
@@ -111,9 +113,13 @@ impl Flags {
         }
     }
 
-    /// Emits a CFINV, which turns AddLike and Logic into SubLike, and SubLike and Float into AddLike.
+    /// Inverts C, which turns AddLike and Logic into SubLike, and SubLike and Float into AddLike.
     fn invert_carry(&mut self, out: &mut Vec<u8>) {
-        out.extend_from_slice(&CFINV.to_le_bytes());
+        // CFINV requires FEAT_FlagM. Toggle only NZCV.C, bit 29, on base ARMv8-A.
+        out.extend_from_slice(&branch::system_read(NZCV_TEMP, branch::NZCV).to_le_bytes());
+        let toggle = data::logic_imm(Size::W, Logic::Eor, NZCV_TEMP, NZCV_TEMP, 3 << 6);
+        out.extend_from_slice(&toggle.to_le_bytes());
+        out.extend_from_slice(&branch::system_write(branch::NZCV, NZCV_TEMP).to_le_bytes());
         *self = if self.carries() { Flags::SubLike } else { Flags::AddLike };
     }
 }

@@ -1,8 +1,9 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Modified for the ARMv8-A Android/Linux port.
 
 //! The lowerings that `encode.rt` sends here: the floats, with the float compare that leaves x86's
-//! flags; ymm15 as the pair v30:v31; the locked instructions as LSE atomics plus a compare; explicit
+//! flags; ymm15 as the pair v30:v31; the locked instructions as exclusive loops; explicit
 //! distances; and `syscall`.
 //!
 //! Registers are the port's map (`encode::number`). x16 and x17 are scratch here as in `encode.rt`,
@@ -22,7 +23,7 @@ use arm64_encode::branch::Trap;
 use arm64_encode::data::{Arith, Logic, OneSource, Select, Wide};
 use arm64_encode::float::{Convert, FloatOne, FloatThree, FloatTwo};
 use arm64_encode::imm::MAX_MATERIALIZE;
-use arm64_encode::memory::{Access, Atomic, Bytes, PairIndex};
+use arm64_encode::memory::{Access, Bytes, PairIndex};
 use arm64_encode::{Cond, Extend, Float, SP, Shift, Size, ZR, branch, data, float, imm, memory, reg};
 
 /// The scratch registers, as `encode.rt`'s TEMP and OPERAND.
@@ -38,9 +39,10 @@ const WIDE_TEMP_HIGH: u32 = 29;
 /// For a float's mask, as v16.
 const FLOAT_TEMP: u32 = 16;
 
-/// AXFLAG (FEAT_FlagM2): turns fcmp's flags into Z = equal or unordered, C = greater or equal, and
-/// N = V = 0.
-pub const AXFLAG: u32 = 0xD500_405F;
+// x14 and x15 have no corresponding Rattle register. The address can occupy
+// x17, and x16 carries the old value through the entire exclusive loop.
+const SUM: u32 = 14;
+const STATUS: u32 = 15;
 
 /// N:immr:imms of 2^63 - 1, a bitmask immediate on X.
 const MAX_SIGNED_MASK: u32 = 0x103E;
@@ -81,12 +83,6 @@ fn bits_of(width: Width) -> u32 {
         Width::Bits32 => 32,
         Width::Bits64 => 64,
     }
-}
-
-/// RMIF xn, #0, #mask (FEAT_FlagM): copies the low four bits of xn into N, Z, C and V where the mask
-/// has them.
-pub fn rmif(rn: u32, mask: u32) -> u32 {
-    0xBA00_0400 | reg(rn) << 5 | (mask & 15)
 }
 
 // ---- Floats. A scalar op writes its whole register, where x86 keeps the bits above the scalar; the
@@ -195,13 +191,17 @@ pub fn float_to_float(out: &mut Vec<u8>, to: Precision, x: Xmm, y: Xmm) {
 }
 
 /// ucomis as fcmp, which raises no exception for a quiet NaN either. fcmp gives NZCV 1000 for less,
-/// 0110 for equal, 0010 for greater and 0011 for unordered; then x16 = all ones where unordered,
-/// AXFLAG makes Z = ZF and C = NOT CF, and RMIF puts PF in N and V. So the flags are `Float`.
+/// 0110 for equal, 0010 for greater and 0011 for unordered. For ordered operands retain
+/// only Z and C. Unordered gives 1101: parity in N and V, ZF set and C = !CF clear.
+/// None of MRS, AND, MOVZ or CSEL changes FCMP's V before the selection.
 pub fn ucomis(out: &mut Vec<u8>, flags: &mut Flags, precision: Precision, x: Xmm, y: Xmm) {
     put(out, float::float_compare(format_of(precision), false, vector(x), vector(y), false));
-    put(out, data::csetm(Size::X, SCRATCH, Cond::Vs));
-    put(out, AXFLAG);
-    put(out, rmif(SCRATCH, 9));
+    put(out, branch::system_read(SCRATCH, branch::NZCV));
+    // ROR32(3, 3) = 0x60000000.
+    put(out, data::logic_imm(Size::W, Logic::And, SCRATCH, SCRATCH, (3 << 6) | 1));
+    put(out, data::move_wide(Size::W, Wide::Movz, SCRATCH2, 1, 0xd000));
+    put(out, data::select(Size::W, Select::Csel, SCRATCH, SCRATCH2, SCRATCH, Cond::Vs));
+    put(out, branch::system_write(branch::NZCV, SCRATCH));
     *flags = Flags::Float;
 }
 
@@ -245,8 +245,14 @@ fn put_back(out: &mut Vec<u8>, width: Width, r: u32) {
     put(out, word);
 }
 
-/// lock xchg, lock xadd and lock cmpxchg, as LSE atomics with acquire and release, which order as
-/// x86's locked instructions do (Linux maps its fully ordered atomics to the same). rax holds the
+/// Store the new value, retrying the LDAXR after interference. The distance
+/// includes the load and store. CBNZ has a signed 19-bit field in words.
+fn store_retry(out: &mut Vec<u8>, b: Bytes, base: u32, value: u32, distance: u32) {
+    put(out, memory::store_exclusive(b, true, STATUS, value, base));
+    put(out, branch::compare_branch(Size::W, true, STATUS, (1 << 19) - distance));
+}
+
+/// lock xchg, lock xadd and lock cmpxchg as ARMv8-A acquire/release loops. rax holds the
 /// expected value of a CompareSwap; where it doesn't match, it gets the old value at the width (all
 /// of rax for 32 bits, the low bits for 8 and 16), and the flags are those of `cmp rax, old` at the
 /// width. Swap keeps the flags, and Add leaves them Unknown.
@@ -261,20 +267,31 @@ pub fn locked(
     let value = number(r);
     let base = address(out, at);
     let b = bytes_of(width);
+    put(out, memory::load_exclusive(b, true, SCRATCH, base));
     match op {
         LockedOp::Swap => {
-            put(out, memory::atomic(Atomic::Swp, b, true, true, value, SCRATCH, base));
+            store_retry(out, b, base, value, 2);
             put_back(out, width, value);
         }
         LockedOp::Add => {
-            put(out, memory::atomic(Atomic::Add, b, true, true, value, SCRATCH, base));
+            put(out, data::arith_reg(Size::X, Arith::Add, SUM, value, SCRATCH, Shift::Lsl, 0));
+            store_retry(out, b, base, SUM, 3);
             put_back(out, width, value);
             *flags = Flags::Unknown;
         }
         LockedOp::CompareSwap => {
             let rax = number(Register::Rax);
-            put(out, data::mov_reg(Size::X, SCRATCH, rax));
-            put(out, memory::compare_swap(b, true, true, SCRATCH, value, base));
+            let extend = match width {
+                Width::Bits8 => Extend::Uxtb,
+                Width::Bits16 => Extend::Uxth,
+                Width::Bits32 => Extend::Uxtw,
+                Width::Bits64 => Extend::Uxtx,
+            };
+            put(out, data::arith_ext(Size::X, Arith::Subs, ZR, SCRATCH, rax, extend, 0));
+            put(out, branch::branch_cond(Cond::Ne, 3));
+            store_retry(out, b, base, value, 4);
+            // CLREX on mismatch. After a successful STLXR it has no effect.
+            put(out, 0xd503_3f5f);
             match width {
                 Width::Bits64 => {
                     put(out, data::cmp_reg(Size::X, rax, SCRATCH));
