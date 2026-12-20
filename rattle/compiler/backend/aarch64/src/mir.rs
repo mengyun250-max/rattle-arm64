@@ -7,6 +7,7 @@ use crate::data::{Initial, Static};
 use crate::layout::{Kind, Layouts, Shape, Tag};
 use std::collections::BTreeMap;
 pub type Res<T> = Result<T, String>;
+pub const MAX_ARGS: usize = 256;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Ty(pub u16);
@@ -433,8 +434,8 @@ impl Reader<'_> {
         })
     }
     fn body(&mut self, depth: usize) -> Res<Body> {
-        if depth > 160 {
-            return Err("MIR nesting exceeds 160".into());
+        if depth > 384 {
+            return Err("MIR nesting exceeds 384".into());
         }
         let mut body = Vec::new();
         loop {
@@ -561,7 +562,7 @@ pub fn decode(words: &[u64]) -> Res<Program> {
         let nvars = s.count()?;
         // A stack home is at least eight bytes. Frame::new also checks the
         // actual byte count, including aggregates and nested storage.
-        if nargs > 8 || nargs + nvars > 4096 {
+        if nargs > MAX_ARGS || nargs + nvars > 4096 {
             return Err(format!(
                 "function {id} exceeds frame limits ({nargs} parameters and {nvars} locals)"
             ));

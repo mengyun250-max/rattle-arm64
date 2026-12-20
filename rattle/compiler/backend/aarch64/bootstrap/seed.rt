@@ -27,6 +27,7 @@ const NEXT_TYPE: usize = 10;
 const RO_SIZE: usize = 11;
 const RW_SIZE: usize = 12;
 const STATIC_COUNT: usize = 13;
+const MAX_ARGS: usize = 256;
 const LOCAL: usize = 512;
 const STACK: usize = 4608;
 const HOME: usize = 8192;
@@ -501,7 +502,11 @@ fn slot_end(p: *mut u8, at: usize, t: usize) -> usize {
 }
 
 fn stack_ptr(p: *mut u8, r: usize, off: usize) {
-    emit(p, 0x910003e0 | ((off % 4096) << 10) | r);
+    relative(p, r, 31, off);
+}
+
+fn relative(p: *mut u8, r: usize, base: usize, off: usize) {
+    emit(p, 0x91000000 | (base << 5) | ((off % 4096) << 10) | r);
     if off >= 4096 { emit(p, 0x91400000 | ((off / 4096) << 10) | (r << 5) | r); }
 }
 
@@ -571,13 +576,17 @@ fn save(p: *mut u8, i: usize, reg: usize) {
 }
 
 fn arg(p: *mut u8, reg: usize) -> usize {
+    argument_from(p, reg, 31)
+}
+
+fn argument_from(p: *mut u8, reg: usize, base: usize) -> usize {
     let tag = next(p);
     if tag == 0 {
         let i = next(p);
         let t = kind(p, i);
         let off = load(p, HOME + i);
-        if t >= SHAPES { stack_ptr(p, reg, off); }
-        else { emit(p, 0xf94003e0 | ((off / 8) << 10) | reg); }
+        if t >= SHAPES { relative(p, reg, base, off); }
+        else { emit(p, 0xf9400000 | (base << 5) | ((off / 8) << 10) | reg); }
         return t;
     }
     if tag != 1 && tag != 2 { fail(p, 24, tag); }
@@ -1757,8 +1766,11 @@ fn expression(p: *mut u8, dst: usize) {
     save(p, dst, 9);
 }
 
-// Calls use up to eight scalar or indirect parameters. x8 carries a
-// caller-owned result buffer when a function returns an aggregate.
+// x0..7 and v0..7 fill independently. A scalar that overflows its bank
+// uses the next eight-byte stack slot. Aggregates follow our private ABI
+// and occupy one pointer slot. x8 is reserved for an indirect result.
+// Keep x15 as the original SP during argument preparation. This allows
+// even the last local of a full 32 KiB frame to use an unsigned LDR.
 fn call(p: *mut u8, indirect: bool) {
     let i = next(p);
     let t = kind(p, i);
@@ -1766,19 +1778,35 @@ fn call(p: *mut u8, indirect: bool) {
     if indirect { arg(p, 16); }
     else { id = next(p); }
     let count = next(p);
-    if count > 8 || id >= 2048 { fail(p, 32, id); }
+    if count > MAX_ARGS { fail(p, 32, count); }
+    if id >= 2048 { fail(p, 32, id); }
+    let mut space = 0usize;
+    let mut base = 31usize;
+    if count > 8 {
+        space = rounded((count - 8) * 8, 16);
+        base = 15;
+        emit(p, 0x910003ef);
+        emit(p, 0xd10003ff | (space << 10));
+    }
+    let mut spill = 0usize;
     let mut n = 0usize;
     let mut x = 0usize;
     let mut v = 0usize;
     while n < count {
-        let a = arg(p, x);
-        if fp(a) { to_fp(p, a, v, x); v += 1; }
-        else { x += 1; }
+        let r = if x < 8 { x } else { 9 };
+        let a = argument_from(p, r, base);
+        if fp(a) && v < 8 { to_fp(p, a, v, r); v += 1; }
+        else if !fp(a) && x < 8 { x += 1; }
+        else {
+            emit(p, 0xf90003e0 | (spill << 10) | r);
+            spill += 1;
+        }
         n += 1;
     }
-    if t >= SHAPES { stack_ptr(p, 8, load(p, HOME + i)); }
+    if t >= SHAPES { relative(p, 8, base, load(p, HOME + i)); }
     if indirect { emit(p, 0xd63f0200); }
     else { branch(p, 0x94000000, id); }
+    if space != 0 { emit(p, 0x910003ff | (space << 10)); }
     if fp(t) { from_fp(p, t, 9, 0); save(p, i, 9); }
     else if t < SHAPES { save(p, i, 0); }
 }
@@ -1814,7 +1842,7 @@ fn switch(p: *mut u8, depth: usize, blocks: usize, slots: usize) {
 // Branch targets count only loops and explicit blocks. An if or lexical
 // storage scope never consumes an exit index.
 fn body(p: *mut u8, depth: usize, blocks: usize, slots: usize) {
-    if depth > 160 { fail(p, 30, depth); }
+    if depth > 384 { fail(p, 30, depth); }
     loop {
         let tag = next(p);
         if tag == 0 { break; }
@@ -1882,7 +1910,7 @@ fn function(p: *mut u8, main_id: usize) {
     let args = next(p);
     let extra = next(p);
     if id == main_id && (args != 0 || (result != 0 && result != 8)) { fail(p, 37, id); }
-    if args > 8 || extra > 4096 - args { fail(p, 38, extra); }
+    if args > MAX_ARGS || extra > 4096 - args { fail(p, 38, extra); }
     let slots = args + extra;
     put(p, NLOCALS, slots);
     let mut area = if result >= SHAPES { 8usize } else { 0usize };
@@ -1910,10 +1938,17 @@ fn function(p: *mut u8, main_id: usize) {
     let mut j = 0usize;
     let mut x = 0usize;
     let mut v = 0usize;
+    let mut spill = 0usize;
     while j < args {
         let t = kind(p, j);
-        if fp(t) { from_fp(p, t, 9, v); save(p, j, 9); v += 1; }
-        else { save(p, j, x); x += 1; }
+        if fp(t) && v < 8 { from_fp(p, t, 9, v); save(p, j, 9); v += 1; }
+        else if !fp(t) && x < 8 { save(p, j, x); x += 1; }
+        else {
+            // Incoming SP = x29 + 16, before any local alignment padding.
+            emit(p, 0xf94003a9 | ((spill + 2) << 10));
+            save(p, j, 9);
+            spill += 1;
+        }
         j += 1;
     }
     body(p, 0, 0, area);

@@ -64,7 +64,10 @@ impl Frame {
     }
 }
 pub fn address(a: &mut Assembler, r: u32, offset: u32) {
-    a.emit(0x910003e0 | (offset & 4095) << 10 | r); // add xR,sp,#low
+    relative(a, r, 31, offset);
+}
+pub fn relative(a: &mut Assembler, r: u32, base: u32, offset: u32) {
+    a.emit(0x91000000 | base << 5 | (offset & 4095) << 10 | r);
     if offset >= 4096 {
         a.emit(0x91400000 | (offset >> 12) << 10 | r << 5 | r);
     }

@@ -83,14 +83,17 @@ impl Lower<'_> {
         Ok(())
     }
     fn arg(&mut self, arg: Arg, r: u32) -> Res<Ty> {
+        self.arg_from(arg, r, 31)
+    }
+    fn arg_from(&mut self, arg: Arg, r: u32, base: u32) -> Res<Ty> {
         match arg {
             Arg::Local(l) => {
                 let t = self.local(l)?;
                 let off = self.frame.homes[l];
                 if t.aggregate() {
-                    frame::address(self.a, r, off);
+                    frame::relative(self.a, r, base, off);
                 } else {
-                    self.a.emit(0xf94003e0 | (off / 8) << 10 | r);
+                    self.a.emit(0xf9400000 | base << 5 | (off / 8) << 10 | r);
                 }
                 Ok(t)
             }
@@ -104,6 +107,46 @@ impl Lower<'_> {
                 normalize(self.a, r, t);
                 Ok(t)
             }
+        }
+    }
+    // Preserve the original frame base in x15 so stack homes remain
+    // addressable even with a full 32 KiB frame. x16 may hold a callee.
+    // Each aggregate travels as a pointer in this private convention.
+    fn arguments(&mut self, args: &[Arg], expected: Option<&[Ty]>) -> Res<(u32, u32)> {
+        if args.len() > crate::mir::MAX_ARGS {
+            return Err("call exceeds the 256 parameter limit".into());
+        }
+        // A conservative upper bound permits one pass over arguments.
+        let space = (args.len().saturating_sub(8) as u32 * 8).next_multiple_of(16);
+        let base = if space == 0 {
+            31
+        } else {
+            self.a.emit(0x910003ef); // mov x15,sp
+            self.a.emit(0xd10003ff | space << 10);
+            15
+        };
+        let (mut x, mut v, mut spill) = (0, 0, 0);
+        for (i, &arg) in args.iter().enumerate() {
+            let r = if x < 8 { x } else { 9 };
+            let t = self.arg_from(arg, r, base)?;
+            if let Some(types) = expected {
+                Self::require(t, types[i])?;
+            }
+            if t.float() && v < 8 {
+                fp::to_fp(self.a, t, v, r);
+                v += 1;
+            } else if !t.float() && x < 8 {
+                x += 1;
+            } else {
+                self.a.emit(0xf90003e0 | spill << 10 | r);
+                spill += 1;
+            }
+        }
+        Ok((base, space))
+    }
+    fn release_arguments(&mut self, space: u32) {
+        if space != 0 {
+            self.a.emit(0x910003ff | space << 10);
         }
     }
     fn require(t: Ty, expected: Ty) -> Res<()> {
@@ -897,25 +940,14 @@ impl Lower<'_> {
                 }
                 Stmt::Vector(i, op) => self.vector(*i, *op)?,
                 Stmt::Indirect(dst, pointer, args) => {
-                    if args.len() > 8 {
-                        return Err("indirect call exceeds register arguments".into());
-                    }
                     let result = *self.func.locals.get(*dst).ok_or("indirect result local")?;
-                    let (mut x, mut v) = (0, 0);
-                    for &arg in args {
-                        let t = self.arg(arg, x)?;
-                        if t.float() {
-                            fp::to_fp(self.a, t, v, x);
-                            v += 1;
-                        } else {
-                            x += 1;
-                        }
-                    }
                     self.pointer(*pointer, 16)?;
+                    let (base, space) = self.arguments(args, None)?;
                     if result.aggregate() {
-                        frame::address(self.a, 8, self.frame.homes[*dst]);
+                        frame::relative(self.a, 8, base, self.frame.homes[*dst]);
                     }
                     self.a.emit(0xd63f0200); // blr x16
+                    self.release_arguments(space);
                     if result == Ty(500) {
                         self.a.jump(self.trap);
                         return Ok(false);
@@ -937,18 +969,7 @@ impl Lower<'_> {
                     if target.nargs != args.len() {
                         return Err("invalid call arity".into());
                     }
-                    let (mut x, mut v) = (0, 0);
-                    for (i, &arg) in args.iter().enumerate() {
-                        let t = target.locals[i];
-                        if t.float() {
-                            Self::require(self.arg(arg, 9)?, t)?;
-                            fp::to_fp(self.a, t, v, 9);
-                            v += 1;
-                        } else {
-                            Self::require(self.arg(arg, x)?, t)?;
-                            x += 1;
-                        }
-                    }
+                    let (base, space) = self.arguments(args, Some(&target.locals))?;
                     if target.result == Ty(500) {
                         // An uninhabited result has no value to materialize.
                         // Prevent fall-through even if the callee ever returns.
@@ -961,9 +982,10 @@ impl Lower<'_> {
                     }
                     Self::require(self.local(*dst)?, target.result)?;
                     if target.result.aggregate() {
-                        frame::address(self.a, 8, self.frame.homes[*dst]);
+                        frame::relative(self.a, 8, base, self.frame.homes[*dst]);
                     }
                     self.a.call(self.labels[f]);
+                    self.release_arguments(space);
                     if target.result.aggregate() {
                         continue;
                     }
@@ -1049,16 +1071,21 @@ impl Lower<'_> {
         if self.func.result.aggregate() {
             self.a.emit(0xf90003e8);
         } // str x8,[sp]
-        let (mut x, mut v) = (0, 0);
+        let (mut x, mut v, mut spill) = (0, 0, 0);
         for i in 0..self.func.nargs {
             let t = self.local(i)?;
-            if t.float() {
+            if t.float() && v < 8 {
                 fp::from_fp(self.a, t, 9, v);
                 self.store(i, 9)?;
                 v += 1;
-            } else {
+            } else if !t.float() && x < 8 {
                 self.store(i, x)?;
                 x += 1;
+            } else {
+                // The saved x29/x30 pair lies just below incoming SP.
+                self.a.emit(0xf94003a9 | (spill + 2) << 10);
+                self.store(i, 9)?;
+                spill += 1;
             }
         }
         self.statements(&self.func.body)?;

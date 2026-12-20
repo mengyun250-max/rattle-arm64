@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: Apache-2.0
+// Keep both parameter banks live across the point where they overflow.
+// The record, mixed floating arguments and hidden return area all matter.
+struct Parcel { a: [u64; 9], b: u8 }
+struct ResultPair { left: u64, right: f64 }
+
+fn combine(a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, g: u64, h: u64,
+           i: i8, p: Parcel, j: f32, k: f64, l: f32, m: f64, n: f32, o: f64,
+           q: f32, r: f64, s: f32, t: i64, u: f64) -> ResultPair {
+    let total = a + 2*b + 3*c + 4*d + 5*e + 6*f + 7*g + 8*h;
+    let sum = j as f64 + k + l as f64 + m + n as f64 + o + q as f64 + r;
+    ResultPair {
+        left: total + p.a[8] + p.b as u64 + (t + i as i64) as u64,
+        right: sum + s as f64 - u,
+    }
+}
+
+fn ninth(a: u8, b: u8, c: u8, d: u8, e: u8, f: u8, g: u8, h: u8, i: u8) -> u8 {
+    a + b + c + d + e + f + g + h + i
+}
+
+fn more(a: f64, b: f64, c: f64, d: f64, e: f64, f: f64, g: f64, h: f64,
+        i: f64, j: u8, k: u8) -> f64 {
+    a + b + c + d + e + f + g + h + i - j as f64 + k as f64
+}
+
+fn main() -> u8 {
+    let data = Parcel { a: [15; 9], b: 17 };
+    let v = combine(1, 2, 3, 4, 5, 6, 7, 8, -5, data,
+                    1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.5, 16, 11.0);
+    if v.left != 247 || v.right != 34.5 { return 1; }
+    let fun: fn(u8,u8,u8,u8,u8,u8,u8,u8,u8) -> u8 = ninth;
+    if fun(1,2,3,4,5,6,7,8,9) != 45 { return 2; }
+    if more(1.0,2.0,3.0,4.0,5.0,6.0,7.0,8.0,9.5,3,12) != 54.5 { return 3; }
+    87
+}

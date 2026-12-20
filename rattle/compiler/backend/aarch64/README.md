@@ -38,8 +38,8 @@ If you move the binary, set `RATTLE_A64_ROOT` to this directory.
 - Linux `argv` and `envp` bounds via `core::process::inputs()`. See
   [args.rt](examples/args.rt) for raw arguments, including the program path.
 - Integer scalars through 64 bits, bool, control flow, direct calls, simple
-  scoped storage and scalar loads and stores. Eight parameters and a 32 KiB
-  frame are the current limits.
+  scoped storage and scalar loads and stores. Up to 256 parameters per
+  function, 32 KiB of local storage and 384 levels of nested MIR statements.
 - Width-aware rotations, bit counts, saturating integer arithmetic and
   conversions. See [bitops.rt](examples/bitops.rt) and [saturated.rt](examples/saturated.rt).
   The native runtime uses addresses for exposed pointers. It does not
@@ -578,6 +578,30 @@ form must each fit in a 64 MiB buffer. The backend's limits still apply.
 The native CLI requires flags in the order shown by --help. For alternative
 indices, other --extern combinations or replaying MIR with a different
 backend, use the bundled rattle-aarch64 driver.
+
+## Direct and indirect calls
+
+Version 0.12.0 raises the internal call limit from 8 to 256 parameters.
+The first eight integer or pointer arguments use x0 through x7. Floating
+arguments independently use v0 through v7. Once a bank is full, further
+arguments of that class take consecutive eight-byte stack slots in
+source order. The caller reserves an aligned upper bound before writing
+any stack arguments. The callee finds them at x29 + 16 even after local
+32-byte alignment. The caller restores SP before storing a scalar result.
+
+The scalar split follows the [Arm procedure call standard](https://github.com/ARM-software/abi-aa/blob/main/aapcs64/aapcs64.rst#parameter-passing).
+The port still uses a private convention for aggregates and 128-bit
+integers, passing a pointer per argument and a result address in x8.
+There is no general C ABI or variadic support. Local area and nesting
+limits still apply to complex expressions and large aggregate parameters.
+
+[stack_args.rt](examples/stack_args.rt) mixes 21 parameters, a large
+record, signed integers, both floating widths and an aggregate result.
+It also checks a nine-argument function pointer and an FP spill followed
+by two integer arguments. To exercise both selectors and the 256/257
+boundary with a source checkout, run
+
+    bash tests/stack-args.sh target/release/rattle-aarch64 /path/to/rattle-a64-seed
 
 ## Checked branch displacement arithmetic
 

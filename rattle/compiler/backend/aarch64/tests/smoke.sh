@@ -25,6 +25,7 @@ check calls 73
 check signed 33
 check recursive 12
 check geometry 54
+check stack_args 87
 check point 24
 check array 24
 check generic 17
