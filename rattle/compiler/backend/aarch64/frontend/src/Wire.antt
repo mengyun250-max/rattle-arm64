@@ -78,7 +78,7 @@ mod _ (program : Program) where
 
 mod _ (ty : M.Ty → Words) (env : Environment) (callee : M.FunctionRef → Option ℕ)
       (address tls : ℕ → Option ℕ) (marker : ℕ → Option ℕ)
-      (alternatives : M.FunctionRef → List (ℕ × ℕ))
+      (alternatives : M.FunctionRef → Option (List (ℕ × ℕ)))
       (layouts : ℕ → List (ℕ × Words)) (scratch : ℕ) where
   abbrev arg : M.Operand → Words
   arg (M.copy i) = [ 0, i ]
@@ -330,11 +330,17 @@ mod _ (ty : M.Ty → Words) (env : Environment) (callee : M.FunctionRef → Opti
 
   abbrev dispatch : ℕ → M.Operand → M.FunctionRef → List M.Operand → Words
   dispatch dst ptr target args =
-      let selected = alternatives target in
       let values = length args ∷ flat_map arg args in
       let arm : (ℕ × ℕ) → Words = λ (tag, method).
           1 ∷ 1 ∷ tag ∷ 7 ∷ dst ∷ method ∷ (values ++ [ 0 ]) in
-      if is_empty selected then [ 907 ] else choose ptr (flat_map arm selected)
+      -- In a closed program with no matching descriptor the branch
+      -- cannot receive a valid object. Keep the default trap, e.g. for
+      -- the Some arm of std's hook when no hook is ever registered.
+      elim (alternatives target) [
+        | none ↦ [ 907 ]
+        | some [] ↦ [ 9 ]
+        | some selected ↦ choose ptr (flat_map arm selected)
+      ]
 
   abbrev mutual
     body : M.Body → Words

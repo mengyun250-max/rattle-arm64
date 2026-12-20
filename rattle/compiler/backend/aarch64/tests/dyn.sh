@@ -22,6 +22,7 @@ check() {
 check dyn 46
 check dyn_mut 80
 check dyn_layout 42
+check dyn_none 43
 cp "$work/stage0" "$work/saved"
 sed 's/read(\&b)/read(\&2u8)/' examples/dyn.rt > "$work/missing.rt"
 sed 's/x.weight() }/x.items }/' examples/dyn.rt > "$work/field.rt"

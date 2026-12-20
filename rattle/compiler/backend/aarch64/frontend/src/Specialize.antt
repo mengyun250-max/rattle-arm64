@@ -117,10 +117,16 @@ hidden_types decl keys field =
         bind (part_of decl decl.limits.max_type_depth pair.0 field) λ t.
         some (pair.1, t)) (tables keys)
 
-abbrev pub cases : Declarations → Environment → Keys → M.FunctionRef → List (ℕ × ℕ)
-cases decl env keys ref =
-    filter_map (λ pair. bind (select decl env pair.0 ref) λ method.
-        bind (slot keys method) λ dest. some (pair.1, dest)) (tables keys)
+-- The absence of a matching table is distinct from an unresolved
+-- generic argument or a missing body. Keep those failures explicit.
+abbrev pub cases : Declarations → Environment → Keys → M.FunctionRef → Option (List (ℕ × ℕ))
+cases decl env keys (M.method source trait index args) =
+    bind (traverse (known_arg env) args) λ _.
+    let choices : List (ℕ × Callee) = filter_map (λ pair.
+        bind (select decl env pair.0 (M.method source trait index args)) λ method.
+        some (pair.1, method)) (tables keys) in
+    traverse (λ choice. bind (slot keys choice.1) λ id. some (choice.0, id)) choices
+cases _ _ _ _ = none
 
 abbrev pub dynamic : M.Body → List M.FunctionRef
 dynamic = in_body (elim [

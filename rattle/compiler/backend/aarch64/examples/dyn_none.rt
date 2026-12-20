@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: Apache-2.0
+// As with an unset std panic hook, no value ever supplies this trait.
+trait Hook {
+    fn run(&self) -> u8;
+}
+enum Setting<'a> {
+    Default,
+    Custom(&'a dyn Hook),
+}
+fn report(setting: Setting<'_>) -> u8 {
+    match setting {
+        Setting::Default => 43,
+        Setting::Custom(hook) => hook.run(),
+    }
+}
+fn main() -> u8 { report(Setting::Default) }
