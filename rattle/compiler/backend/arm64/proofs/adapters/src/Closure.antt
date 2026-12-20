@@ -1,0 +1,58 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- After either kind of path, feed the resulting state back into the
+-- fetched register-restore sequence. A local return needs no kernel,
+-- memory or saved-frame hypothesis from outside the wrapper.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from std.Bool use true
+from std.Path use refl, ◌≡◌, ◌∙◌
+from A64.Word use W
+from A64.Flags use Flags
+from A64.Machine use State, Bank, Map, Next
+from A64Calls.Stack use Intact
+from A64Calls.Frame use open_at, finish
+from A64Calls.Slices use Fetched
+from A64Calls.Spill use saved
+from A64Calls.Restore use back, popped
+from A64Calls.Dispatch use Reply, Deliver
+from A64Adapters.Motion use run, stopped, response, stack
+from A64Adapters.Branch use Plan, Local, Kernel, Runs, Finish, state
+
+abbrev pub Return : Map → ℕ → State → Bank → State → State → ℕ → ℕ → Bank → Type 0
+Return m b z v t s steps value mem =
+    let u = state s (run steps s) in
+    (q : Bank) →
+    let w = back b u q in
+    Reply b z v t u × Fetched m b (open_at b u q) finish × ((popped b u q).ok ≡ true) ×
+    (w.pc ≡ z.r 30) × (w.sp ≡ z.sp) × (w.r 6 ≡ value) × (w.r 18 ≡ z.r 18) ×
+    (w.mem ≡ mem) × (w.nzcv ≡ u.nzcv) × (w.r 29 ≡ z.r 29) × (w.r 30 ≡ z.r 30) ×
+    (w.r 0 ≡ z.r 0) × (w.r 1 ≡ z.r 1) × (w.r 2 ≡ z.r 2) ×
+    (w.r 4 ≡ z.r 4) × (w.r 5 ≡ z.r 5) ×
+    ((i : ℕ) → i < 16 → (popped b u q).lanes i ≡ v i)
+
+pub close : (m : Map) (b : ℕ) (z : State) (v : Bank) (t s : State)
+    (steps value : ℕ) (mem : Bank) → 32 ≤ t.sp → t.sp < W →
+    Deliver m b z v t → Intact b (saved b z v).cells mem →
+    Finish t s steps value mem → Return m b z v t s steps value mem
+close m b z v t s steps value mem low hi deliver live ret q =
+    let u = state s (run steps s) in
+    let answer : Reply b z v t u = (ret.1, ret.2 ∙ stack t.sp low hi, ret.4, rw ret.5 live) in
+    let done = deliver u q answer in
+    (answer, done.0, done.1, done.2, done.3, done.4 ∙ ret.3, done.5,
+     done.6 ∙ ret.5, done.7, done.8, done.9, done.10, done.11, done.12, done.13,
+     done.14, done.15)
+
+abbrev pub Restored : Map → ℕ → State → Bank → State → Plan → Type 0
+Restored m b z v t (Local steps value) = Return m b z v t t steps value t.mem
+Restored m b z v t (Kernel steps off nr args left result) =
+    (raw : ℕ) (mem : Bank) (f : Flags) → raw < W → Intact b (saved b z v).cells mem →
+    Return m b z v t (response (stopped t steps) raw mem f) left (result raw) mem
+
+pub restore : (m : Map) (b : ℕ) (z : State) (v : Bank) (t : State) (p : Plan) →
+    32 ≤ t.sp → t.sp < W → Deliver m b z v t →
+    Intact b (saved b z v).cells t.mem → Runs t p → Restored m b z v t p
+restore m b z v t (Local steps value) low hi deliver live path =
+    close m b z v t t steps value t.mem low hi deliver live path
+restore m b z v t (Kernel steps off nr args left result) low hi deliver _ path =
+    λ raw mem f ok live.
+        close m b z v t (response (stopped t steps) raw mem f) left (result raw) mem
+            low hi deliver live (path.8 raw mem f ok)

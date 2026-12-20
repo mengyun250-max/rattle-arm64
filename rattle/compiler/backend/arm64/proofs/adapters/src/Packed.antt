@@ -1,0 +1,93 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- PackedEvent is 12 little-endian bytes. There is no alignment assumption
+-- on the input pointer. Event is 16 bytes on the aligned adapter stack.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+from std.Path use refl, ◌≡◌, ◌∙◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Bool use true
+from A64.Word use W, bytes
+from A64.Machine use Map, Bank, allowed, put, extract8, unit8
+from A64Calls.Stack use Room, Intact
+
+abbrev pub D : ℕ
+D = 4294967296
+
+abbrev pub cell : ℕ → ℕ
+cell a = a / 8 * 8
+
+abbrev pub byte : Bank → ℕ → ℕ
+byte m a = extract8 (m (cell a)) (unit8 a)
+
+abbrev pub four : Bank → ℕ → ℕ
+four m a = bytes (byte m a) (byte m (a + 1)) (byte m (a + 2)) (byte m (a + 3))
+
+abbrev pub eight : Bank → ℕ → ℕ
+eight m a = four m a + D * four m (a + 4)
+
+abbrev pub low : ℕ → ℕ → ℕ
+low word value = value % D + (word / D % D) * D
+
+pub bounded : (m : Bank) (a : ℕ) → four m a < D
+bounded m a = omega
+
+pub word : (m : Bank) (a : ℕ) → eight m a < W
+word m a = omega (bounded m a, bounded m (a + 4))
+
+abbrev pub written : Bank → ℕ → ℕ → Bank
+written m dst src = put (put m dst (low (m dst) (four m src))) (dst + 8) (eight m (src + 4))
+
+pub layout : (m : Bank) (dst src : ℕ) →
+    let out = written m dst src in
+    (out dst % D ≡ four m src) × (out dst / D ≡ m dst / D % D) ×
+    (out (dst + 8) ≡ eight m (src + 4)) ×
+    (out dst < W) × (out (dst + 8) < W) ×
+    ((a : ℕ) → (a < dst) ⊎ (dst + 16 ≤ a) → out a ≡ m a)
+layout m dst src =
+    let out = written m dst src in
+    let first : out dst ≡ low (m dst) (four m src) = grind_qf in
+    let second : out (dst + 8) ≡ eight m (src + 4) = grind_qf in
+    (rw first (omega (bounded m src)), rw first (omega), second,
+     rw first (omega), rw second (word m (src + 4)), rest)
+  where
+    rest : (a : ℕ) → (a < dst) ⊎ (dst + 16 ≤ a) → written m dst src a ≡ m a
+    rest a (inl lt) = grind_qf
+    rest a (inr ge) = grind_qf
+
+abbrev pub Readable : Map → ℕ → ℕ → Type 0
+Readable m p n = (p + n ≤ W) × ((i : ℕ) → i < n → allowed m true (cell (p + i)) ≡ true)
+
+-- Exclude aliases between the input and both the adapter stack and the
+-- register frame saved by the wrapper. The input may cross a page.
+abbrev pub Input : Map → ℕ → ℕ → Type 0
+Input m b p = (0 < p) × Readable m p 12 × ((p + 12 ≤ b - 32) ⊎ (b + 192 ≤ p))
+
+pub untouched : (b : ℕ) (mem frame : Bank) (p : ℕ) → 32 ≤ b →
+    Intact b frame mem → Intact b frame (written mem (b - 32) p)
+untouched b mem frame p low_bound live i small other =
+    (layout mem (b - 32) p).5 (b + 8 * i) (inr (omega)) ∙ live i small other
+
+abbrev pub Apart : ℕ → ℕ → Type 0
+Apart b a = (a < b) ⊎ (b + 192 ≤ a)
+
+pub separate : (m : Map) (b p a : ℕ) → Room m b → 32 ≤ b →
+    Input m b p → p ≤ a → a < p + 12 → Apart b (cell a)
+separate m b p a room spare input lo hi = diff input.2
+  where
+    diff : (p + 12 ≤ b - 32) ⊎ (b + 192 ≤ p) → Apart b (cell a)
+    diff (inl lt) = inl (omega)
+    diff (inr ge) = inr (omega room.0)
+
+-- Relate the actual adapter reads to the memory before any frame stores.
+pub original : (m : Map) (b p : ℕ) (s t : Bank) →
+    Room m b → 32 ≤ b → Input m b p → ((a : ℕ) → Apart b a → t a ≡ s a) →
+    (four t p ≡ four s p) × (eight t (p + 4) ≡ eight s (p + 4))
+original m b p s t room spare input equal =
+    (same p (omega) (omega), rw (same (p + 4) (omega) (omega),
+        same (p + 4 + 4) (omega) (omega)) refl)
+  where
+    one : (a : ℕ) → p ≤ a → a < p + 12 → byte t a ≡ byte s a
+    one a lo hi = rw (equal (cell a) (separate m b p a room spare input lo hi)) refl
+
+    same : (a : ℕ) → p ≤ a → a + 4 ≤ p + 12 → four t a ≡ four s a
+    same a lo hi = rw (one a (omega) (omega), one (a + 1) (omega) (omega),
+        one (a + 2) (omega) (omega), one (a + 3) (omega) (omega)) refl

@@ -1,0 +1,57 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- For every logged access prove bounds and permissions. Compare both
+-- fields at SVC with the packed input in the *caller's* initial memory.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+from std.Path use refl, ap, sym, subst, ◌≡◌, ◌∙◌
+from A64.Word use W
+from A64.Machine use Bank, State, Map
+from A64.Flags use Flags
+from A64Calls.Stack use Room, Intact
+from A64Calls.Spill use saved
+from A64Calls.Dispatch use Deliver
+from A64Adapters.Closure use Return, close
+from A64Adapters.Motion use response
+from A64Adapters.Event use Body, scratch, copy, request
+from A64Adapters.Transfer use Valid, events, permission
+from A64Adapters.Packed use Input, Apart, D, four, eight, written, layout, original, untouched
+
+abbrev pub Data : ℕ → ℕ → Bank → Bank → Bank → Bank → Type 0
+Data b p before entry frame out =
+    let d = b - 32 in
+    (out d % D ≡ four before p) × (out (d + 8) ≡ eight before (p + 4)) ×
+    (out d / D ≡ entry d / D % D) × Intact b frame out
+
+pub fields : (m : Map) (b p : ℕ) (s t frame : Bank) →
+    Room m b → 32 ≤ b → Input m b p → ((a : ℕ) → Apart b a → t a ≡ s a) →
+    Intact b frame t → Data b p s t frame (written t (b - 32) p)
+fields m b p s t frame room lower input same live =
+    let spec = layout t (b - 32) p in
+    let old = original m b p s t room lower input same in
+    (spec.0 ∙ old.0, spec.2 ∙ old.1, spec.1, untouched b t frame p lower live)
+
+abbrev pub Verified : Map → ℕ → State → Bank → State → Bank → Type 0
+Verified m b z v t before =
+    let k = request t in
+    let frame = (saved b z v).cells in
+    Body t × (scratch t ≡ b - 32) × Valid m (copy t).1 ×
+    Data b (t.r 3) before t.mem frame k.mem ×
+    ((raw : ℕ) (mem : Bank) (f : Flags) → Intact b frame mem →
+        Return m b z v t (response k raw mem f) 5 raw mem)
+
+pub verify : (m : Map) (b : ℕ) (z : State) (v : Bank) (t : State) (before : Bank) →
+    Room m b → m.low + 32 ≤ b → t.sp ≡ b → Deliver m b z v t →
+    Input m b (t.r 3) → ((a : ℕ) → Apart b a → t.mem a ≡ before a) →
+    Intact b (saved b z v).cells t.mem → Body t → Verified m b z v t before
+verify m b z v t before room spare bottom deliver input same live body =
+    let dst : scratch t ≡ b - 32 = omega room.3 in
+    let p = t.r 3 in
+    let log : (copy t).1 ≡ events (b - 32) p = ap (λ pair. pair.1) body.1 ∙
+        ap (λ a. events a p) dst in
+    let access = subst (Valid m) (sym log) (permission m b p room spare input) in
+    let frame = (saved b z v).cells in
+    let output = body.6 ∙ ap (λ a. written t.mem a p) dst in
+    let spec = fields m b p before t.mem frame room (omega) input same live in
+    let payload = subst (Data b p before t.mem frame) (sym output) spec in
+    (body, dst, access, payload, λ raw mem f intact.
+        close m b z v t (response (request t) raw mem f) 5 raw mem
+            (omega) (omega room.3) deliver intact (body.9 raw mem f))

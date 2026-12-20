@@ -11,9 +11,9 @@ from A64Adapters.Image use target, span, file, image, length
 from A64.Elf use layout_at, read64, va, filesz, memsz, address, readable
 from A64.Word use W, wrap
 from A64.Decode use matches, rd, rn, rm
-from A64.Machine use State, Map, Bank, Result, Next, Svc, Fault, assign, read, step, put
+from A64.Machine use State, Map, Bank, Result, Next, Svc, Fault, assign, read, step, put, forward
 from A64.Script use bias
-from A64.Flags use Flags
+from A64.Flags use Flags, arithmetic
 from A64Adapters.FileBits use insert
 from A64.LogicalMask use valid, value
 
@@ -57,6 +57,11 @@ pub masks : (value (0x926eec00 / 1024 % 8192) ≡ 0xfffffffffffc3fff) ×
     (value (0x9240f800 / 1024 % 8192) ≡ 0x7fffffffffffffff)
 masks = (refl, refl, refl)
 
+-- CMP Wn,Wm is SUBS WZR,Wn,Wm with no shift. Register 31
+-- is WZR in both source positions. Its arithmetic wraps at 32 bits.
+abbrev pub cmpw : ℕ → ℕ → Flags
+cmpw x y = arithmetic 2147483648 (x % 4294967296) (4294967295 - y % 4294967296) true
+
 abbrev pub instr : State → Result
 instr s =
     let w = image (s.pc - bias) in
@@ -64,9 +69,11 @@ instr s =
     cond (leb base s.pc && leb (s.pc + 4) (base + span) && eqb (s.pc % 4) 0)
         (cond (matches w 0xfffffc00 0xd3777c00) (Next (assign s (rd w) (512 * u32)))
         (cond (matches w 0xfffffc00 0xd3787c00) (Next (assign s (rd w) (256 * u32)))
-        (flags_word s w))) Fault
+        (cond (matches w 0xffe0fc1f 0x6b00001f)
+              (Next (record (forward s) { nzcv = cmpw (read s.r (rn w)) (read s.r (rm w)) }))
+        (flags_word s w)))) Fault
 
-abbrev iterate : ℕ → Result → Result
+abbrev pub iterate : ℕ → Result → Result
 iterate zero r = r
 iterate (suc i) (Next s) = iterate i (instr s)
 iterate (suc i) _ = Fault
@@ -79,7 +86,7 @@ run n s = iterate n (Next s)
 abbrev pub entry : State → ℕ → ℕ → State
 entry s model link = record s { pc = base; r = put (put s.r 6 model) 30 link }
 
-abbrev trap : State → Result → State
+abbrev pub trap : State → Result → State
 trap s (Svc zero t) = t
 trap s _ = s
 

@@ -1,0 +1,68 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- DEL always forwards the fourth argument without reading it. For ADD
+-- and MOD this module covers the null event only, not the packed copy.
+from Prim.Native.Nat use ℕ
+from std.Bool use Bool, ◌&&◌
+from std.Path use refl, ap, fun_ext, subst, ◌≡◌, ◌∙◌
+from native.Bool use eqb
+from A64.Machine use State, Bank, put
+from A64Adapters.Routes use Args
+from A64Adapters.Branch use Plan, Kernel, Follows, Runs
+from A64Adapters.Motion use entry
+from A64Adapters.Connect use Linked, join
+use A64Adapters.Commands as C
+use A64Adapters.Slots as S
+
+abbrev pub deletion : Args → Bool
+deletion args = eqb args.1 2
+
+abbrev pub missing : ℕ → Args → Bool
+missing n args = eqb args.1 n && eqb args.3 0
+
+abbrev pub request : ℕ → Bank → Plan
+request steps r = Kernel steps 0xb7c 21 (r 0, r 1, r 2, r 3, 0, 0) 3 (λ raw. raw)
+
+abbrev pub write : State → ℕ → ℕ → State
+write s i n = record s { r = put s.r i n }
+
+pub fixed : (s : State) (i n : ℕ) → s.r i ≡ n → write s i n ≡ s
+fixed s i n eq =
+    let same : put s.r i n ≡ s.r = fun_ext (λ k. grind_qf) in
+    ap (λ r. record s { r = r }) same
+
+abbrev checked : ℕ → ℕ → State → Type 0
+checked ticks lr s = Runs (entry s 233 lr) (request ticks s.r)
+
+pub remove : Follows 233 deletion (request 27)
+remove s lr pre =
+    let cmd : s.r 1 ≡ 2 = grind_qf in
+    subst (checked 27 lr) (fixed s 1 2 cmd)
+        (refl, refl, refl, refl, refl, refl, refl, refl,
+            λ raw mem f ok. (refl, refl, refl, refl, refl, refl))
+
+pub null_add : Follows 233 (missing 1) (request 28)
+null_add s lr pre =
+    let cmd : s.r 1 ≡ 1 = grind_qf in
+    let ptr : s.r 3 ≡ 0 = grind_qf in
+    let args = fixed (write s 1 1) 3 0 ptr ∙ fixed s 1 1 cmd in
+    subst (checked 28 lr) args
+        (refl, refl, refl, refl, refl, refl, refl, refl,
+            λ raw mem f ok. (refl, refl, refl, refl, refl, refl))
+
+pub null_mod : Follows 233 (missing 3) (request 28)
+null_mod s lr pre =
+    let cmd : s.r 1 ≡ 3 = grind_qf in
+    let ptr : s.r 3 ≡ 0 = grind_qf in
+    let args = fixed (write s 1 3) 3 0 ptr ∙ fixed s 1 3 cmd in
+    subst (checked 28 lr) args
+        (refl, refl, refl, refl, refl, refl, refl, refl,
+            λ raw mem f ok. (refl, refl, refl, refl, refl, refl))
+
+pub epoll_ctl_del : C.Declared "epoll_ctl_del" 2 2 × Linked S.slot31 deletion (request 27)
+epoll_ctl_del = (C.epoll_ctl_del, join S.slot31 deletion (request 27) (omega, omega, omega) refl refl remove)
+
+pub epoll_ctl_add_null : C.Declared "epoll_ctl_add" 1 1 × Linked S.slot30 (missing 1) (request 28)
+epoll_ctl_add_null = (C.epoll_ctl_add, join S.slot30 (missing 1) (request 28) (omega, omega, omega) refl refl null_add)
+
+pub epoll_ctl_mod_null : C.Declared "epoll_ctl_mod" 3 3 × Linked S.slot32 (missing 3) (request 28)
+epoll_ctl_mod_null = (C.epoll_ctl_mod, join S.slot32 (missing 3) (request 28) (omega, omega, omega) refl refl null_mod)

@@ -1,0 +1,72 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Attach the actual user-buffer trace to both exported symbols.
+-- The null pointer paths and DEL use no such memory accesses.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from std.Bool use true
+from std.Path use refl, sym, subst, ◌≡◌, ◌∙◌
+from A64.Machine use State, Bank, Map, Next, run
+from A64.MovePlan use count
+from A64.Script use bias
+from A64Calls.Arguments use prefix, arg
+from A64Calls.Sites use Site, checked, bind
+from A64Calls.Stack use Room, unaltered
+from A64Calls.Frame use start, open_at
+from A64Calls.Slices use Fetched
+from A64Calls.Spill use saved, entered
+from A64Calls.Compat use jumped, caller
+from A64Adapters.Image use image, target
+from A64Adapters.Motion use base, entry
+from A64Adapters.Bridge use mapped
+
+from A64Adapters.Link use InText
+from A64Adapters.Packed use Input
+from A64Adapters.Handoff use Verified, verify
+from A64Adapters.Event use Body
+use A64Adapters.Commands as C
+use A64Adapters.Event as E
+use A64Adapters.Slots as S
+
+abbrev pub Linked : Site → ℕ → Type 0
+Linked q cmd =
+    InText q × (checked image target q ≡ true) × (q.number ≡ 65535) ×
+    ((m : Map) (s : State) (v : Bank) (b : ℕ) → s.pc ≡ bias + q.offset →
+    Room (mapped m) b → m.low + 32 ≤ b → s.sp ≡ b + 192 →
+    arg q.mask 6 s.r 1 ≡ cmd → Input (mapped m) b (arg q.mask 6 s.r 3) →
+    let env = mapped m in
+    (z : State) × (run env (count (prefix q.mask 6)) s ≡ Next z) ×
+    (z.sp ≡ s.sp) × (z.mem ≡ s.mem) × (z.nzcv ≡ s.nzcv) ×
+    ((i : ℕ) → z.r i ≡ arg q.mask 6 s.r i) ×
+    Fetched env b (open_at b z v) start × ((saved b z v).ok ≡ true) ×
+    ((saved b z v).lanes ≡ v) ×
+    (let w = entered b z v in
+     let t = jumped env w q.model target in
+     (run env 2 w ≡ Next t) × (t.pc ≡ base) × (t.r 6 ≡ q.model) ×
+     (t.r 30 ≡ bias + caller q.offset q.mask + 4) × (t.sp ≡ b) ×
+     (t.r 18 ≡ s.r 18) × ((i : ℕ) → i < 6 → t.r i ≡ arg q.mask 6 s.r i) ×
+     Verified env b z v t s.mem))
+
+pub join : (q : Site) (cmd : ℕ) →
+    InText q → checked image target q ≡ true → q.number ≡ 65535 →
+    ((w : State) (lr : ℕ) → 0 < w.r 3 → w.r 1 ≡ cmd → Body (entry w q.model lr)) → Linked q cmd
+join q cmd text ok special follows =
+    (text, ok, special, λ m s v b pc room spare top arg1 arg3.
+        let env = mapped m in
+        let abi = (bind image target q ok).1 env refl text.2 in
+        let dispatch = abi.2 special (omega) s v b pc room top in
+        let call = dispatch.9 in
+        let z = dispatch.0 in
+        let w = entered b z v in
+        let t = jumped env w q.model target in
+        let input = subst (Input env b) (sym (call.7 3 (omega))) arg3 in
+        let body = follows w (t.r 30) input.0 (call.7 1 (omega) ∙ arg1) in
+        let post = verify env b z v t s.mem room spare call.5 call.11 input call.10
+            (unaltered b z.mem (saved b z v).cells) body in
+        (dispatch.0, dispatch.1, dispatch.2, dispatch.3, dispatch.4, dispatch.5,
+         dispatch.6, dispatch.7, dispatch.8,
+         (call.0, call.1, call.2, call.3, call.5, call.6, call.7, post)))
+
+pub epoll_ctl_add : C.Declared "epoll_ctl_add" 1 1 × Linked S.slot30 1
+epoll_ctl_add = (C.epoll_ctl_add, join S.slot30 1 (omega, omega, omega) refl refl E.epoll_ctl_add)
+
+pub epoll_ctl_mod : C.Declared "epoll_ctl_mod" 3 3 × Linked S.slot32 3
+epoll_ctl_mod = (C.epoll_ctl_mod, join S.slot32 3 (omega, omega, omega) refl refl E.epoll_ctl_mod)

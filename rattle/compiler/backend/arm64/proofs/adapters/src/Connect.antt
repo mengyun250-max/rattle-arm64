@@ -1,0 +1,75 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Compose an input-dependent execution with the actual symbol and
+-- frame in the same ELF. Impose a guard only on the six ABI arguments.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from std.Bool use true, Bool
+from std.Path use refl, ◌≡◌
+from A64.Word use W
+from A64.Machine use State, Bank, Map, Next, run
+from A64.MovePlan use count
+from A64.Script use bias
+from A64.Elf use va
+from A64Calls.Arguments use prefix, arg
+from A64Calls.Sites use Site, checked, bind
+from A64Calls.Stack use Room, unaltered
+from A64Calls.Frame use start, open_at
+from A64Calls.Slices use Fetched
+from A64Calls.Spill use saved, entered
+from A64Calls.Compat use jumped, caller
+from A64Adapters.Image use file, image, target
+from A64Adapters.Motion use base
+from A64Adapters.Bridge use mapped
+from A64Adapters.Routes use Args, registers
+
+from A64Adapters.Link use InText
+from A64Adapters.Branch use Follows, Plan, Runs
+from A64Adapters.Closure use Restored, restore
+
+abbrev pub six : Bank → Args
+six r = (r 0, r 1, r 2, r 3, r 4, r 5)
+
+pub equal : (r v : Bank) → ((i : ℕ) → i < 6 → r i ≡ v i) → six r ≡ six v
+equal r v same = rw (same 0 (omega), same 1 (omega), same 2 (omega),
+    same 3 (omega), same 4 (omega), same 5 (omega)) refl
+
+abbrev pub Linked : Site → (Args → Bool) → (Bank → Plan) → Type 0
+Linked q accept plan =
+    InText q × (checked image target q ≡ true) × (q.number ≡ 65535) ×
+    ((m : Map) (s : State) (v : Bank) (b : ℕ) → s.pc ≡ bias + q.offset →
+    Room (mapped m) b → m.low + 32 ≤ b → s.sp ≡ b + 192 →
+    accept (six (arg q.mask 6 s.r)) ≡ true →
+    let env = mapped m in
+    (z : State) × (run env (count (prefix q.mask 6)) s ≡ Next z) ×
+    (z.sp ≡ s.sp) × (z.mem ≡ s.mem) × (z.nzcv ≡ s.nzcv) ×
+    ((i : ℕ) → z.r i ≡ arg q.mask 6 s.r i) ×
+    Fetched env b (open_at b z v) start × ((saved b z v).ok ≡ true) ×
+    ((saved b z v).lanes ≡ v) ×
+    (let w = entered b z v in
+     let t = jumped env w q.model target in
+     (run env 2 w ≡ Next t) × (t.pc ≡ base) × (t.r 6 ≡ q.model) ×
+     (t.r 30 ≡ bias + caller q.offset q.mask + 4) × (t.sp ≡ b) ×
+     (t.r 18 ≡ s.r 18) × ((i : ℕ) → i < 6 → t.r i ≡ arg q.mask 6 s.r i) ×
+     (six w.r ≡ six (arg q.mask 6 s.r)) × Runs t (plan w.r) ×
+     Restored env b z v t (plan w.r)))
+
+pub join : (q : Site) (accept : Args → Bool) (plan : Bank → Plan) →
+    InText q → checked image target q ≡ true → q.number ≡ 65535 →
+    Follows q.model accept plan → Linked q accept plan
+join q accept plan text ok special follows =
+    (text, ok, special, λ m s v b pc room spare top allowed.
+        let env = mapped m in
+        let abi = (bind image target q ok).1 env refl text.2 in
+        let dispatch = abi.2 special (omega) s v b pc room top in
+        let call = dispatch.9 in
+        let z = dispatch.0 in
+        let w = entered b z v in
+        let t = jumped env w q.model target in
+        let same : six w.r ≡ six (arg q.mask 6 s.r) =
+                equal z.r (arg q.mask 6 s.r) (λ i _. dispatch.5 i) in
+        let admissible : accept (registers w) ≡ true = rw same allowed in
+        let path = follows w (t.r 30) admissible in
+        let post = restore env b z v t (plan w.r) (omega call.5) (omega (call.5, room.3))
+                call.11 (unaltered b z.mem (saved b z v).cells) path in
+        (dispatch.0, dispatch.1, dispatch.2, dispatch.3, dispatch.4, dispatch.5,
+         dispatch.6, dispatch.7, dispatch.8,
+         (call.0, call.1, call.2, call.3, call.5, call.6, call.7, same, path, post)))

@@ -1,0 +1,70 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The event-copy instructions access a packed user buffer and the
+-- reserved stack. Log all data operations, most recent first. A trace
+-- is usable only with a proof of Valid for the entire log.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌%◌, ◌<◌, ◌≤◌
+from native.Bool use leb, eqb
+from std.Bool use Bool, true, false, cond, not, ◌&&◌
+from std.Path use refl, ◌≡◌
+from A64.Machine use State, Result, Next, Svc, Fault, Map, read, assign, forward, put, allowed
+from A64.Script use bias
+from A64.Decode use matches, rd, rn
+from A64Calls.Stack use Room
+from A64Adapters.Image use image, span
+from A64Adapters.Motion use instr, base
+from A64Adapters.Packed use Readable, Input, four, eight, low
+
+pub data Log : Type 0 where
+    Empty : Log
+    Load : ℕ → ℕ → Log → Log
+    Store : ℕ → ℕ → ℕ → Log → Log
+
+abbrev pub Valid : Map → Log → Type 0
+Valid m Empty = true ≡ true
+Valid m (Load a n rest) = Readable m a n × Valid m rest
+Valid m (Store sp a n rest) =
+    (sp % 16 ≡ 0) × (allowed m false a ≡ true) × (n ≤ 8) × Valid m rest
+
+abbrev pub Seq : Type 0
+Seq = Result × Log
+
+-- Accept only the unshifted LDR W and the LDUR X with offset +4,
+-- with an ordinary register base. The two stores require SP as base.
+abbrev pub transfer : State → Log → Seq
+transfer s log =
+    let w = image (s.pc - bias) in
+    let d = rd w in
+    let r = rn w in
+    let a = read s.r r in
+    let x = read s.r d in
+    let sp = s.sp in
+    let in_text = leb base s.pc && leb (s.pc + 4) (base + span) && eqb (s.pc % 4) 0 in
+    cond in_text
+      (cond (matches w 0xfffffc00 0xb9400000 && not (eqb r 31))
+            (Next (assign s d (four s.mem a)), Load a 4 log)
+      (cond (matches w 0xfffffc00 0xf8404000 && not (eqb r 31))
+            (Next (assign s d (eight s.mem (a + 4))), Load (a + 4) 8 log)
+      (cond (matches w 0xffffffe0 0xb90003e0)
+            (Next (record (forward s) { mem = put s.mem sp (low (s.mem sp) x) }), Store sp sp 4 log)
+      (cond (matches w 0xffffffe0 0xf90007e0)
+            (Next (record (forward s) { mem = put s.mem (sp + 8) x }), Store sp (sp + 8) 8 log)
+            (instr s, log)))))
+      (Fault, log)
+
+abbrev pub run : ℕ → Seq → Seq
+run zero pair = pair
+run (suc n) (Next s, log) = run n (transfer s log)
+run (suc n) _ = (Fault, Empty)
+
+abbrev pub events : ℕ → ℕ → Log
+events sp p = Store sp (sp + 8) 8 (Store sp sp 4 (Load (p + 4) 8 (Load p 4 Empty)))
+
+pub permission : (m : Map) (b p : ℕ) → Room m b → m.low + 32 ≤ b →
+    Input m b p → Valid m (events (b - 32) p)
+permission m b p room spare input =
+    let p0 : Readable m p 4 = (omega input.1.0, λ i lt. input.1.1 i (omega)) in
+    let p1 : Readable m (p + 4) 8 = (omega input.1.0, λ i lt.
+        let a : p + 4 + i ≡ p + (4 + i) = omega in
+        rw a (input.1.1 (4 + i) (omega))) in
+    (omega room.0, grind_qf (room.0, room.2, room.3), omega,
+        (omega room.0, grind_qf (room.0, room.2, room.3), omega, (p1, (p0, refl))))

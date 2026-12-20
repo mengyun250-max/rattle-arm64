@@ -1,0 +1,79 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Check the two non-null packed-event paths in the linked adapter.
+-- The first branch depends on the command. The second tests the pointer.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌
+from std.Bool use true, false, beq, cond
+from native.Bool use eqb
+from std.Path use refl, ap, subst, ◌≡◌
+from A64.Word use W, wrap
+from A64.Machine use State, Bank, Next, Svc
+from A64.Flags use Flags
+from A64Adapters.Branch use state, Finish
+from A64Adapters.Control use fixed, write
+from A64Adapters.Routes use registers
+from A64Adapters.Motion use entry, run, base, trap, response
+from A64Adapters.Packed use written
+from A64Adapters.Transfer use Empty, events
+use A64Adapters.Transfer as T
+
+abbrev pub begin_copy : State → State
+begin_copy t = record (state t (run 18 t)) { pc = base + 0xa0c }
+
+abbrev pub copy : State → T.Seq
+copy t = T.run 12 (Next (begin_copy t), Empty)
+
+abbrev pub request : State → State
+request t = trap t (copy t).0
+
+abbrev pub scratch : State → ℕ
+scratch t = wrap (t.sp + W - 32)
+
+abbrev pub Body : State → Type 0
+Body t =
+    let k = request t in
+    let dst = scratch t in
+    let p = t.r 3 in
+    (run 20 t ≡ Next (begin_copy t)) ×
+    (copy t ≡ (Svc 0 k, events dst p)) ×
+    (k.pc ≡ base + 0xa38) × (k.r 8 ≡ 21) ×
+    (registers k ≡ (t.r 0, t.r 1, t.r 2, dst, 0, 0)) ×
+    (k.sp ≡ dst) × (k.mem ≡ written t.mem dst p) ×
+    (k.r 18 ≡ t.r 18) × (k.r 30 ≡ t.r 30) ×
+    ((raw : ℕ) (mem : Bank) (f : Flags) → Finish t (response k raw mem f) 5 raw mem)
+
+abbrev pub On : ℕ → State → Type 0
+On lr s = Body (entry s 233 lr)
+
+pub address : (x : ℕ) → wrap (wrap x + 0) ≡ wrap x
+address x = omega
+
+pub add : (s : State) (lr : ℕ) → 0 < s.r 3 → On lr (write s 1 1)
+add s lr ptr =
+    let t = entry (write s 1 1) 233 lr in
+    let not_null : beq true (eqb (s.r 3) 0) ≡ false = grind_qf in
+    let first = ap (λ bit. Next (record (begin_copy t) {
+            pc = cond bit (base + 0xb60) (base + 0xa0c) })) not_null in
+    (first, refl, refl, refl,
+        ap (λ p. (t.r 0, t.r 1, t.r 2, p, 0, 0)) (address (s.sp + W - 32)),
+        refl, refl, refl, refl,
+        λ raw mem f. (refl, refl, refl, refl, refl, refl))
+
+pub modify : (s : State) (lr : ℕ) → 0 < s.r 3 → On lr (write s 1 3)
+modify s lr ptr =
+    let t = entry (write s 1 3) 233 lr in
+    let not_null : beq true (eqb (s.r 3) 0) ≡ false = grind_qf in
+    let first = ap (λ bit. Next (record (begin_copy t) {
+            pc = cond bit (base + 0xb60) (base + 0xa0c) })) not_null in
+    (first, refl, refl, refl,
+        ap (λ p. (t.r 0, t.r 1, t.r 2, p, 0, 0)) (address (s.sp + W - 32)),
+        refl, refl, refl, refl,
+        λ raw mem f. (refl, refl, refl, refl, refl, refl))
+
+abbrev pub Handles : ℕ → Type 0
+Handles cmd = (s : State) (lr : ℕ) → 0 < s.r 3 → s.r 1 ≡ cmd → On lr s
+
+pub epoll_ctl_add : Handles 1
+epoll_ctl_add s lr ptr cmd = subst (On lr) (fixed s 1 1 cmd) (add s lr ptr)
+
+pub epoll_ctl_mod : Handles 3
+epoll_ctl_mod s lr ptr cmd = subst (On lr) (fixed s 1 3 cmd) (modify s lr ptr)

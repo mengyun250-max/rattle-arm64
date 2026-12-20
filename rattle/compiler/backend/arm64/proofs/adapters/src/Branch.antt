@@ -1,0 +1,63 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- An adapter may return locally without a trap depending on its arguments
+-- or issues a specific SVC, followed by a conditional return contract.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌
+from std.Bool use Bool, true, cond
+from std.Path use ◌≡◌, ap, subst, sym
+from A64.Word use W, wrap
+from A64.Flags use Flags
+from A64.Machine use State, Bank, Result, Next, Svc
+from A64Adapters.Motion use entry, base, run, response, iterate, trap
+from A64Adapters.Routes use Args, registers
+
+pub data Plan : Type 0 where
+    Local : ℕ → ℕ → Plan
+    Kernel : ℕ → ℕ → ℕ → Args → ℕ → (ℕ → ℕ) → Plan
+
+abbrev pub always : Args → Bool
+always _ = true
+
+abbrev pub state : State → Result → State
+state _ (Next u) = u
+state t _ = t
+
+abbrev pub End : State → State → Result → ℕ → Bank → Type 0
+End t s out value mem =
+    let u = state s out in
+    (out ≡ Next u) × (u.pc ≡ t.r 30) ×
+    (u.sp ≡ wrap (wrap (t.sp + W - 32) + 32)) ×
+    (u.r 0 ≡ value) × (u.r 18 ≡ t.r 18) × (u.mem ≡ mem)
+
+abbrev pub Finish : State → State → ℕ → ℕ → Bank → Type 0
+Finish t s steps value mem = End t s (run steps s) value mem
+
+abbrev pub ticks : Plan → ℕ
+ticks (Local n _) = n
+ticks (Kernel n _ _ _ _ _) = n
+
+abbrev pub Evidence : State → Plan → Result → Type 0
+Evidence t (Local steps value) out = End t t out value t.mem
+Evidence t (Kernel steps off nr args left result) out =
+    let k = trap t out in
+    (out ≡ Svc 0 k) × (k.pc ≡ base + off) × (k.r 8 ≡ nr) ×
+    (registers k ≡ args) × (k.sp ≡ wrap (t.sp + W - 32)) ×
+    (k.mem ≡ t.mem) × (k.r 18 ≡ t.r 18) × (k.r 30 ≡ t.r 30) ×
+    ((raw : ℕ) (mem : Bank) (f : Flags) → raw < W →
+        Finish t (response k raw mem f) left (result raw) mem)
+
+abbrev pub Runs : State → Plan → Type 0
+Runs t p = Evidence t p (run (ticks p) t)
+
+-- Transport just the decision bit. Rewriting the entire continuation
+-- would expand the remaining instruction interpreter at each use site.
+pub decision : (t : State) (p : Plan) (left : ℕ) (pc : Bool → ℕ)
+    (s : State) (a b : Bool) →
+    run (ticks p) t ≡ iterate left (Next (record s { pc = pc a })) →
+    a ≡ b → Evidence t p (iterate left (Next (record s { pc = pc b }))) → Runs t p
+decision t p left pc s a b first eq path =
+    subst (Evidence t p) (sym first)
+        (subst (λ v. Evidence t p (iterate left (Next (record s { pc = pc v })))) (sym eq) path)
+
+abbrev pub Follows : ℕ → (Args → Bool) → (Bank → Plan) → Type 0
+Follows model accept plan = (s : State) (lr : ℕ) → accept (registers s) ≡ true →
+    Runs (entry s model lr) (plan s.r)
