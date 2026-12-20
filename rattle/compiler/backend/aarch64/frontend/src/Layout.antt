@@ -1,0 +1,80 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Compute actual offsets with RattleLanguage's own representation rules.
+-- This layout profile describes only the capabilities of the freestanding
+-- runtime. It is separate from the verified machine model.
+use RattleLanguage.Syntax as M
+use RattleLanguage.Types as T
+from RattleLanguage.Layout use shape_of
+from RattleLanguage.Layout.Shapes use Field
+from RattleLanguage.Target use Target, bits64, little_endian
+from RattleIeee.Float use binary32, binary64
+from RattleReference.Encoding.Numbering use never_type
+from RattleReference.Prelude use
+    List, [], false, flat_map, length, some, suc, true, zero, zip, ℕ, if◌then◌else◌, ◌==◌, ◌∷◌
+from std.Path use refl
+
+abbrev pub arm64 : Target
+arm64 = record {
+  pointer_size = bits64;
+  pointer_align = 8;
+  int_max_align = 16;
+  are_powers = (3, 4, refl, refl);
+  endianness = little_endian;
+  max_atomic_size = 8;
+  has_fetch = λ _ _. false;
+  page_size = 4096;
+  has_system_calls = true;
+  has_mapping = false;
+  has_threads = false;
+  has_thread_locals = false;
+}
+
+abbrev pub Words : Type 0
+Words = List ℕ
+
+abbrev scalar_tag : M.Ty → ℕ
+scalar_tag M.unit = 0
+scalar_tag M.bool = 1
+scalar_tag (M.int M.u8) = 8
+scalar_tag (M.int M.u16) = 16
+scalar_tag (M.int M.u32) = 32
+scalar_tag (M.int M.u64) = 64
+scalar_tag (M.int M.i8) = 108
+scalar_tag (M.int M.i16) = 116
+scalar_tag (M.int M.i32) = 132
+scalar_tag (M.int M.i64) = 164
+scalar_tag (M.float binary32) = 232
+scalar_tag (M.float binary64) = 264
+scalar_tag M.raw_pointer = 364
+scalar_tag M.non_null = 464
+scalar_tag _ = 999
+
+mod _ (decl : T.Declarations) where
+  -- The receiver interns equal layouts, even across translation units.
+  abbrev pub layout : ℕ → T.Concrete → Words
+  layout zero _ = [ 999 ]
+  layout (suc _) (T.scalar t) = [ scalar_tag t ]
+  layout (suc depth) (T.array_of element count) = 502 ∷ count ∷ layout depth element
+  layout (suc depth) (T.instance_of id args) =
+      if id == never_type then [ 500 ] else
+      let t = T.instance_of id args in
+      elim (shape_of decl t) [
+        | some shape ↦ elim shape.variants [
+            | [ fields ] ↦ elim (T.variants_of decl t) [
+              | some [ types ] ↦
+                501 ∷ id ∷ shape.size ∷ shape.align ∷ length fields ∷
+                    flat_map (λ (pair : Field × T.Concrete). pair.0.offset ∷ layout depth pair.1)
+                        (zip fields types)
+              | _ ↦ [ 999 ]
+            ]
+            | _ ↦ [ 999 ]
+          ]
+        | _ ↦ [ 999 ]
+      ]
+  layout _ _ = [ 999 ]
+
+  abbrev pub describe : T.Environment → M.Ty → Words
+  describe env t = elim (T.concrete_type decl.target env t) [
+    | some it ↦ layout 32 it
+    | _ ↦ [ 999 ]
+  ]

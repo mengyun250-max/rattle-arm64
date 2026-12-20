@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The numeric wire format originates in frontend/src/Wire.antt. Only the
 //! Rattle reference compiler can produce it. Unknown tags are hard errors.
+use crate::layout::{Kind, Layouts, Shape};
 use std::collections::BTreeMap;
 pub type Res<T> = Result<T, String>;
 
@@ -19,11 +20,20 @@ impl Ty {
     pub fn pointer(self) -> bool {
         matches!(self.0, 364 | 464)
     }
+    pub fn aggregate(self) -> bool {
+        self.0 >= 1000
+    }
     pub fn scalar(self) -> Res<Self> {
+        if self.aggregate() {
+            return Err("expected scalar, got aggregate".into());
+        }
+        self.value()
+    }
+    pub fn value(self) -> Res<Self> {
         if self.0 == 500 {
             return Err("uninhabited value".into());
         } else if self.0 == 999 {
-            Err("non-scalar or generic value requires specialization".into())
+            Err("unsupported or unspecialized value".into())
         } else {
             Ok(self)
         }
@@ -35,14 +45,23 @@ pub enum Arg {
     Const(Ty, u64),
 }
 #[derive(Debug)]
+pub enum Place {
+    Deref(Ty, Arg),
+    Field(usize, Box<Place>),
+    Index(Arg, Box<Place>),
+    Further(Arg, Box<Place>),
+}
+#[derive(Debug)]
 pub enum Expr {
     Use(Arg),
     Unary(u64, Ty, Arg),
     Binary(u64, u64, Ty, Arg, Arg),
     Cast(u64, Ty, Ty, Arg),
     Size(Ty, bool),
-    Load(Ty, Arg),
-    Address(Arg),
+    Load(Place),
+    Address(Place),
+    Construct(Ty, Vec<Arg>),
+    Extract(usize, Arg),
     Io(u64, Arg, Arg, Arg),
 }
 #[derive(Debug)]
@@ -55,7 +74,7 @@ pub enum Stmt {
     Exit(usize),
     Call(usize, u64, Vec<Arg>),
     Storage(usize, Ty, Body),
-    Store(Ty, Arg, Arg),
+    Store(Place, Arg),
     Trap,
     Switch(Arg, Vec<(Vec<u64>, Body)>, Body),
 }
@@ -70,10 +89,11 @@ pub struct Function {
 #[derive(Debug)]
 pub struct Program {
     pub main: u64,
+    pub layouts: Layouts,
     pub functions: BTreeMap<u64, Function>,
 }
 
-struct Reader<'a>(&'a [u64]);
+struct Reader<'a>(&'a [u64], Layouts);
 impl Reader<'_> {
     fn n(&mut self) -> Res<u64> {
         let (&n, rest) = self.0.split_first().ok_or("truncated MIR")?;
@@ -91,7 +111,41 @@ impl Reader<'_> {
         Ok(n)
     }
     fn ty(&mut self) -> Res<Ty> {
+        self.nested_ty(0)
+    }
+    fn word32(&mut self) -> Res<u32> {
+        self.n()?
+            .try_into()
+            .map_err(|_| "oversized MIR extent".into())
+    }
+    fn nested_ty(&mut self, depth: u32) -> Res<Ty> {
+        if depth >= 32 {
+            return Err("aggregate nesting exceeds 32".into());
+        }
         match self.n()? {
+            501 => {
+                let id = self.n()?;
+                let size = self.word32()?;
+                let align = self.word32()?;
+                let fields = (0..self.count()?)
+                    .map(|_| Ok((self.word32()?, self.nested_ty(depth + 1)?.value()?)))
+                    .collect::<Res<_>>()?;
+                self.1.add(Shape {
+                    kind: Kind::Struct(id, fields),
+                    size,
+                    align,
+                })
+            }
+            502 => {
+                let n = self.word32()?;
+                let elem = self.nested_ty(depth + 1)?.value()?;
+                let size = self.1.size(elem).checked_mul(n).ok_or("oversized array")?;
+                self.1.add(Shape {
+                    kind: Kind::Array(elem, n),
+                    size,
+                    align: self.1.align(elem),
+                })
+            }
             t @ (0 | 1 | 8 | 16 | 32 | 64 | 108 | 116 | 132 | 164 | 232 | 264 | 364 | 464 | 500
             | 999) => Ok(Ty(t as u16)),
             t => Err(format!("unsupported MIR type tag {t}")),
@@ -104,6 +158,18 @@ impl Reader<'_> {
             n => Err(format!("bad operand tag {n}")),
         }
     }
+    fn place(&mut self, d: u32) -> Res<Place> {
+        if d > 64 {
+            return Err("place nesting exceeds 64".into());
+        }
+        Ok(match self.n()? {
+            0 => Place::Deref(self.ty()?, self.arg()?),
+            1 => Place::Field(self.idx()?, Box::new(self.place(d + 1)?)),
+            2 => Place::Index(self.arg()?, Box::new(self.place(d + 1)?)),
+            3 => Place::Further(self.arg()?, Box::new(self.place(d + 1)?)),
+            n => return Err(format!("unsupported place tag {n}")),
+        })
+    }
     fn expr(&mut self) -> Res<Expr> {
         Ok(match self.n()? {
             1 => Expr::Use(self.arg()?),
@@ -111,9 +177,14 @@ impl Reader<'_> {
             4 => Expr::Binary(self.n()?, self.n()?, self.ty()?, self.arg()?, self.arg()?),
             t @ (5..=7 | 15) => Expr::Cast(t, self.ty()?, self.ty()?, self.arg()?),
             t @ (8 | 9) => Expr::Size(self.ty()?, t == 9),
-            10 => Expr::Load(self.ty()?, self.arg()?),
-            11 => Expr::Address(self.arg()?),
+            10 => Expr::Load(self.place(0)?),
+            11 => Expr::Address(self.place(0)?),
             12 => Expr::Io(self.n()?, self.arg()?, self.arg()?, self.arg()?),
+            16 => Expr::Construct(
+                self.ty()?,
+                (0..self.count()?).map(|_| self.arg()).collect::<Res<_>>()?,
+            ),
+            17 => Expr::Extract(self.idx()?, self.arg()?),
             t => return Err(format!("unsupported MIR rvalue {t}")),
         })
     }
@@ -153,7 +224,7 @@ impl Reader<'_> {
                     Stmt::Switch(arg, cases, self.body(depth + 1)?)
                 }
                 11 => Stmt::Storage(self.idx()?, self.ty()?, self.body(depth + 1)?),
-                12 => Stmt::Store(self.ty()?, self.arg()?, self.arg()?),
+                12 => Stmt::Store(self.place(0)?, self.arg()?),
                 t => return Err(format!("unsupported MIR statement {t}")),
             };
             body.push(stmt);
@@ -163,8 +234,8 @@ impl Reader<'_> {
 }
 
 pub fn decode(words: &[u64]) -> Res<Program> {
-    let mut s = Reader(words);
-    if s.n()? != 1 {
+    let mut s = Reader(words, Layouts::default());
+    if s.n()? != 2 {
         return Err("unsupported MIR wire version".into());
     }
     let main = s.n()?;
@@ -207,7 +278,11 @@ pub fn decode(words: &[u64]) -> Res<Program> {
     if entry.nargs != 0 || entry.result != Ty(8) {
         return Err("expected fn main() -> u8".into());
     }
-    Ok(Program { main, functions })
+    Ok(Program {
+        main,
+        functions,
+        layouts: s.1,
+    })
 }
 
 #[cfg(test)]
@@ -215,12 +290,12 @@ mod tests {
     use super::*;
     #[test]
     fn checks_header_and_truncation() {
-        let sample = [1, 5, 1, 1, 5, 0, 8, 0, 0, 2, 1, 8, 42, 0];
+        let sample = [2, 5, 1, 1, 5, 0, 8, 0, 0, 2, 1, 8, 42, 0];
         assert!(decode(&sample).is_ok());
         for i in 0..sample.len() {
             assert!(decode(&sample[..i]).is_err());
         }
-        assert!(decode(&[1, 1, u64::MAX]).is_err());
+        assert!(decode(&[2, 1, u64::MAX]).is_err());
         assert!(decode(&[2]).is_err());
     }
 }

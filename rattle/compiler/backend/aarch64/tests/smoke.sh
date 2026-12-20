@@ -25,6 +25,8 @@ check calls 73
 check signed 33
 check recursive 12
 check geometry 54
+check point 24
+check array 24
 printf 'Rattle ARM64\n测试\000\377' > "$work/data"
 check echo 0 < "$work/data"
 cmp "$work/data" "$work/echo.out"

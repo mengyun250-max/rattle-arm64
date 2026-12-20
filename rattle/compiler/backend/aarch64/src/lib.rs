@@ -3,6 +3,8 @@
 mod a64;
 mod elf;
 mod fp;
+mod frame;
+mod layout;
 mod lower;
 mod mir;
 

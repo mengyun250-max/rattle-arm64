@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Baseline AArch64 lowering. Locals have stack homes and remain live across
-//! calls. X9-X12 and V16-V18 are scratch. Never use the platform register X18.
+//! calls. X9-X14 and V16-V18 are scratch. Never use the platform register X18.
 use crate::a64::{Assembler, Label};
 use crate::fp;
-use crate::mir::{Arg, Body, Expr, Function, Program, Res, Stmt, Ty};
+use crate::frame::{self, Frame};
+use crate::mir::{Arg, Body, Expr, Function, Place, Program, Res, Stmt, Ty};
 use std::collections::BTreeMap;
 
 const RET: u32 = 0xd65f03c0;
@@ -31,24 +32,6 @@ fn normalize(a: &mut Assembler, rd: u32, t: Ty) {
     }
 }
 
-// Reserve different stack locations for overlapping storage lifetimes.
-// Siblings can safely reuse an address. Locals themselves have separate homes.
-fn storage_slots(code: &Body) -> usize {
-    code.iter()
-        .map(|stmt| match stmt {
-            Stmt::Storage(_, _, b) => 1 + storage_slots(b),
-            Stmt::Block(b) | Stmt::Loop(b) => storage_slots(b),
-            Stmt::If(_, a, b) => storage_slots(a).max(storage_slots(b)),
-            Stmt::Switch(_, arms, b) => arms
-                .iter()
-                .map(|(_, a)| storage_slots(a))
-                .fold(storage_slots(b), usize::max),
-            _ => 0,
-        })
-        .max()
-        .unwrap_or(0)
-}
-
 fn memory_op(t: Ty, load: bool) -> Res<u32> {
     // [x10], data in x9. Caller handles unit (no memory access).
     let base = match t.scalar()?.bits() {
@@ -69,7 +52,7 @@ struct Lower<'a> {
     leave: Label,
     trap: Label,
     exits: Vec<Label>,
-    slots: u32,
+    frame: Frame,
 }
 
 impl Lower<'_> {
@@ -79,19 +62,30 @@ impl Lower<'_> {
             .get(l)
             .copied()
             .ok_or_else(|| format!("invalid local {l}"))?
-            .scalar()
+            .value()
     }
     fn store(&mut self, l: usize, r: u32) -> Res<()> {
         let ty = self.local(l)?;
-        normalize(self.a, r, ty);
-        self.a.emit(0xf90003e0 | (l as u32) << 10 | r);
+        let off = self.frame.homes[l];
+        if ty.aggregate() {
+            frame::address(self.a, 10, off);
+            frame::copy(self.a, 10, r, self.program.layouts.size(ty));
+        } else {
+            normalize(self.a, r, ty);
+            self.a.emit(0xf90003e0 | (off / 8) << 10 | r);
+        }
         Ok(())
     }
     fn arg(&mut self, arg: Arg, r: u32) -> Res<Ty> {
         match arg {
             Arg::Local(l) => {
                 let t = self.local(l)?;
-                self.a.emit(0xf94003e0 | (l as u32) << 10 | r);
+                let off = self.frame.homes[l];
+                if t.aggregate() {
+                    frame::address(self.a, r, off);
+                } else {
+                    self.a.emit(0xf94003e0 | (off / 8) << 10 | r);
+                }
                 Ok(t)
             }
             Arg::Const(t, value) => {
@@ -115,6 +109,64 @@ impl Lower<'_> {
         }
         Ok(())
     }
+    fn offset(&mut self, off: u32) {
+        if off != 0 {
+            self.a.imm(12, off.into());
+            self.a.emit(0x8b0c014a); // add x10,x10,x12
+        }
+    }
+    // Resolve a place into x10 without disturbing x9.
+    fn place(&mut self, p: &Place) -> Res<Ty> {
+        match p {
+            Place::Deref(t, v) => {
+                self.pointer(*v, 10)?;
+                t.value()
+            }
+            Place::Field(index, base) => {
+                let parent = self.place(base)?;
+                let (off, t) = self.program.layouts.field(parent, *index)?;
+                self.offset(off);
+                Ok(t)
+            }
+            Place::Index(i, base) | Place::Further(i, base) => {
+                let parent = self.place(base)?;
+                let it = self.arg(*i, 11)?;
+                if !matches!(it, Ty(64) | Ty(164)) {
+                    return Err("bad place index".into());
+                }
+                let t = if matches!(p, Place::Index(..)) {
+                    let (elem, n) = self.program.layouts.array(parent)?;
+                    self.a.imm(12, n.into());
+                    self.a.emit(0xeb0c017f); // cmp x11,x12
+                    self.a.cond(HS, self.trap);
+                    elem
+                } else {
+                    parent
+                };
+                self.a.imm(12, self.program.layouts.size(t).into());
+                self.a.emit(0x9b0c296a); // madd x10,x11,x12,x10
+                Ok(t)
+            }
+        }
+    }
+    fn read_at(&mut self, t: Ty) -> Res<()> {
+        if t.aggregate() {
+            self.a.emit(0xaa0a03e9);
+        }
+        // mov x9,x10
+        else if t != Ty(0) {
+            self.a.emit(memory_op(t, true)?);
+        }
+        Ok(())
+    }
+    fn write_at(&mut self, t: Ty) -> Res<()> {
+        if t.aggregate() {
+            frame::copy(self.a, 10, 9, self.program.layouts.size(t));
+        } else if t != Ty(0) {
+            self.a.emit(memory_op(t, false)?);
+        }
+        Ok(())
+    }
     // Conversion and arithmetic results must fit their declared width.
     fn check_width(&mut self, t: Ty) {
         if t.bits() == 64 {
@@ -131,15 +183,42 @@ impl Lower<'_> {
             Expr::Use(x) => Self::require(self.arg(x, 9)?, dst)?,
             Expr::Size(t, align) => {
                 Self::require(dst, Ty(64))?;
-                let bytes = (t.scalar()?.bits() as u64).div_ceil(8);
-                self.a.imm(9, bytes.max(u64::from(align)));
+                t.value()?;
+                let layouts = &self.program.layouts;
+                self.a.imm(
+                    9,
+                    if align {
+                        layouts.align(t)
+                    } else {
+                        layouts.size(t)
+                    }
+                    .into(),
+                );
             }
-            Expr::Load(t, p) => {
+            Expr::Load(ref p) => {
+                let t = self.place(p)?;
                 Self::require(t, dst)?;
-                self.pointer(p, 10)?;
-                if t != Ty(0) {
-                    self.a.emit(memory_op(t, true)?);
+                self.read_at(t)?;
+            }
+            Expr::Construct(t, ref fields) => {
+                Self::require(t, dst)?;
+                if self.program.layouts.fields(t)? != fields.len() {
+                    return Err("wrong number of fields".into());
                 }
+                for (index, &v) in fields.iter().enumerate() {
+                    let (off, field) = self.program.layouts.field(t, index)?;
+                    Self::require(self.arg(v, 9)?, field)?;
+                    frame::address(self.a, 10, self.frame.homes[i] + off);
+                    self.write_at(field)?;
+                }
+                return Ok(());
+            }
+            Expr::Extract(index, v) => {
+                let parent = self.arg(v, 10)?;
+                let (off, field) = self.program.layouts.field(parent, index)?;
+                Self::require(field, dst)?;
+                self.offset(off);
+                self.read_at(field)?;
             }
             Expr::Io(call, file, ptr, count) => {
                 Self::require(dst, Ty(164))?;
@@ -155,11 +234,12 @@ impl Lower<'_> {
                 self.a.emit(0xd4000001); // svc #0
                 self.a.emit(0xaa0003e9); // mov x9, x0
             }
-            Expr::Address(p) => {
+            Expr::Address(ref p) => {
                 if !dst.pointer() {
                     return Err("expected address destination".into());
                 }
-                self.pointer(p, 9)?;
+                self.place(p)?;
+                self.a.emit(0xaa0a03e9);
             }
             Expr::Unary(op, t, x) => {
                 Self::require(t, dst)?;
@@ -348,6 +428,9 @@ impl Lower<'_> {
                     Self::require(self.arg(*v, 0)?, ty)?;
                     if ty.float() {
                         fp::to_fp(self.a, ty, 0, 0);
+                    } else if ty.aggregate() {
+                        self.a.emit(0xf94003ea); // ldr x10,[sp]
+                        frame::copy(self.a, 10, 0, self.program.layouts.size(ty));
                     }
                     self.a.jump(self.leave);
                     break;
@@ -410,7 +493,13 @@ impl Lower<'_> {
                         }
                     }
                     Self::require(self.local(*dst)?, target.result)?;
+                    if target.result.aggregate() {
+                        frame::address(self.a, 8, self.frame.homes[*dst]);
+                    }
                     self.a.call(self.labels[f]);
+                    if target.result.aggregate() {
+                        continue;
+                    }
                     if target.result.float() {
                         fp::from_fp(self.a, target.result, 0, 0);
                     }
@@ -418,22 +507,21 @@ impl Lower<'_> {
                 }
                 Stmt::Storage(l, t, b) => {
                     if *t != Ty(500) {
-                        t.scalar()?;
+                        t.value()?;
                     }
                     Self::require(self.local(*l)?, Ty(464))?;
-                    self.a.emit(0x910003e9 | self.slots * 8 << 10); // add x9,sp,#offset
+                    let before = self.frame.next;
+                    let (off, end) = frame::allocate(&self.program.layouts, before, *t);
+                    frame::address(self.a, 9, off);
                     self.store(*l, 9)?;
-                    self.a.emit(0xf900013f); // str xzr,[x9]
-                    self.slots += 1;
+                    self.frame.next = end;
                     self.statements(b)?;
-                    self.slots -= 1;
+                    self.frame.next = before;
                 }
-                Stmt::Store(t, p, v) => {
-                    Self::require(self.arg(*v, 9)?, *t)?;
-                    self.pointer(*p, 10)?;
-                    if *t != Ty(0) {
-                        self.a.emit(memory_op(*t, false)?);
-                    }
+                Stmt::Store(p, v) => {
+                    let t = self.place(p)?;
+                    Self::require(self.arg(*v, 9)?, t)?;
+                    self.write_at(t)?;
                 }
                 Stmt::Trap => {
                     self.a.jump(self.trap);
@@ -465,15 +553,12 @@ impl Lower<'_> {
         Ok(())
     }
     fn function(&mut self) -> Res<()> {
-        let frame = ((self.slots + storage_slots(&self.func.body) as u32) * 8).next_multiple_of(16);
-        if frame > 4080 {
-            return Err("frame exceeds 4080 bytes".into());
-        }
         self.a.emit(0xa9bf7bfd); // stp x29,x30,[sp,#-16]!
         self.a.emit(0x910003fd); // mov x29,sp
-        if frame > 0 {
-            self.a.emit(0xd10003ff | frame << 10);
-        }
+        self.frame.reserve(self.a);
+        if self.func.result.aggregate() {
+            self.a.emit(0xf90003e8);
+        } // str x8,[sp]
         let (mut x, mut v) = (0, 0);
         for i in 0..self.func.nargs {
             let t = self.local(i)?;
@@ -512,7 +597,7 @@ pub fn compile(p: &Program) -> Res<Vec<u8>> {
             leave,
             trap,
             exits: Vec::new(),
-            slots: f.locals.len() as u32,
+            frame: Frame::new(f, &p.layouts)?,
         };
         lower
             .function()

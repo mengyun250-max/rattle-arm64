@@ -31,8 +31,12 @@ If you move the binary, set `RATTLE_A64_ROOT` to this directory.
 
 - Single-file programs with `fn main() -> u8`. Exit status is the returned byte.
 - Integer scalars through 64 bits, bool, control flow, direct calls, simple
-  scoped storage and scalar loads and stores. Eight parameters and a 4080-byte
+  scoped storage and scalar loads and stores. Eight parameters and a 32 KiB
   frame are the current limits.
+- Structs, arrays, fields, checked array indexes, nested value copies and
+  aggregate returns. The bridge uses RattleLanguage.Layout to choose field
+  offsets. Cross-function aggregate transfers use a private by-address ABI,
+  with a result area in x8. They are internal calls only.
 - Scalar f32 and f64 arithmetic, comparisons, exact numeric conversions and
   mixed integer/floating-point function calls. See [geometry.rt](examples/geometry.rt).
   Unsupported operators such as floating remainder are rejected.

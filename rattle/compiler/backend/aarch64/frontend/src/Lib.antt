@@ -4,10 +4,14 @@
 from Rattle.limits.specs.TheConstants use DEFAULT_MACRO_DEPTH, DEFAULT_SEARCH_DEPTH, DEFAULT_TYPE_DEPTH
 from RattleReference.Encoding.BuiltIn use Definition
 from RattleReference.Prelude use
-    List, Result, Text, [], accepted, pure, refused, text, ℕ, ◌>>=◌, ◌∷◌
+    List, Result, Text, [], accepted, pure, refused, none, text, ℕ, ◌>>=◌, ◌>>◌, ◌∷◌
 from RattleReference.Prelude.Failures use Failure
 from RattleReference.Program.Crates use compile_crate, main_id
-from RattleReference.Program.Linking use no_crates
+from RattleReference.Program.Linking use Compiled, link, no_crates
+from RattleReference.Checks.Layouts use check_layouts
+from RattleLanguage.Types use Declarations
+
+pub mod Layout
 
 pub mod Wire
 
@@ -15,17 +19,17 @@ pub data Translation : Type 0 where
   error : Failure → Translation
   program : ℕ → List Definition → Translation
 
-abbrev lower : Text → Text → Result (ℕ × List Definition)
+abbrev lower : Text → Text → Result (ℕ × Compiled)
 lower prelude source = do
   let empty = no_crates (record { max_type_depth = DEFAULT_TYPE_DEPTH })
           (record { search_depth = DEFAULT_SEARCH_DEPTH; max_macro_depth = DEFAULT_MACRO_DEPTH })
   core ← compile_crate empty (record { name = text "core"; dependencies = []; files = [ ([], prelude) ] })
   app ← compile_crate core (record { name = text "app"; dependencies = []; files = [ ([], source) ] })
-  pure ((← main_id app), app.definitions)
+  pure ((← main_id app), app)
 
 abbrev pub translate : Text → Text → Translation
 translate prelude source = elim (lower prelude source tt) [
-  | accepted ((main, definitions), _) ↦ program main definitions
+  | accepted ((main, app), _) ↦ program main app.definitions
   | refused why ↦ error why
 ]
 
@@ -33,8 +37,16 @@ pub data Output : Type 0 where
   failed : Failure → Output
   encoded : List ℕ → Output
 
+abbrev words : Text → Text → Result (List ℕ)
+words prelude source = do
+  (main, app) ← lower prelude source
+  let original = (link (λ _. none) app).declarations
+  let decl : Declarations = record original { target = Layout.arm64 }
+  check_layouts decl app.definitions
+  pure (Wire.encode decl main app.definitions)
+
 abbrev pub emit : Text → Text → Output
-emit prelude source = elim (translate prelude source) [
-  | program main definitions ↦ encoded (Wire.encode main definitions)
-  | error why ↦ failed why
+emit prelude source = elim (words prelude source tt) [
+  | accepted (out, _) ↦ encoded out
+  | refused why ↦ failed why
 ]
