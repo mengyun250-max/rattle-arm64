@@ -1,0 +1,93 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+from std.Bool use cond
+from std.Path use refl, ap, sym, subst, ◌≡◌, ◌∙◌
+from A64.Word use W, wrap
+from A64.Machine use State, Bank, Map, Svc, put
+from A64.Flags use Flags
+from A64Calls.Stack use Room, Intact, unaltered
+from A64Calls.Spill use saved, entered
+from A64Calls.Compat use jumped
+from A64Adapters.Image use target
+from A64Adapters.Bridge use mapped
+from A64Adapters.Site use Contract, Body, Linked, join
+from A64Adapters.Routes use registers
+from A64Adapters.Motion use entry, trap, base, response
+from A64Adapters.Event use scratch
+from A64Adapters.Cells use result, Valid, Pair, Empty
+from A64Adapters.Branch use Finish
+from A64Adapters.Closure use Return, close
+from A64Adapters.Packed use D
+from A64Adapters.Millis use seconds, nanos, negative, pointer, quotient, fraction
+use A64Adapters.Slots as S
+
+abbrev pub request : State → State
+request t = trap t (result t 38).0
+
+abbrev pub timeout : Bank → ℕ → ℕ → Bank
+timeout mem d x = put (put mem (d + 0) (seconds x)) (d + 0 + 8) (nanos x)
+
+pub fields : (mem : Bank) (d x : ℕ) →
+    (timeout mem d x d ≡ x % D / 1000) ×
+    (timeout mem d x (d + 8) ≡ x % D % 1000 * 1000000)
+fields mem d x =
+    let sec : timeout mem d x d ≡ seconds x = grind_qf in
+    let ns : timeout mem d x (d + 8) ≡ nanos x = grind_qf in
+    (sec ∙ quotient x, ns ∙ fraction x)
+
+abbrev pub Route : State → Type 0
+Route t =
+    let d = scratch t in
+    let k = request t in
+    let x = t.r 2 in
+    (result t 38 ≡ (Svc 0 k, Pair d (d + 0) Empty)) ×
+    (k.pc ≡ base + 0xae4) × (k.r 8 ≡ 73) ×
+    (registers k ≡ (t.r 0, t.r 1, cond (negative x) 0 d, 0, 8, 0)) ×
+    (k.sp ≡ d) × (k.mem ≡ timeout t.mem d x) ×
+    (k.r 18 ≡ t.r 18) × (k.r 30 ≡ t.r 30) ×
+    ((raw : ℕ) (mem : Bank) (f : Flags) → Finish t (response k raw mem f) 5 raw mem)
+
+pub poll : (z : State) (lr : ℕ) → Route (entry z 7 lr)
+poll z lr =
+    (refl, refl, refl, ap (λ p. (z.r 0, z.r 1, p, 0, 8, 0))
+        (pointer (z.r 2) (z.sp + W - 32)), refl, refl, refl, refl,
+     λ raw mem f. (refl, refl, refl, refl, refl, refl))
+
+abbrev pub Verified : Contract
+Verified m b z v t =
+    let d = scratch t in
+    let k = request t in
+    let x = t.r 2 in
+    Route t × (d ≡ b - 32) × Valid m (result t 38).1 ×
+    (k.mem d ≡ x % D / 1000) × (k.mem (d + 8) ≡ x % D % 1000 * 1000000) ×
+    Intact b (saved b z v).cells k.mem ×
+    ((raw : ℕ) (mem : Bank) (f : Flags) → Intact b (saved b z v).cells mem →
+        Return m b z v t (response k raw mem f) 5 raw mem)
+
+pub verify : Body 7 Verified
+verify initial b z v room spare bottom deliver =
+    let m = mapped initial in
+    let w = entered b z v in
+    let t = jumped m w 7 target in
+    let k = request t in
+    let d = scratch t in
+    let x = t.r 2 in
+    let path = poll w (t.r 30) in
+    let addr : d ≡ b - 32 = omega room.3 in
+    let valid : Valid m (Pair d (d + 0) Empty) =
+        rw addr (omega room.0, grind_qf (room.0, room.2, room.3),
+            grind_qf (room.0, room.2, room.3), refl) in
+    let access = subst (Valid m) (sym (ap (λ pair. pair.1) path.0)) valid in
+    let frame = (saved b z v).cells in
+    let live : Intact b frame (timeout t.mem d x) = λ i hi used.
+        let same : timeout t.mem d x (b + 8 * i) ≡ t.mem (b + 8 * i) = grind_qf in
+        same ∙ unaltered b z.mem frame i hi used in
+    let info = fields t.mem d x in
+    (path, addr, access, ap (λ r. r d) path.5 ∙ info.0, ap (λ r. r (d + 8)) path.5 ∙ info.1,
+     subst (Intact b frame) (sym path.5) live,
+     λ raw mem f intact.
+        close m b z v t (response k raw mem f) 5 raw mem (omega) (omega room.3)
+            deliver intact (path.8 raw mem f))
+
+pub linked_poll : Linked S.slot49 Verified
+linked_poll = join S.slot49 Verified (omega, omega, omega) refl refl verify

@@ -1,0 +1,24 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Additional register forms emitted in the timeout conversions.
+-- Called only inside the bounded instruction-fetch check in Cells.
+from Prim.Native.Nat use ℕ, ◌/◌, ◌%◌
+from std.Bool use cond
+from A64.Machine use State, Result, Next, assign, read
+from A64.Decode use matches, rd, rn, rm, lane, imm16
+from A64.Relocation use keep
+from A64Adapters.Packed use D
+from A64Adapters.Motion use instr
+from A64Adapters.Millis use wide, mul, sub
+
+abbrev pub execute : State → ℕ → Result
+execute s w =
+    let d = rd w in
+    let x = read s.r (rn w) in
+    let y = read s.r (rm w) in
+    let a = read s.r (w / 1024 % 32) in
+    cond (matches w 0xffc00000 0x72800000)
+        (Next (assign s d (keep (read s.r d) (imm16 w) (lane w) % D))) (
+    cond (matches w 0xffe0fc00 0x9ba07c00) (Next (assign s d (wide x y))) (
+    cond (matches w 0xfffffc00 0xd366fc00) (Next (assign s d (x / 274877906944))) (
+    cond (matches w 0xffe08000 0x1b008000) (Next (assign s d (sub x y a))) (
+    cond (matches w 0xffe0fc00 0x1b007c00) (Next (assign s d (mul x y))) (instr s)))))

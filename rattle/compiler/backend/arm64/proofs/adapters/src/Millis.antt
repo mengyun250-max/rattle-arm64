@@ -1,0 +1,49 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Unsigned 32-bit division and signed timeout selection in poll().
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌
+from native.Bool use leb
+from std.Bool use Bool, true, cond
+from std.Path use refl, ◌≡◌
+from A64.Word use W, wrap
+from A64.Flags use holds, arithmetic
+from A64Adapters.Packed use D
+
+abbrev pub mul : ℕ → ℕ → ℕ
+mul x y = (x % D * (y % D)) % D
+
+abbrev pub sub : ℕ → ℕ → ℕ → ℕ
+sub x y z = (z % D + D - mul x y) % D
+
+abbrev pub wide : ℕ → ℕ → ℕ
+wide x y = x % D * (y % D)
+
+abbrev pub seconds : ℕ → ℕ
+seconds x = wide (x % D) 0x10624dd3 / 274877906944
+
+abbrev pub nanos : ℕ → ℕ
+nanos x = mul (sub (seconds x) 1000 x) 1000000
+
+pub quotient : (x : ℕ) → seconds x ≡ x % D / 1000
+quotient x = omega
+
+pub remain : (x : ℕ) → sub (seconds x) 1000 x ≡ x % D % 1000
+remain x = rw (quotient x) (omega)
+
+pub fraction : (x : ℕ) → nanos x ≡ x % D % 1000 * 1000000
+fraction x = rw (remain x) (omega)
+
+pub duration : (x : ℕ) → (seconds x < D) × (nanos x < 1000000000) ×
+    (1000000000 * seconds x + nanos x ≡ x % D * 1000000)
+duration x = rw (fraction x, quotient x) (omega, omega, omega)
+
+abbrev pub negative : ℕ → Bool
+negative x = leb 2147483648 (x % D)
+
+pub sign : (x : ℕ) →
+    holds (arithmetic 2147483648 (x % D) 4294967295 true) 11 ≡ negative x
+sign x = grind_qf
+
+pub pointer : (x sp : ℕ) →
+    cond (holds (arithmetic 2147483648 (x % D) 4294967295 true) 11) 0 (wrap (wrap sp + 0)) ≡
+        cond (negative x) 0 (wrap sp)
+pointer x sp = rw (sign x) (grind_qf)
