@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Modified for the ARMv8-A Android/Linux port.
 
 //! Where each convention puts each word of a call.
 //!
@@ -28,6 +29,8 @@ pub enum Convention {
     SysV,
     /// Apple's AAPCS64, on aarch64-macos.
     Apple,
+    /// Generic AAPCS64, including Android's reserved x18.
+    Aapcs64,
 }
 
 impl Convention {
@@ -37,6 +40,8 @@ impl Convention {
             Some(Convention::SysV)
         } else if name == "aarch64-macos" {
             Some(Convention::Apple)
+        } else if name == "aarch64-linux" || name == "aarch64-android" {
+            Some(Convention::Aapcs64)
         } else {
             None
         }
@@ -45,7 +50,7 @@ impl Convention {
     /// The name that the system's linker knows a C function by. Mach-O puts `_` before C's own.
     pub fn linker_name(self, name: &str) -> Name {
         match self {
-            Convention::SysV => Name::new(name),
+            Convention::SysV | Convention::Aapcs64 => Name::new(name),
             Convention::Apple => {
                 let mut prefixed = String::from("_");
                 prefixed.push_str(name);
@@ -106,7 +111,7 @@ impl Plan {
     pub fn new_for(types: &mut Types<'_>, crossing: &Crossing, convention: Convention) -> Option<Plan> {
         match convention {
             Convention::SysV => Plan::system_v(types, crossing),
-            Convention::Apple => Plan::apple(types, crossing),
+            Convention::Apple | Convention::Aapcs64 => Plan::arm64(types, crossing, convention),
         }
     }
 
@@ -145,7 +150,7 @@ impl Plan {
     /// address gets a copy in the frame, and so does an aggregate of floats that C has in more registers
     /// than Rattle, each at a multiple of 16 bytes.
     #[partial]
-    fn apple(types: &mut Types<'_>, crossing: &Crossing) -> Option<Plan> {
+    fn arm64(types: &mut Types<'_>, crossing: &Crossing, convention: Convention) -> Option<Plan> {
         let (parameters, returned) = values(types, crossing)?;
 
         let (mut arguments, mut results) = (Pieces::new(), Pieces::new());
@@ -156,7 +161,7 @@ impl Plan {
             placement => results.add_apple(returned, placement)?,
         }
 
-        let (mut assigner, mut copies) = (Assigner::new(), 0u64);
+        let (mut assigner, mut copies) = (Assigner::new(convention == Convention::Apple), 0u64);
         for index in 0..parameters.len() {
             let value = parameters[index];
             if index == 0 && matches!(crossing.role(), Role::CallOfPointer) {
@@ -195,7 +200,7 @@ impl Plan {
             arguments,
             results,
             returned,
-            convention: Convention::Apple,
+            convention,
             float_result,
             copies,
         })

@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Modified for the ARMv8-A Android/Linux port.
 
 //! An adapter's code. It saves the registers that it was given, and then fills its callee's slots.
 //!
@@ -62,13 +63,13 @@ pub fn bound_floats() -> Instruction {
 pub fn bound_floats_for(convention: Convention) -> Option<Instruction> {
     match convention {
         Convention::SysV => Some(bound_floats()),
-        Convention::Apple => None,
+        Convention::Apple | Convention::Aapcs64 => None,
     }
 }
 
 /// Rattle calls this, and it calls a C function, or else its own first argument.
 pub fn call(plan: &Plan, callee: Option<ItemId>) -> Option<Code> {
-    if let Convention::Apple = plan.convention {
+    if !matches!(plan.convention, Convention::SysV) {
         return apple::call(plan, callee);
     }
     let mut adapter = Adapter::new(plan, Direction::ToC);
@@ -88,7 +89,7 @@ pub fn call(plan: &Plan, callee: Option<ItemId>) -> Option<Code> {
 
 /// C calls this, and it calls a Rattle function.
 pub fn entry(plan: &Plan, function: ItemId) -> Option<Code> {
-    if let Convention::Apple = plan.convention {
+    if !matches!(plan.convention, Convention::SysV) {
         return apple::entry(plan, function);
     }
     let mut adapter = Adapter::new(plan, Direction::FromC);

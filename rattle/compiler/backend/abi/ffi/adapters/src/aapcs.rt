@@ -1,7 +1,9 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Modified for the ARMv8-A Android/Linux port.
 
-//! Where Apple's arm64 C convention puts each argument and result. It is AAPCS64 with Apple's changes,
+//! Argument placement for AAPCS64. The Apple variant has separate rules for
+//! alignment, stacked arguments and varargs. The following notes describe it,
 //! as clang has it for arm64-apple-macos; tools/arm64-port/P4.1/abi-table.json is the table read from
 //! clang that this is checked against.
 //!
@@ -103,21 +105,24 @@ pub struct Assigner {
     floats: u8,
     stack: u64,
     is_variadic: bool,
+    apple: bool,
 }
 
 impl Assigner {
-    pub fn new() -> Assigner {
+    pub fn new(apple: bool) -> Assigner {
         Assigner {
             words: 0,
             floats: 0,
             stack: 0,
             is_variadic: false,
+            apple,
         }
     }
 
     /// The arguments from here on are variadic ones.
     pub fn start_variadic(&mut self) {
-        self.is_variadic = true;
+        // AAPCS64 allocates the promoted unnamed arguments normally.
+        self.is_variadic = self.apple;
     }
 
     /// The bytes of the arguments on the stack. It saturates.
@@ -168,6 +173,10 @@ impl Assigner {
     }
 
     fn words_of(&mut self, arg: Arg) -> Placement {
+        // AAPCS64 C.10 rounds NGRN to an even register for a 16-byte alignment.
+        if !self.apple && arg.align == 16 && self.words % 2 != 0 {
+            self.words = self.words.saturating_add(1);
+        }
         let count: u8 = if arg.size > 8 { 2 } else { 1 };
         if self.words.saturating_add(count) > WORD_REGISTERS {
             self.words = WORD_REGISTERS;
@@ -214,7 +223,9 @@ impl Assigner {
     }
 
     fn stack_at(&mut self, align: u64, bytes: u64) -> Place {
-        let offset = round_up(self.stack, align.max(1));
+        let align = if self.apple { align.max(1) } else { at_least_8(align) };
+        let bytes = if self.apple { bytes } else { round_up(bytes, 8) };
+        let offset = round_up(self.stack, align);
         self.stack = offset.saturating_add(bytes);
         Place::Stack(offset)
     }
@@ -228,11 +239,11 @@ pub fn result(value: Arg) -> Placement {
     match value.kind {
         Kind::Float => one(value.size, Place::V(0)),
         Kind::Floats { count, bytes } => {
-            let mut fresh = Assigner::new();
+            let mut fresh = Assigner::new(false);
             fresh.floats_of(value, count, bytes)
         }
         Kind::Integer | Kind::Composite if value.size > MAX_IN_WORDS => Placement::Indirect,
-        Kind::Integer | Kind::Composite => Assigner::new().words_of(value),
+        Kind::Integer | Kind::Composite => Assigner::new(false).words_of(value),
     }
 }
 
