@@ -48,6 +48,11 @@ pub data Inst : Type 0 where
     Increment : ℕ → ℕ → ℕ → ℕ → Inst            -- CSINC Xd,Xn,Xm,cc
     TestLow : ℕ → Inst                          -- TST Wn,#1
     RoundMask : ℕ → ℕ → Inst                    -- AND Xd,Xn,#0x7fffffffff0
+    LoadByte : ℕ → ℕ → ℕ → Inst                 -- LDRB Wt,[Xn,#imm12]
+    CmpWord : Bool → ℕ → ℕ → Inst               -- CMP/CMN Wn,#imm12
+    SubWord : ℕ → ℕ → ℕ → Inst                  -- SUB Wd,Wn,#imm12
+    Mul : ℕ → ℕ → ℕ → Inst                      -- MUL Xd,Xn,Xm
+    ExtendAdd : ℕ → ℕ → ℕ → Inst                -- ADD Xd,Xn,Wm,UXTW
     Supervisor : ℕ → Inst
     Breakpoint : ℕ → Inst
 
@@ -100,7 +105,12 @@ runtime w =
     cond (matches w 0xffe00c00 0x9a800400) (Increment d n m (w / 4096 % 16)) (
     cond (matches w 0xfffffc1f 0x7200001f) (TestLow n) (
     cond (matches w 0xfffffc00 0x927c9800 && not (eqb d 31)) (RoundMask d n) (
-    system w)))))))))))
+    cond (matches w 0xffc00000 0x39400000) (LoadByte d n (w / 1024 % 4096)) (
+    cond (matches w 0xbfc0001f 0x3100001f) (CmpWord (set w 30) n (w / 1024 % 4096)) (
+    cond (matches w 0xffc00000 0x51000000 && not (eqb d 31)) (SubWord d n (w / 1024 % 4096)) (
+    cond (matches w 0xffe0fc00 0x9b007c00) (Mul d n m) (
+    cond (matches w 0xffe0fc00 0x8b204000 && not (eqb d 31)) (ExtendAdd d n m) (
+    system w))))))))))))))))
 
 abbrev pub memory : ℕ → Inst
 memory w =

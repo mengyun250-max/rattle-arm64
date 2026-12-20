@@ -12,7 +12,8 @@ from A64.Decode use Inst, Bad, Nop, Direct, Conditional, CompareZero, TestBit, I
     Page, MoveZ, MoveK, MoveR, Offset, RegOp, CarryOp, SelectX, CondCmp, CmpImm, Select01, InsertByte, ExtractByte,
     MaskByte, PairSP, SaveSP, AddScaled, Unscaled, Scaled,
     ReadFlags, FlipBit29, WriteFlags, MoveN, OrHigh, OrRight, SumFlags, Indexed,
-    BytePost, StorePost, Left3, Increment, TestLow, RoundMask, Supervisor, Breakpoint, set, decode
+    BytePost, StorePost, Left3, Increment, TestLow, RoundMask, LoadByte,
+    CmpWord, SubWord, Mul, ExtendAdd, Supervisor, Breakpoint, set, decode
 
 abbrev pub Bank : Type 0
 Bank = ℕ → ℕ
@@ -199,6 +200,18 @@ execute map s (TestLow n) =
         nzcv = record { n = false; z = eqb (read s.r n % 2) 0; c = false; v = false };
     })
 execute map s (RoundMask d n) = Next (assign s d (bit_and (read s.r n) 0x7fffffffff0))
+execute map s (LoadByte d n i) =
+    let a = wrap (base_reg s n + i) in
+    cond (aligned_sp s n && allowed map true (a / 8 * 8))
+        (Next (assign s d (extract8 (s.mem (a / 8 * 8)) (unit8 a)))) Fault
+execute map s (CmpWord sub n i) =
+    let x = base_reg s n % 4294967296 in
+    let y = cond sub (4294967295 - i) i in
+    Next (record (forward s) { nzcv = arithmetic 2147483648 x y sub })
+execute map s (SubWord d n i) =
+    Next (assign s d ((base_reg s n + 4294967296 - i) % 4294967296))
+execute map s (Mul d n m) = Next (assign s d (wrap (read s.r n * read s.r m)))
+execute map s (ExtendAdd d n m) = Next (assign s d (wrap (base_reg s n + read s.r m % 4294967296)))
 execute map s (Supervisor k) = Svc k s
 execute map s (Breakpoint k) = Brk k s
 

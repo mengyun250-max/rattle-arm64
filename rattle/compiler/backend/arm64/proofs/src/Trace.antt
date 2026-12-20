@@ -43,20 +43,23 @@ range a start end = leb start a && leb (a + 8) end
 
 -- Each successful mmap makes its new range accessible, mprotect removes
 -- the guard. All other memory outside the process stack is inaccessible.
-abbrev pub memory : ℕ → Map
-memory phase = record {
+abbrev pub memory_to : ℕ → ℕ → Map
+memory_to end phase = record {
     base = bias; image = image; low = sp - 0x4000; high = sp + 0x4000;
     extra = λ load a.
         (load && range a bias (bias + 0xc000)) ||
         range a (bias + 0x18000) (bias + 0x10028000) ||
         (leb 2 phase && range a 0x20000000 0x20004000) ||
         (leb 3 phase && range a 0x21000000 0x21004000) ||
-        (leb 5 phase && range a (cond (leb 6 phase) 0x30004000 0x30000000) 0x30820000);
+        (leb 5 phase && range a (cond (leb 6 phase) 0x30004000 0x30000000) end);
 }
+
+abbrev pub memory : ℕ → Map
+memory = memory_to 0x30820000
 
 -- A projection is tied back to its exact Svc constructor in each proof.
 -- A fault, breakpoint, wrong immediate or a wrong step count cannot pass.
-abbrev captured : Result → State
+abbrev pub captured : Result → State
 captured (Svc k s) = s
 captured _ = initial
 
@@ -73,7 +76,7 @@ prlimit = (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl)
 
 -- Resume only at PC+4. The process is single-threaded. Inputs model
 -- success with an 8 MiB stack limit and zero-filled anonymous mappings.
-abbrev reply : State → ℕ → State
+abbrev pub reply : State → ℕ → State
 reply s raw = record (forward s) { r = put s.r 0 raw }
 
 abbrev limits : State
@@ -85,7 +88,7 @@ two = run (memory 1) 14 limits
 abbrev s2 : State
 s2 = captured two
 
-abbrev Mmap : Result → ℕ → ℕ → Type 0
+abbrev pub Mmap : Result → ℕ → ℕ → Type 0
 Mmap r site length =
     let s = captured r in
     (r ≡ Svc 0 s) × (s.pc ≡ bias + site) × (s.r 8 ≡ 222) × (s.r 0 ≡ 0) ×
@@ -173,11 +176,11 @@ from_entry = (prlimit.0, prlimit.2, exit_stack.0, exit_stack.2, argument_storage
 
 -- Selected error returns at the same boundaries. The failure runs share
 -- the previously checked prefixes. None merely checks a non-success exit.
-abbrev failed : Result → State
+abbrev pub failed : Result → State
 failed (Brk k s) = s
 failed _ = initial
 
-abbrev Stops : Result → Type 0
+abbrev pub Stops : Result → Type 0
 Stops r =
     let t = failed r in
     (r ≡ Brk 0 t) × (t.pc ≡ bias + 0xc540) × (t.r 0 ≡ 0) × (t.r 1 ≡ 0) ×

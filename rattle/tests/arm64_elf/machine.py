@@ -40,13 +40,13 @@ class Case:
 CASES = {
     "contract": Case(
         "contract", "arm64_contract", 0xc050,
-        ((0xc010, 0xc044), (0xc050, 0xc138), (0xc140, 0xc22c),
-         (0xc37c, 0xc544)),
+        ((0xc010, 0xc044), (0xc050, 0xc138), (0xc140, 0xc544)),
         ((0xc02c, 32, "A64.Body"), (0xc020, 1, "A64.Frame"),
          (0xc128, 1, "A64.Frame"), (0xc134, 32, "A64.Body"),
          (0xc058, 0x400, "A64.Process"), (0xc14c, 0x1000, "A64.Guard"),
          (0xc1ac, 32, "A64.Trace"), (0xc0ec, 0x20000000, "A64.Startup"),
-         (0x4008, 1, "A64.Startup"), (0xc534, 0x1000, "A64.Allocation")),
+         (0x4008, 1, "A64.Startup"), (0xc534, 0x1000, "A64.Allocation"),
+         (0xc23c, 18, "A64.Platform"), (0xc33c, 0x10000, "A64.Override")),
         "entry to exit_group(7) in 264 steps under the stated syscall responses"),
     "minimum": Case(
         "minimum", "arm64_min", 0xc120,
@@ -69,6 +69,9 @@ REQUIRED = {
     "A64.Wide": {"classify", "all_u128"},
     "A64.Syscall": {"write_abi"},
     "A64.ContractImage": {"image", "offset", "info", "addend"},
+    "A64.Platform": {"allocator", "allocator_effect", "allocator_step", "program", "select_min",
+                     "wide_and_syscall", "preserve"},
+    "A64.Override": {"override_64k", "exact_fit", "undersized", "zero_size"},
     "A64.Guard": {"enter", "refuse"},
     "A64.Process": {"arguments", "to_helper"},
     "A64.Startup": {"descriptor", "exit7", "short_path", "null_stack"},
