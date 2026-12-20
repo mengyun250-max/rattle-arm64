@@ -1,0 +1,82 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+-- Adapted from RattleReference.Program.Definitions. Reuse the reference
+-- elaborator and checker with an already typed body. Re-resolving its
+-- method calls after revealing the result would change their targets.
+from Rattle.body.specs.Checking use is_well_formed, is_well_formed_coroutine
+from Rattle.body.specs.Coroutines use lower_coroutine
+from Rattle.body.specs.Erasure use LangItems, term_index
+from Rattle.body.specs.Lowering use lower_function
+use Rattle.body.specs.Syntax as Code
+use RattleLanguage.Syntax as Mir
+from RattleReference.Elaboration.Bodies use Bodies, Elaborated, asynchronous, elaborate, plain
+from RattleReference.Encoding.BuiltIn use Definition, impl_by, of_code, of_static, of_thread_local, of_type
+from RattleReference.Encoding.Constants use promoted_locals, promoted_static, static_of
+from RattleReference.Encoding.Lang use lang_items
+from RattleReference.Names.Externs use defined_by
+from RattleReference.Names.Items use Item, Items, a_static, lang
+from RattleReference.Prelude use
+    Bool, List, Option, Result, String, [], false, filter_map, find, flat_map, internal_error,
+    map, pure, some, true, try_flat_map, unwrap, ◌++◌, ◌>>=◌, ◌∷◌
+from RattleReference.Traits use Closure, ParamEnv
+from RattleReference.Types use Ty, has_head, of_closure
+from RattleReference.Typing.Tree use TypedFunction
+
+mod _ (env : ParamEnv) (owner : Item) where
+  abbrev items : Items
+  items = env.items
+
+  abbrev core : LangItems
+  core = lang_items items
+
+  abbrev lowered : {A : Type 0} (is_well_formed : Bool) → Option A → Result A
+  lowered true (some result) = pure result
+  lowered _ _ = internal_error "elaboration wrote a body that isn't well formed"
+
+  -- These are source functions. Always check the elaborated body.
+  abbrev lower : Code.Function → Result Mir.Function
+  lower f = lowered (is_well_formed core f false) (lower_function core f)
+
+  abbrev lower_closure : List Closure → Ty × Code.Function → Result (List Definition)
+  lower_closure known (τ, f) = do
+    code ← lower f
+    own ←
+        unwrap "not a closure" (find (λ (other : Closure). has_head (of_closure other.id) τ) known)
+    pure (
+        flat_map
+          (λ trait.
+            impl_by own.id trait code.generics [ term_index core f.table f.result ] [ code ])
+          own.traits)
+
+  -- An `async fn` only builds a frame, whose type has the function's id.
+  abbrev lower_own : Elaborated → Result (List Definition)
+  lower_own (plain f) = do pure [ of_code (← defined_by items owner).id (← lower f) ]
+  lower_own (asynchronous body) = do
+    machine ← lowered (is_well_formed_coroutine core body) (lower_coroutine core body)
+    let implement = λ (trait : String). impl_by owner.id (lang items trait) machine.poll.generics
+    let output = term_index core body.function.table body.function.result
+    pure (
+        [ of_type owner.id machine.frame, of_code owner.id machine.create ]
+        ++ implement "future" [ output ] [ machine.poll, machine.finish ]
+        ++ implement "drop" [] (filter_map (λ drop. drop) [ machine.drop ]))
+
+  abbrev lower_all : Bodies → Result (List Definition)
+  lower_all bodies = do
+    own ← lower_own bodies.own
+    pure (own ++ (← try_flat_map bodies.closures (lower_closure bodies.env.closures)))
+
+  abbrev promoted_statics : TypedFunction → Result (List Definition)
+  promoted_statics tree = do
+    locals ← try_flat_map tree.promoted (promoted_locals env owner.id)
+    pure (
+        map of_static (filter_map (promoted_static env owner.id) tree.promoted)
+        ++ map (λ it. of_thread_local it.0 it.1) locals)
+
+  abbrev pub emit : TypedFunction → Result (List Definition)
+  emit tree = elim owner.kind [
+    | a_static _ _ ↦ do
+        pure (of_static (← static_of env owner.id owner.id tree.body) ∷ (← promoted_statics tree))
+    | _ ↦ do
+        bodies ← elaborate env owner (some tree)
+        pure ((← lower_all bodies) ++ (← promoted_statics tree))
+  ]

@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: Apache-2.0
+trait Weight {
+    fn weight(&self) -> u8;
+}
+struct Parcel { units: u8 }
+impl Weight for Parcel {
+    fn weight(&self) -> u8 { self.units * 3 }
+}
+impl Parcel { fn weight(&self) -> u8 { 11 } }
+fn send(units: u8) -> impl Weight {
+    Parcel { units }
+}
+fn read(value: &impl Weight) -> u8 { value.weight() }
+fn main() -> u8 {
+    let parcel = send(17);
+    read(&parcel) + parcel.weight()
+}

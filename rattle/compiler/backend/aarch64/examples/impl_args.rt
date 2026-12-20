@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: Apache-2.0
+trait Weight {
+    fn weight(&self) -> u8;
+}
+
+struct Sheet { layers: u8 }
+struct Roll { width: u8 }
+
+impl Weight for Sheet {
+    fn weight(&self) -> u8 { 2 * self.layers }
+}
+impl Weight for Roll {
+    fn weight(&self) -> u8 { self.width + 7 }
+}
+
+fn pair(a: &impl Weight, b: &impl Weight, extra: u8) -> u8 {
+    a.weight() + b.weight() + extra
+}
+
+fn read(value: impl Weight) -> u8 { value.weight() }
+
+fn main() -> u8 {
+    let sheet = Sheet { layers: 12 };
+    let roll = Roll { width: 4 };
+    pair(&sheet, &roll, 3) + read(Sheet { layers: 5 })
+}

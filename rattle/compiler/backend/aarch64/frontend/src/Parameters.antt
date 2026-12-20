@@ -1,0 +1,59 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Argument-position impl Trait adds a distinct anonymous type parameter
+-- per occurrence. Work on the parsed declaration, never on source text.
+from Rattle.syntax.specs.Ast use Ast, Sort, name_path, to_many
+from RattleReference.Checks.Names use check_names
+from RattleReference.Names.Crates use Crate, add_headers, resolve_all, root_of
+from RattleReference.Names.Declarations use declare_crate, parsed
+use RattleA64.Results as Results
+from RattleReference.Names.Items use Item, Items, item, since
+from RattleReference.Names.Outlines use parameters_of
+from RattleReference.Prelude use
+    List, Result, Text, [], flat_map, for_each, is_empty, list_of, map, numbered,
+    repeat, starting_from, suc, text, ℕ, if◌then◌else◌, ◌++◌, ◌∷◌, ◌>>=◌, ◌>>◌
+
+-- These names contain punctuation that the source grammar cannot spell
+-- inside an identifier. Parameter order remains the order of the inputs.
+abbrev anonymous : ℕ → Text
+anonymous n = text "<impl>" ++ repeat n 33
+
+abbrev introduce : (ℕ × Ast Sort.parameter) → (Ast Sort.parameter × List (Ast Sort.generic))
+introduce (n, input) =
+    let name = anonymous n in
+    let ty = Ast.named_type (name_path name) in
+    let binder = λ (bounds : Ast (Sort.many Sort.bound)). Ast.type_parameter Ast.nil name bounds Ast.none in
+    elim input [
+      | Ast.pattern_parameter pat (Ast.some (Ast.impl_type bounds)) ↦
+          (Ast.pattern_parameter pat (Ast.some ty), [ binder bounds ])
+      | Ast.pattern_parameter pat (Ast.some (Ast.reference_type lifetime access (Ast.impl_type bounds))) ↦
+          (Ast.pattern_parameter pat (Ast.some (Ast.reference_type lifetime access ty)), [ binder bounds ])
+      | other ↦ (other, [])
+    ]
+
+abbrev parameters : Items → Item → Item
+parameters items here = elim here.syntax [
+  | Ast.function_item abi name args inputs result requirements clauses body ↦
+      let expanded = map introduce (numbered (list_of inputs)) in
+      let extra = flat_map (λ entry. entry.1) expanded in
+      if is_empty extra then here else
+        let syntax = Ast.function_item abi name (to_many (list_of args ++ extra))
+            (to_many (map (λ entry. entry.0) expanded)) result requirements clauses body in
+        record here {
+          syntax = syntax;
+          generics.parameters =
+              (item items here.parent).generics.parameters ++ parameters_of syntax;
+        }
+  | _ ↦ here
+]
+
+-- Adapted from RattleReference.Names.Crates.add_crate and add_scope
+-- (Anthropic PBC, 2026). Use the same checks, resolver and header reader.
+abbrev pub add_crate : Items → Crate → Result Items
+add_crate earlier crate = do
+  root ← root_of earlier crate
+  let files = parsed crate.files
+  resolved ← starting_from earlier (declare_crate files root)
+      >>= resolve_all files (suc earlier.effort.max_macro_depth)
+  for_each (since root.id resolved) (check_names resolved)
+  items ← add_headers (λ is it. Results.header is (parameters is it)) earlier root.id resolved
+  Results.check root.id items

@@ -5,12 +5,14 @@
 from Rattle.syntax.specs.Characters use has_forbidden
 from RattleDenotation.Program use Program
 from RattleReference.Checks.Layouts use check_layouts
-from RattleReference.Names.Crates use Crate, add_crate
+from RattleReference.Names.Crates use Crate
+from RattleA64.Parameters use add_crate
+from RattleA64.Results use definitions
 from RattleLanguage.Types use Declarations
-from RattleReference.Names.Items use Items, attribute, item, since
+from RattleReference.Names.Items use Items, attribute, item
 from RattleReference.Prelude use
     Bool, List, Option, Result, [], accepted, for_each, is_some, none, not, owner_id, pure, refused,
-    require, some, suc, try_flat_map, zero, ℕ, if◌then◌else◌, ◌++◌, ◌<◌, ◌>>=◌, ◌>>◌, ◌^◌, ◌∷◌
+    require, some, suc, zero, ℕ, if◌then◌else◌, ◌++◌, ◌<◌, ◌>>=◌, ◌>>◌, ◌^◌, ◌∷◌
 from RattleReference.Program.Definitions use define, translate
 from RattleReference.Program.Linking use Compiled, link
 
@@ -63,13 +65,15 @@ extend items app =
 -- Adapted from RattleReference.Program.Crates.compile_crate (Anthropic PBC).
 -- The initial layout check must see the same indexed types as the target
 -- layout check. Otherwise an Option<T> local has no definition at this point.
-abbrev pub build : Index → Compiled → List Crate → Result Compiled
+abbrev pub build : Option Index → Compiled → List Crate → Result Compiled
 build _ earlier [] = pure earlier
 build index earlier (crate ∷ rest) = do
   for_each crate.files λ file. require (not (has_forbidden file.1)) "a misleading character"
+  let first : ℕ = elim index [ none ↦ 0 | some table ↦ table.items.count ]
   items ← add_crate earlier.items crate
-  own ← try_flat_map (since earlier.items.count items) (define items)
+  own ← definitions first earlier.items.count items
   let app : Compiled = record { items = items; definitions = own ++ earlier.definitions }
-  let linked = extend index (link (λ _. none) app)
+  let program = link (λ _. none) app
+  let linked : Program = elim index [ none ↦ program | some i ↦ extend i program ]
   check_layouts linked.declarations own
   build index app rest

@@ -14,7 +14,6 @@ from RattleReference.Types use same, u8, unit
 from RattleReference.Prelude use
     List, Option, Result, String, Text, [], accepted, false, true, filter_map, flat_map, invalid, is_empty, none, not, pure, refused, require, some, text, ℕ, ◌&&◌, ◌||◌, ◌>>=◌, ◌>>◌, ◌∷◌
 from RattleReference.Prelude.Failures use Failure
-from RattleReference.Program.Crates use compile_crate
 from RattleReference.Program.Linking use Compiled, link, no_crates
 
 pub mod Batch
@@ -22,6 +21,10 @@ pub mod Globals
 pub mod Indexed
 pub mod Layout
 pub mod Linux
+pub mod LowerTyped
+pub mod Parameters
+pub mod Represent
+pub mod Results
 pub mod Specialize
 pub mod Wire
 
@@ -34,10 +37,6 @@ joined chunks = flat_map (λ chunk. chunk) chunks
 
 abbrev pub source_crate : Text → List Text → List (List Text × Text) → Crate
 source_crate name deps files = record { name = name; dependencies = deps; files = files }
-
-abbrev build : Compiled → List Crate → Result Compiled
-build earlier [] = pure earlier
-build earlier (first ∷ rest) = do build (← compile_crate earlier first) rest
 
 -- Adapted from RattleReference.Program.Crates.main_id (Anthropic PBC, 2026).
 -- The Linux driver also accepts a safe unit entry and returns status zero.
@@ -59,7 +58,7 @@ abbrev lower : List Crate → Result (ℕ × Compiled)
 lower crates = do
   let empty = no_crates (record { max_type_depth = DEFAULT_TYPE_DEPTH })
           (record { search_depth = DEFAULT_SEARCH_DEPTH; max_macro_depth = DEFAULT_MACRO_DEPTH })
-  app ← build empty crates
+  app ← Indexed.build none empty crates
   pure ((← entry app), app)
 
 pub data Translation : Type 0 where
@@ -83,7 +82,7 @@ pub data Output : Type 0 where
 abbrev begin : Option Indexed.Index → List Crate → Result (ℕ × Compiled)
 begin none crates = lower crates
 begin (some items) crates = do
-  app ← Indexed.build items (record { items = items.items; definitions = [] }) crates
+  app ← Indexed.build (some items) (record { items = items.items; definitions = [] }) crates
   pure ((← entry app), app)
 
 abbrev checked : Option Indexed.Index → List Crate → Result (ℕ × Compiled × Program)

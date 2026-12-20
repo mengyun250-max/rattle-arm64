@@ -55,6 +55,15 @@ If you move the binary, set `RATTLE_A64_ROOT` to this directory.
   methods, including array destructors. The worklist stops at 2048 instances.
   Function pointers can be taken and called via the internal convention.
   General dynamic trait dispatch is unsupported.
+- [Argument-position impl Trait](examples/impl_args.rt) in a value or
+  reference parameter introduces a fresh type parameter per occurrence.
+  For [whole opaque results](examples/impl_result.rt) of non-generic,
+  synchronous functions with bodies, the bridge infers the representation
+  and checks the bounds. Callers see distinct opaque types. Method selection
+  happens before substituting the representation for code generation.
+  Generic or async opaque returns, nested opaque types and trait declarations
+  with opaque results are outside this subset. Use
+  `bash tests/impl-trait.sh` for the dispatch and rejection checks.
 - Enum construction and matching, including explicit discriminants, static
   enum values and pointer niches. [niche.rt](examples/niche.rt) demonstrates
   a pointer-sized optional reference. Tag widths are limited to eight bytes.
@@ -135,6 +144,8 @@ ELF 程序。请只编译可信源码，并显式传入 `--unproved`。目前可
 0.11.0 新增 `--std`，由 Rattle 程序直接与 AnTT 通信，编译时无需 Python 和缓存目录。
 可选的 `--stage0-std 缓存目录` 保留断点续编能力，使用 Python 3.11 或更高版本。
 两条路径都可以复用发行包内已计算的标准库条目。请将整个发行包视作可信输入。
+0.12 支持混合参数的栈传递。0.13 支持值和引用参数中的 `impl Trait`，
+以及非泛型同步函数直接返回的 `impl Trait`。调用处只暴露声明的约束。
 该入口仍使用上游 AnTT 前端。`bin/rattle-aarch64` 保留 Rust 后端和更多选项。
 完整标准库、完整编译器自举和 ARM 机器码证明仍待完成。
 
@@ -305,6 +316,16 @@ source files passed to the driver, including extra `--crate` arguments.
 The application layout checks still run in either mode. This helps
 when the reference checker cannot decide a generic constraint in a
 library such as `alloc::vec::Vec`'s implementation of `Extend`.
+
+### Upstream application checks
+
+From this source directory, run `bash tests/first-programs.sh /absolute/path/to/bin/rattle-native`
+with the 0.13+ standard library bundle on AArch64. This optional integration test
+builds the unmodified [fraction arithmetic](../../../tests/first_programs/fraction_arithmetic)
+and [sequences](../../../tests/first_programs/sequences) programs. Their standard
+output matched all 320 and 360 bytes of the respective upstream fixtures.
+The sequence example exercises opaque iterator returns and associated types.
+These checks can take several minutes and require the source checkout.
 
 ## Full Sculta-Rattle CLI with a staged front end
 

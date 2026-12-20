@@ -1,0 +1,64 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Substitute the concrete types only after resolving all names and calls.
+-- This mirrors the typed-tree traversal in RattleReference.Typing.Bodies
+-- (Copyright 2026 Anthropic PBC). Keep the structure and IDs unchanged.
+from RattleReference.Names.Items use Items, a_function, item
+from RattleReference.Prelude use map, if◌then◌else◌, ◌<◌, ◌-◌
+from RattleReference.Types use Ty, fold, of_parameter, shape
+use RattleReference.Typing.Tree as T
+
+abbrev recover : Items → Ty → Ty
+recover items = fold λ head below. elim head [
+  | of_parameter i ↦ if i < 4294967296 then shape (of_parameter i) below else
+      elim (item items (i - 4294967296)).kind [
+        | a_function f ↦ f.result
+        | _ ↦ shape (of_parameter i) below
+      ]
+  | other ↦ shape other below
+]
+
+mod _ (ty : Ty → Ty) where
+  abbrev operation : T.Operation → T.Operation
+  operation (T.call id args) = T.call id (map ty args)
+  operation (T.to_pointer id args) = T.to_pointer id (map ty args)
+  operation (T.const_parameter τ) = T.const_parameter (ty τ)
+  operation other = other
+
+  abbrev tree : {s : T.Sort} → T.Tree s → T.Tree s
+  tree T.absent = T.absent
+  tree (T.present a) = T.present (tree a)
+  tree T.nil = T.nil
+  tree (T.cons a b) = T.cons (tree a) (tree b)
+  tree (T.local τ x) = T.local (ty τ) x
+  tree (T.literal τ it) = T.literal (ty τ) it
+  tree (T.apply τ op args) = T.apply (ty τ) (operation op) (tree args)
+  tree (T.closure τ moves kind a b) = T.closure (ty τ) moves kind (tree a) (tree b)
+  tree (T.block τ a b) = T.block (ty τ) (tree a) (tree b)
+  tree (T.do_finally τ a b) = T.do_finally (ty τ) (tree a) (tree b)
+  tree (T.if_else τ a b c) = T.if_else (ty τ) (tree a) (tree b) (tree c)
+  tree (T.match τ a b) = T.match (ty τ) (tree a) (tree b)
+  tree (T.labeled τ label a) = T.labeled (ty τ) label (tree a)
+  tree (T.loop τ label a) = T.loop (ty τ) label (tree a)
+  tree (T.discard a) = T.discard (tree a)
+  tree (T.declare a) = T.declare (tree a)
+  tree (T.bind a b c) = T.bind (tree a) (tree b) (tree c)
+  tree (T.holds a) = T.holds (tree a)
+  tree (T.matches a b) = T.matches (tree a) (tree b)
+  tree (T.case a b c) = T.case (tree a) (tree b) (tree c)
+  tree (T.wild τ) = T.wild (ty τ)
+  tree (T.binding τ x mode a) = T.binding (ty τ) x mode (tree a)
+  tree (T.pointee τ a) = T.pointee (ty τ) (tree a)
+  tree (T.between τ a b c) = T.between (ty τ) (tree a) b (tree c)
+  tree (T.equal_to τ a) = T.equal_to (ty τ) (tree a)
+  tree (T.elements τ a b c) = T.elements (ty τ) (tree a) (tree b) (tree c)
+  tree (T.either τ a b) = T.either (ty τ) (tree a) (tree b)
+  tree (T.variant τ which fields a) = T.variant (ty τ) which fields (tree a)
+
+abbrev pub reveal : Items → T.TypedFunction → T.TypedFunction
+reveal items body =
+    let visit = recover items in
+    record {
+      parameters = map (tree visit) body.parameters;
+      body = tree visit body.body;
+      promoted = map (λ (id, value). (id, tree visit value)) body.promoted;
+    }

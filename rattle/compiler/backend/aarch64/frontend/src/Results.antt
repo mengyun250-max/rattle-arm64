@@ -1,0 +1,124 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Type a return-position impl Trait twice. The first pass infers its
+-- representation and discharges the declared bounds. The client pass
+-- has only a rigid, distinct type and the public bounds of each factory.
+from Rattle.syntax.specs.Ast use Ast
+from RattleA64.LowerTyped use emit
+from RattleA64.Represent use reveal
+from RattleReference.Checks.Constants use check_constant
+from RattleReference.Checks.Impls use check_item
+from RattleReference.Encoding.BuiltIn use Definition
+from RattleReference.Encoding.Constants use is_constant
+from RattleReference.Names.Queries use has_written_body
+from RattleReference.Program.Definitions use define
+from RattleReference.Names.Crates use add_body
+from RattleReference.Names.Dialect use can_drop
+from RattleReference.Names.Headers use type_in, with_header, without_contents
+from RattleReference.Names.Items use
+    Id, Item, Items, a_constant, a_function, a_static, put, since, written
+from RattleReference.Names.Outlines use traits_of
+from RattleReference.Names.WrittenTypes use bounds_in
+from RattleReference.Prelude use
+    Bool, List, Result, [], false, filter, for_each, invalid, is_empty,
+    not, pure, require, some, true, try_flat_map, if◌then◌else◌,
+    when, ◌&&◌, ◌<◌, ◌+◌, ◌++◌, ◌>>=◌, ◌>>◌, ◌∷◌
+from RattleReference.Traits use holds, param_env
+from RattleReference.Types use Bound, Ty, fuel, leaf, of_hole, of_parameter
+from RattleReference.Typing.Bodies use type_body
+from RattleReference.Typing.Tree use type_of
+
+abbrev returns : Item → Bool
+returns here = elim here.syntax [
+  | Ast.function_item _ _ _ _ (Ast.some (Ast.impl_type _)) _ _ _ ↦ true
+  | _ ↦ false
+]
+
+abbrev result : Item → Ty → Item
+result here τ = elim here.kind [
+  | a_function f ↦ record here { kind = a_function (record f { result = τ }) }
+  | _ ↦ here
+]
+
+-- Keep the original bound list. A hole is used only while inferring the
+-- body, and is never allowed into the final MIR.
+abbrev pub header : Items → Item → Result Item
+header items here = elim here.syntax [
+  | Ast.function_item abi name args inputs (Ast.some (Ast.impl_type _)) preds clauses body ↦ do
+      require (is_empty here.generics.parameters) "generic opaque result"
+      require (not here.is_async) "async opaque result"
+      let plain : Item = record here {
+        syntax = Ast.function_item abi name args inputs Ast.none preds clauses body;
+      }
+      visible ← with_header items plain
+      pure (result (record visible { syntax = without_contents items here.syntax }) (leaf of_hole))
+  | _ ↦ with_header items here
+]
+
+abbrev promised : Items → Item → Ty → Result (List Bound)
+promised items here τ = elim here.syntax [
+  | Ast.function_item _ _ _ _ (Ast.some (Ast.impl_type bounds)) _ _ _ ↦ do
+      paths ← traits_of bounds
+      require (not (is_empty paths)) "expected at least one trait"
+      facts ← try_flat_map paths (bounds_in items (type_in items) here τ)
+      pure (if here.is_rust then can_drop items τ ∷ facts else facts)
+  | _ ↦ invalid "missing impl Trait result"
+]
+
+abbrev infer : Items → List Item → Result Items
+infer items [] = pure items
+infer items (factory ∷ rest) = do
+  (scope, _) ← add_body items factory
+  env ← param_env scope factory.generics
+  tree ← type_body env factory.id
+  let actual = type_of tree.body
+  for_each (← promised items factory actual) λ fact. do
+    require (← holds env fact) "the return type does not implement its declared bounds"
+  infer (put items (result factory actual)) rest
+
+-- The representation is hidden even within the same module. Reference
+-- substitution leaves a parameter beyond a function's own binders rigid.
+abbrev hidden : Item → Ty
+hidden factory = leaf (of_parameter (4294967296 + factory.id))
+
+abbrev conceal : Items → List Item → Items
+conceal items [] = items
+conceal items (factory ∷ rest) =
+    conceal (put items (result factory (hidden factory))) rest
+
+abbrev needs_body : Item → Bool
+needs_body here = elim here.kind [
+  | a_function record { body = written _; .. } ↦ true
+  | a_constant _ (some _) ↦ true
+  | a_static _ (some _) ↦ true
+  | _ ↦ false
+]
+
+-- Source checks follow RattleReference.Program.Definitions.define.
+-- Resolve against the public capabilities, substitute representations
+-- in that typed tree, then use the usual (concrete) environment for MIR.
+abbrev client : Items → Items → List Bound → Item → Result (List Definition)
+client concrete abstract facts here =
+    if not (needs_body here) then define concrete here else do
+      check_item concrete here
+      when (is_constant here && has_written_body here) (check_constant concrete fuel [] here)
+      let visible = if returns here then put abstract here else abstract
+      (api, _) ← add_body visible here
+      (actual, inner) ← add_body concrete here
+      try_flat_map (here ∷ inner) λ it. if not (needs_body it) then define actual it else do
+        let params = it.generics
+        env ← param_env api (record params { bounds = params.bounds ++ facts })
+        tree ← type_body (record env { looks_for_rivals = 0 < here.crate }) it.id
+        target ← param_env actual params
+        emit (record target { looks_for_rivals = 0 < here.crate }) it (reveal actual tree)
+
+abbrev pub check : Id → Items → Result Items
+check root items = infer items (filter returns (since root items))
+
+abbrev pub definitions : Id → Id → Items → Result (List Definition)
+definitions first root concrete = do
+  let factories = filter returns (since first concrete)
+  let own = since root concrete
+  if is_empty factories then try_flat_map own (define concrete) else do
+    let abstract = conceal concrete factories
+    facts ← try_flat_map factories (λ it. promised concrete it (hidden it))
+    try_flat_map own (client concrete abstract facts)

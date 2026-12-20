@@ -7,7 +7,9 @@ This independent fork adds an unproved Linux AArch64 target. It can build
 the [Sculta-Rattle CLI](rattle/compiler/backend/aarch64/README.md#full-sculta-rattle-cli-with-a-staged-front-end)
 and rebuild its [native source driver and MIR compiler](rattle/compiler/backend/aarch64/README.md#native-source-driver-in-rattle)
 from Rattle sources. AnTT is still required for the reference front end.
-Use only trusted sources. A [checked arithmetic model for branch relocations](rattle/compiler/backend/aarch64/README.md#checked-branch-displacement-arithmetic)
+The bundled `--std` path talks to AnTT directly from Rattle. It runs the
+upstream `fraction_arithmetic` and `sequences` examples and matches their
+expected output. Use only trusted sources. A [checked arithmetic model for branch relocations](rattle/compiler/backend/aarch64/README.md#checked-branch-displacement-arithmetic)
 covers the signed immediate and bit fields. The complete upstream compiler,
 optimizations and machine-code correctness theorem still target x86-64.
 
@@ -28,7 +30,9 @@ printf 'Rattle ARM64\n' | "$work/echo"
 
 发布包解压后可以直接运行 `./bin/rattle-native --help`。只编译可信源码。
 [多文件工程和 Sculta-Rattle 编译示例](rattle/compiler/backend/aarch64/README.md#native-source-driver-in-rattle)
-说明了标准库、内存和运行环境要求。下方保留上游项目介绍。
+说明了标准库、内存和运行环境要求。0.12 起支持最多 256 个参数的内部调用。
+0.13 新增部分 `impl Trait` 支持。[原版示例检查](rattle/compiler/backend/aarch64/tests/first-programs.sh)
+会逐字节核对分数运算和序列程序的输出。下方保留上游项目介绍。
 
 ---
 
