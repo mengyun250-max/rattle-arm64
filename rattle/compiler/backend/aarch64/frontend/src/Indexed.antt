@@ -1,0 +1,46 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Demand-driven library lookup for a previously resolved crate. In particular,
+-- it is unnecessary to lower every function in core just to call mem::size_of.
+-- The index is a trusted AnTT module produced by the reference naming stages.
+from RattleDenotation.Program use Program
+from RattleLanguage.Types use Declarations
+from RattleReference.Names.Items use Items, item
+from RattleReference.Prelude use
+    Option, [], accepted, none, owner_id, refused, some, suc, zero, ℕ, if◌then◌else◌, ◌<◌, ◌^◌
+from RattleReference.Program.Definitions use define
+from RattleReference.Program.Linking use link
+
+-- Like RattleStage0.owner_of, follow synthetic IDs back to the source item.
+abbrev owner : ℕ → ℕ → ℕ
+owner zero id = id
+owner (suc n) id = if id < 2 ^ 32 then id else owner n (owner_id id)
+
+abbrev part : Items → ℕ → Program
+part items id =
+    let root = owner 4 id in
+    let definitions = if root < items.count then
+        elim (define items (item items root) tt) [
+          | accepted result ↦ result.0
+          | refused _ ↦ []
+        ] else [] in
+    link (λ _. none) (record { items = items; definitions = definitions })
+
+abbrev fallback : {A : Type 0} → (ℕ → Option A) → Items → (Program → ℕ → Option A) → ℕ → Option A
+fallback lookup items get id = elim (lookup id) [
+  | some it ↦ some it
+  | none ↦ get (part items id) id
+]
+
+-- Do not synthesize static initializers. A reference to an unavailable
+-- library object is rejected by the wire encoder.
+abbrev pub extend : Items → Program → Program
+extend items app =
+    let base = app.declarations in
+    let decl : Declarations = record base {
+      types = fallback base.types items (λ p. p.declarations.types);
+      impls = fallback base.impls items (λ p. p.declarations.impls);
+    } in
+    record app {
+      declarations = decl;
+      functions = fallback app.functions items (λ p. p.functions);
+    }

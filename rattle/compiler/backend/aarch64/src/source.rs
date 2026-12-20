@@ -126,12 +126,22 @@ fn encode_files(root: &Path, modules: bool, dest: Option<&Path>) -> Res<Vec<Stri
     Ok(files)
 }
 
-pub fn query(input: &Path, modules: bool, crates: &[String], dest: Option<&Path>) -> Res<String> {
+pub fn query(
+    input: &Path,
+    modules: bool,
+    crates: &[String],
+    dest: Option<&Path>,
+    indexed: bool,
+) -> Res<String> {
     let canonical = dest.and_then(|p| p.canonicalize().ok());
     let dest = canonical.as_deref();
     let mut units = Vec::new();
     let mut visible = Vec::<String>::new();
-    if !crates.first().is_some_and(|spec| spec.starts_with("core=")) {
+    let custom = crates.first().is_some_and(|spec| spec.starts_with("core="));
+    if indexed && custom {
+        return Err("--core-index and --crate core=... cannot be combined".into());
+    }
+    if !indexed && !custom {
         let builtin = text(include_bytes!("../runtime/core.rt"));
         units.push(source("core", &[], &[format!("([], {builtin})")]));
     }
@@ -173,8 +183,17 @@ pub fn query(input: &Path, modules: bool, crates: &[String], dest: Option<&Path>
         &visible,
         &encode_files(input, modules, dest)?,
     ));
+    let (prelude, entry, prefix) = if indexed {
+        (
+            "from Build.Every use value as resolved\n",
+            "emit_indexed",
+            "resolved ",
+        )
+    } else {
+        ("", "emit_all", "")
+    };
     Ok(format!(
-        "from RattleA64 use Output, emit_all, source_crate, ascii, joined\nfrom std.List use [], ◌∷◌\npub run : Output\nrun = emit_all [ {} ]\n",
+        "{prelude}from RattleA64 use Output, {entry}, source_crate, ascii, joined\nfrom std.List use [], ◌∷◌\npub run : Output\nrun = {entry} {prefix}[ {} ]\n",
         units.join(",\n    ")
     ))
 }

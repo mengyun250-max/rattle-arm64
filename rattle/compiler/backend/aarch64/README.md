@@ -121,3 +121,25 @@ root and its module tree. List dependencies first. All listed libraries
 are visible in the app. Providing core as the first library replaces the
 minimal runtime declarations. Processing the full upstream standard library
 as one normal form is currently too expensive. Use small trusted libraries.
+
+## Experimental indexed core
+
+Use the following commands in a trusted source checkout. This operation
+runs the syntax and name phases of the reference bootstrap. It needs
+GNU userland, Bash, Python 3, AnTT and several GiB of available memory.
+The working directory is kept at the chosen path with a .work suffix.
+Reusing the same command can resume an interrupted build.
+
+    tools/core-index.sh --unproved /tmp/arm-core
+    target/release/rattle-aarch64 --unproved --core-index /tmp/arm-core \
+        tests/indexed/layout.rt -o /tmp/layout
+    /tmp/layout
+    echo "$?"  # expected 44
+
+An index contains AnTT source, so only use one you built or trust. Its
+mounts refer to the matching checkout. Indexed mode replaces the tiny
+built-in core declarations. The driver requests library definitions by ID
+from the reference compiler on demand. Unsupported or unavailable
+definitions can still prevent code generation. Library static objects and
+external definitions are unsupported. The full standard library and
+compiler bootstrap remain open work.

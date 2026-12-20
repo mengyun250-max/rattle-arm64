@@ -11,7 +11,7 @@ use std::{
 };
 
 const USAGE: &str =
-    "rattle-aarch64 --unproved [--modules] [--crate NAME=ROOT.rt[,DEP...]] INPUT.rt -o OUTPUT
+    "rattle-aarch64 --unproved [--modules] [--core-index DIR] [--crate NAME=ROOT.rt[,DEP...]] INPUT.rt -o OUTPUT
 rattle-aarch64 --unproved --emit-wire INPUT.rt
 
 Experimental Linux AArch64 target for trusted programs. No ARM proof.
@@ -81,15 +81,27 @@ fn parse_wire(s: &str) -> Res<Vec<u64>> {
         .collect()
 }
 
-fn frontend(query: String) -> Res<Vec<u64>> {
+fn frontend(query: String, index: Option<&Path>) -> Res<Vec<u64>> {
     let root = env::var_os("RATTLE_A64_ROOT")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")));
     let front = json_path(&root.join("frontend"))?;
     let stdlib = json_path(&root.join("../../../antt/lib"))?;
     let work = Scratch::create(&env::temp_dir())?;
+    let mut extra = String::new();
+    if let Some(index) = index {
+        let absolute = index
+            .canonicalize()
+            .map_err(|e| format!("core index: {e}"))?;
+        if !absolute.join("src/Every.antt").is_file()
+            || !absolute.join("antt-project.json").is_file()
+        {
+            return Err("missing core index, see tools/core-index.sh".into());
+        }
+        extra = format!(r#","Build":"{}""#, json_path(&absolute)?);
+    }
     let project = format!(
-        r#"{{"name":"Entry","mounts":{{"RattleA64":"{front}","std":"{stdlib}"}},"native-extensions":["nat","char","string"]}}"#
+        r#"{{"name":"Entry","mounts":{{"RattleA64":"{front}","std":"{stdlib}"{extra}}},"native-extensions":["nat","char","string"]}}"#
     );
     fs::write(work.0.join("antt-project.json"), project).map_err(|e| e.to_string())?;
     fs::create_dir(work.0.join("src")).map_err(|e| e.to_string())?;
@@ -105,8 +117,13 @@ fn frontend(query: String) -> Res<Vec<u64>> {
     };
     let output = Command::new(exe)
         .current_dir(&work.0)
+        .arg("nf")
+        .args(if index.is_some() {
+            &["--arena-nodes", "48000000"][..]
+        } else {
+            &[]
+        })
         .args([
-            "nf",
             "--no-cache",
             "--whole",
             "--step-limit",
@@ -149,6 +166,7 @@ fn run() -> Res<()> {
     let (mut unproved, mut dump) = (false, false);
     let (mut input, mut output) = (None, None);
     let mut modules = false;
+    let mut index = None;
     let mut crates = Vec::new();
     let mut args = env::args_os().skip(1);
     while let Some(a) = args.next() {
@@ -165,6 +183,11 @@ fn run() -> Res<()> {
                 return Ok(());
             }
             Some("--modules") => modules = true,
+            Some("--core-index") if index.is_none() => {
+                index = Some(PathBuf::from(
+                    args.next().ok_or("missing core index directory")?,
+                ));
+            }
             Some("--crate") => crates.push(
                 args.next()
                     .ok_or("missing crate specification")?
@@ -188,8 +211,8 @@ fn run() -> Res<()> {
     if dump == output.is_some() {
         return Err(USAGE.into());
     }
-    let query = source::query(&input, modules, &crates, output.as_deref())?;
-    let words = frontend(query)?;
+    let query = source::query(&input, modules, &crates, output.as_deref(), index.is_some())?;
+    let words = frontend(query, index.as_deref())?;
     if let Some(path) = output {
         let image = rattle_aarch64::compile_words(&words)?;
         install(&path, &image)?;
