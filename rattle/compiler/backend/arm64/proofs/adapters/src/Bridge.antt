@@ -1,0 +1,66 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Turn an adapter execution into the exact reply expected by the
+-- compatibility wrapper. Only the kernel exchange is left to the caller.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from std.Bool use true
+from std.Path use refl, ◌≡◌, ◌∙◌
+from A64.Machine use State, Bank, Map, Svc, Next
+from A64.Flags use Flags
+from A64.Script use bias
+from A64Calls.Stack use Room, Intact
+from A64Calls.Frame use open_at, finish
+from A64Calls.Slices use Fetched
+from A64Calls.Spill use saved, entered
+from A64Calls.Restore use popped, back
+from A64Calls.Dispatch use Reply, Deliver
+from A64Calls.Compat use jumped
+from A64Adapters.Image use target, image
+from A64Adapters.Motion use base, run, stopped, response, unwind
+from A64Adapters.Routes use Args, registers, Route
+
+abbrev pub mapped : Map → Map
+mapped m = record m { base = bias; image = image }
+
+abbrev pub Resumed : Map → ℕ → State → Bank → State → State → Type 0
+Resumed m b z v t k =
+    (raw : ℕ) (mem : Bank) (flags : Flags) (q : Bank) →
+    Intact b (saved b z v).cells mem →
+    let u = unwind k (t.r 30) raw mem flags in
+    let w = back b u q in
+    (run 3 (response k raw mem flags) ≡ Next u) × Reply b z v t u ×
+    Fetched m b (open_at b u q) finish × ((popped b u q).ok ≡ true) ×
+    (w.pc ≡ z.r 30) × (w.sp ≡ z.sp) × (w.r 6 ≡ raw) × (w.r 18 ≡ z.r 18) ×
+    (w.mem ≡ mem) × (w.nzcv ≡ flags) × (w.r 29 ≡ z.r 29) × (w.r 30 ≡ z.r 30) ×
+    (w.r 0 ≡ z.r 0) × (w.r 1 ≡ z.r 1) × (w.r 2 ≡ z.r 2) ×
+    (w.r 4 ≡ z.r 4) × (w.r 5 ≡ z.r 5) ×
+    ((i : ℕ) → i < 16 → (popped b u q).lanes i ≡ v i)
+
+abbrev pub Service : Map → ℕ → State → Bank → State → ℕ → ℕ → ℕ → (Bank → Args) → Type 0
+Service m b z v t ticks off nr args =
+    let w = entered b z v in
+    let k = stopped t ticks in
+    (run ticks t ≡ Svc 0 k) × (k.pc ≡ base + off) × (k.r 8 ≡ nr) ×
+    (registers k ≡ args w.r) × (k.sp ≡ b - 32) × (k.mem ≡ t.mem) ×
+    (k.r 18 ≡ t.r 18) × (k.r 30 ≡ t.r 30) × Resumed m b z v t k
+
+pub service : (m : Map) (b : ℕ) (z : State) (v : Bank) (model ticks off nr : ℕ)
+    (args : Bank → Args) → Route model ticks off nr args →
+    Room (mapped m) b → 32 ≤ b →
+    let w = entered b z v in
+    let t = jumped (mapped m) w model target in
+    t.sp ≡ b → Deliver (mapped m) b z v t →
+    Service (mapped m) b z v t ticks off nr args
+service m b z v model ticks off nr args route room low bottom deliver =
+    let w = entered b z v in
+    let t = jumped (mapped m) w model target in
+    let k = stopped t ticks in
+    let path = route w (t.r 30) in
+    let sp : k.sp ≡ b - 32 = path.4 ∙ (omega room.3) in
+    let post : Resumed (mapped m) b z v t k = λ raw mem f q live.
+        let u = unwind k (t.r 30) raw mem f in
+        let top : u.sp ≡ t.sp = omega room.3 in
+        let answer : Reply b z v t u = (refl, top, path.6, live) in
+        let done = deliver u q answer in
+        (path.8 raw mem f, answer, done.0, done.1, done.2, done.3, done.4, done.5,
+         done.6, done.7, done.8, done.9, done.10, done.11, done.12, done.13, done.14, done.15) in
+    (path.0, path.1, path.2, path.3, sp, path.5, path.6, path.7, post)

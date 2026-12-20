@@ -100,3 +100,26 @@ def mutations(sites):
     if compat:
         yield compat["offset"] + compat["span"] - 44, 1, "adapter BL"
         yield compat["offset"] + compat["span"] - 24, 2, "vector restore register"
+
+
+# Fixed order of the reviewed obligations in A64Adapters.Lib. Rattle's
+# runtime emits every one on an incremental link, regardless of its main.
+ADAPTER_NAMES = (
+    "pipe", "eventfd", "inotify_init", "getpgrp", "access", "mkdir", "rename", "link",
+    "symlink", "readlink", "mknod", "chmod", "unlink", "rmdir", "chown", "lchown",
+)
+
+
+def adapter_slots(sites):
+    lines = [
+        "-- SPDX-License-Identifier: Apache-2.0",
+        "-- Wrapper boundaries and metadata. See A64Adapters for obligations.",
+        "from A64Calls.Sites use Site",
+    ]
+    for index, site in enumerate(sites):
+        lines.extend((
+            "", f"abbrev pub slot{index} : Site",
+            f"slot{index} = " + "record {{ offset = {offset:#x}; span = {span}; model = {model}; "
+            "mask = {mask}; number = {number} }}".format(**site),
+        ))
+    return "\n".join(lines) + "\n"

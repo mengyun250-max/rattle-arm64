@@ -223,7 +223,7 @@ def words(elf, case):
             for i in range(0, n, 4):
                 result[a + i] = region[i:i + 4]
         return Image(len(elf), result)
-    if case.name in ("startup", "constants", "syscalls"):
+    if case.name in ("startup", "constants", "syscalls", "adapters"):
         return Image(len(elf), result)
     # Extract every Elf64_Rela consumed by _start, including its type.
     count, data_at, span = {"contract": (1, 0x18000, 16), "minimum": (2, 0x18000, 32),
@@ -604,6 +604,73 @@ def verify_boot(path, main, work, report, negative):
             rela_count=n, rela_range=[0x4000, 0x4000 + 24 * n], data_range=[data, data + size],
             text_ranges=case.ranges, image_sha256=hashlib.sha256(table.encode()).hexdigest(),
             assumptions="A64.Script", steps_to_main=240 + 9 * n, theorem="A64Boot.from_entry",
+            rejected_mutations=rejected,
+        )
+        publish(report, result)
+
+
+def adapter_image(code, case, target, span):
+    return (render(code, case) + f"\nabbrev pub target : ℕ\ntarget = {target:#x}\n"
+            f"\nabbrev pub span : ℕ\nspan = {span}\n")
+
+
+def adapter_input(elf):
+    from runtime_calls import ADAPTER_NAMES, adapter_slots, resolve
+    symbols = list(function_symbols(elf))
+    target, sites = resolve(symbols, ADAPTER_NAMES)
+    span, = [size for name, _, size in symbols if name == "__a64_compat"]
+    if span != 3192:
+        raise ValueError("unexpected __a64_compat layout for this revision")
+    entry, = struct.unpack_from("<Q", elf, 24)
+    ranges = tuple((q["offset"], q["offset"] + q["span"]) for q in sites)
+    case = Case("adapters", "", entry, (*ranges, (target, target + span)), (), "")
+    return case, words(elf, case), target, span, sites, adapter_slots(sites)
+
+
+def verify_adapters(path, work, report, negative):
+    """Prove concrete wrapper-to-kernel routes in the full incremental ELF."""
+    from runtime_calls import ADAPTER_NAMES, TABLES
+    if report and report.exists() and path.samefile(report):
+        raise ValueError("report must not replace an input")
+    elf = path.read_bytes()
+    case, code, target, span, sites, slots = adapter_input(elf)
+    src = project_files(PROJECT / "adapters", work / "proof-adapters")
+    table = adapter_image(code, case, target, span)
+    (src / "Image.antt").write_text(table, encoding="utf-8")
+    (src / "Slots.antt").write_text(slots, encoding="utf-8")
+    required = {
+        "A64Adapters": set(ADAPTER_NAMES),
+        "A64Adapters.Image": {"file", "image", "target", "length", "span"},
+        "A64Adapters.Slots": {f"slot{k}" for k in range(len(sites))},
+        "A64Adapters.Motion": {"layout", "backed", "instr", "response", "unwind", "stack"},
+        "A64Adapters.Routes": set(ADAPTER_NAMES) | {"Route"},
+        "A64Adapters.Bridge": {"service", "Resumed", "Service"},
+        "A64Adapters.Link": {"join", "Linked"},
+    }
+    result = check_tree(src, required)
+    print(f"AnTT accepted {len(sites)} compatibility routes through __a64_compat "
+          f"at {target:#x} to SVC and conditional return", flush=True)
+    rejected = []
+    if negative:
+        # Change #59 in pipe, then change the UBFIZ shift common to rmdir
+        # and unlink. The zero flag in unlink must be unaffected.
+        for rel, xor, name in ((0x9e0, 32, "pipe"), (0x654, 0xf0000, "rmdir")):
+            offset = target + rel
+            changed = Image(code.size, dict(code.words))
+            word = int.from_bytes(code.words[offset], "little") ^ xor
+            changed.words[offset] = word.to_bytes(4, "little")
+            (src / "Image.antt").write_text(adapter_image(changed, case, target, span), encoding="utf-8")
+            failures = expect_mismatch(src, "A64Adapters.Routes")
+            if set(failures) != {name}:
+                raise ValueError(f"expected only the {name} route to fail, got {failures}")
+            rejected.append(dict(offset=offset, xor=xor, failures=failures))
+            print(f"AnTT rejected the change at {offset:#x} specifically in {name}", flush=True)
+    if report:
+        result["arm64_adapters"] = dict(
+            entry=case.entry, sha256=hashlib.sha256(elf).hexdigest(), file_size=len(elf),
+            metadata_sha256=TABLES, sites=sites, target=target, span=span, load_bias=0x4000,
+            routes=list(ADAPTER_NAMES), image_sha256=hashlib.sha256(table.encode()).hexdigest(),
+            slots_sha256=hashlib.sha256(slots.encode()).hexdigest(),
             rejected_mutations=rejected,
         )
         publish(report, result)
@@ -1014,8 +1081,8 @@ def verify(inputs, work, report=None, negative=False, mir_dir=None, crate_dir=No
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--case", choices=[*CASES, "startup", "boot", "literal", "selection", "constants", "syscalls", "contracts", "all"], default="contract",
-                        help="check an ELF, startup, entry to main, literal, selection, constant loads, syscall wrappers, both contracts, or all three main examples")
+    parser.add_argument("--case", choices=[*CASES, "startup", "boot", "literal", "selection", "constants", "syscalls", "adapters", "contracts", "all"], default="contract",
+                        help="check an ELF, startup, entry to main, literal, selection, constant loads, syscall wrappers, compatibility adapters, both contracts, or all three main examples")
     inputs_group = parser.add_mutually_exclusive_group()
     inputs_group.add_argument("--elf", type=Path, help="read this already built PIE, never execute it")
     inputs_group.add_argument("--elf-dir", type=Path, help="read PIEs named contract, minimum, wide")
@@ -1081,12 +1148,15 @@ def main():
         return
     if args.sdk and (args.sdk / "bin/antt").is_file():
         os.environ.setdefault("ANTT", str((args.sdk / "bin/antt").resolve()))
-    if args.case == "syscalls":
+    if args.case in ("syscalls", "adapters"):
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp)
             case = Case("syscalls", "arm64_contract", 0, (), (), "")
             path = args.elf_dir / "syscalls" if args.elf_dir else args.elf or build(case, work, args.sdk)
-            verify_calls(path, args.call, work, args.report, args.negative)
+            if args.case == "adapters":
+                verify_adapters(path, work, args.report, args.negative)
+            else:
+                verify_calls(path, args.call, work, args.report, args.negative)
         return
     if args.case == "constants":
         with tempfile.TemporaryDirectory() as tmp:

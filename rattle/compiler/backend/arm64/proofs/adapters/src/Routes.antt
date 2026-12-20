@@ -1,0 +1,78 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- A route is specified independently by the adapter switch, including
+-- all six argument values, even the explicitly zeroed unused registers.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
+from std.Path use refl, ◌≡◌
+from A64.Word use W, wrap
+from A64.Machine use State, Bank, Next, Svc
+from A64.Flags use Flags
+from A64Adapters.Motion use entry, base, run, stopped, response, unwind
+
+abbrev pub Args : Type 0
+Args = ℕ × ℕ × ℕ × ℕ × ℕ × ℕ
+
+abbrev pub registers : State → Args
+registers s = (s.r 0, s.r 1, s.r 2, s.r 3, s.r 4, s.r 5)
+
+abbrev pub cwd : ℕ
+cwd = W - 100
+
+abbrev pub Route : ℕ → ℕ → ℕ → ℕ → (Bank → Args) → Type 0
+Route model ticks offset nr args =
+    (s : State) (link : ℕ) →
+    let u = entry s model link in
+    let t = stopped u ticks in
+    (run ticks u ≡ Svc 0 t) × (t.pc ≡ base + offset) ×
+    (t.r 8 ≡ nr) × (registers t ≡ args s.r) ×
+    (t.sp ≡ wrap (s.sp + W - 32)) × (t.mem ≡ s.mem) ×
+    (t.r 18 ≡ s.r 18) × (t.r 30 ≡ link) ×
+    ((raw : ℕ) (mem : Bank) (f : Flags) →
+        run 3 (response t raw mem f) ≡ Next (unwind t link raw mem f))
+
+pub pipe : Route 22 25 0x9f8 59 (λ x. (x 0, 0, 0, 0, 0, 0))
+pipe s lr = (refl, refl, refl, refl, refl, refl, refl, refl, λ raw mem f. refl)
+
+pub eventfd : Route 284 26 0x9d4 19 (λ x. (x 0, 0, 0, 0, 0, 0))
+eventfd s lr = (refl, refl, refl, refl, refl, refl, refl, refl, λ raw mem f. refl)
+
+pub inotify_init : Route 253 25 0x9b0 26 (λ x. (0, 0, 0, 0, 0, 0))
+inotify_init s lr = (refl, refl, refl, refl, refl, refl, refl, refl, λ raw mem f. refl)
+
+pub getpgrp : Route 111 27 0x3f4 155 (λ x. (0, 0, 0, 0, 0, 0))
+getpgrp s lr = (refl, refl, refl, refl, refl, refl, refl, refl, λ raw mem f. refl)
+
+pub access : Route 21 27 0x5dc 48 (λ x. (cwd, x 0, x 1, 0, 0, 0))
+access s lr = (refl, refl, refl, refl, refl, refl, refl, refl, λ raw mem f. refl)
+
+pub mkdir : Route 83 27 0x464 34 (λ x. (cwd, x 0, x 1, 0, 0, 0))
+mkdir s lr = (refl, refl, refl, refl, refl, refl, refl, refl, λ raw mem f. refl)
+
+pub rename : Route 82 25 0x804 38 (λ x. (cwd, x 0, cwd, x 1, 0, 0))
+rename s lr = (refl, refl, refl, refl, refl, refl, refl, refl, λ raw mem f. refl)
+
+pub link : Route 86 27 0x610 37 (λ x. (cwd, x 0, cwd, x 1, 0, 0))
+link s lr = (refl, refl, refl, refl, refl, refl, refl, refl, λ raw mem f. refl)
+
+pub symlink : Route 88 27 0x98c 36 (λ x. (x 0, cwd, x 1, 0, 0, 0))
+symlink s lr = (refl, refl, refl, refl, refl, refl, refl, refl, λ raw mem f. refl)
+
+pub readlink : Route 89 29 0x1f0 78 (λ x. (cwd, x 0, x 1, x 2, 0, 0))
+readlink s lr = (refl, refl, refl, refl, refl, refl, refl, refl, λ raw mem f. refl)
+
+pub mknod : Route 133 27 0x498 33 (λ x. (cwd, x 0, x 1, x 2, 0, 0))
+mknod s lr = (refl, refl, refl, refl, refl, refl, refl, refl, λ raw mem f. refl)
+
+pub chmod : Route 90 25 0x6b8 53 (λ x. (cwd, x 0, x 1, 0, 0, 0))
+chmod s lr = (refl, refl, refl, refl, refl, refl, refl, refl, λ raw mem f. refl)
+
+pub unlink : Route 87 27 0x668 35 (λ x. (cwd, x 0, 0, 0, 0, 0))
+unlink s lr = (refl, refl, refl, refl, refl, refl, refl, refl, λ raw mem f. refl)
+
+pub rmdir : Route 84 27 0x668 35 (λ x. (cwd, x 0, 512, 0, 0, 0))
+rmdir s lr = (refl, refl, refl, refl, refl, refl, refl, refl, λ raw mem f. refl)
+
+pub chown : Route 92 29 0x63c 54 (λ x. (cwd, x 0, x 1, x 2, 0, 0))
+chown s lr = (refl, refl, refl, refl, refl, refl, refl, refl, λ raw mem f. refl)
+
+pub lchown : Route 94 27 0x63c 54 (λ x. (cwd, x 0, x 1, x 2, 256, 0))
+lchown s lr = (refl, refl, refl, refl, refl, refl, refl, refl, λ raw mem f. refl)

@@ -1,0 +1,78 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The scalar machine plus the two 32-bit field insertions used to
+-- construct flags in the unlinkat and fchownat paths. There are no user
+-- data accesses in this subset of the adapter. Bound every step by the
+-- __a64_compat symbol and do not grant any data-page permissions.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌%◌, ◌<◌, ◌≤◌
+from native.Bool use leb, eqb
+from std.Bool use true, false, cond, ◌&&◌
+from std.Path use refl, ◌≡◌
+from A64Adapters.Image use target, span, file, image, length
+from A64.Elf use layout_at, read64, va, filesz, memsz, address, readable
+from A64.Word use W, wrap
+from A64.Decode use matches, rd, rn
+from A64.Machine use State, Map, Bank, Result, Next, Svc, Fault, assign, read, step, put
+from A64.Script use bias
+from A64.Flags use Flags
+
+pub layout : (layout_at file length (read64 file 24) (va file 2) (va file 3)
+    (filesz file 3) (memsz file 3) ≡ true) ×
+    (target % 4 ≡ 0) × (span % 4 ≡ 0) × (va file 2 ≤ target) ×
+    (target + span ≤ va file 3) × (bias + target + span < W)
+layout = (refl, refl, refl, omega, omega, omega)
+
+pub backed : (a : ℕ) → target ≤ a → a + 4 ≤ target + span →
+    (address file a ≡ a) × (readable file length a ≡ true) × (image a ≡ file a)
+backed a lo hi =
+    let offset : address file a ≡ a = omega in
+    let read : readable file length a ≡ true = grind_qf in
+    (offset, read, rw (read, offset) refl)
+
+abbrev pub map : Map
+map = record { image = image; base = bias; low = 0; high = 0; extra = λ _ _. false }
+
+abbrev pub base : ℕ
+base = bias + target
+
+abbrev pub instr : State → Result
+instr s =
+    let w = image (s.pc - bias) in
+    let u32 = read s.r (rn w) % 4294967296 in
+    cond (leb base s.pc && leb (s.pc + 4) (base + span) && eqb (s.pc % 4) 0)
+        (cond (matches w 0xfffffc00 0xd3777c00) (Next (assign s (rd w) (512 * u32)))
+        (cond (matches w 0xfffffc00 0xd3787c00) (Next (assign s (rd w) (256 * u32)))
+        (step map s))) Fault
+
+abbrev iterate : ℕ → Result → Result
+iterate zero r = r
+iterate (suc i) (Next s) = iterate i (instr s)
+iterate (suc i) _ = Fault
+
+abbrev pub run : ℕ → State → Result
+run n s = iterate n (Next s)
+
+-- The caller has already narrowed its arguments. It gives the original
+-- call number to the adapter, not the final Linux AArch64 number.
+abbrev pub entry : State → ℕ → ℕ → State
+entry s model link = record s { pc = base; r = put (put s.r 6 model) 30 link }
+
+abbrev trap : State → Result → State
+trap s (Svc zero t) = t
+trap s _ = s
+
+abbrev pub stopped : State → ℕ → State
+stopped s n = trap s (run n s)
+
+-- A returning kernel may change memory, flags and the raw result word.
+abbrev pub response : State → ℕ → Bank → Flags → State
+response t raw mem flags = record t {
+    pc = wrap (t.pc + 4); r = put t.r 0 raw; mem = mem; nzcv = flags
+}
+
+abbrev pub unwind : State → ℕ → ℕ → Bank → Flags → State
+unwind t link raw mem flags = record (response t raw mem flags) {
+    pc = link; sp = wrap (t.sp + 32)
+}
+
+pub stack : (sp : ℕ) → 32 ≤ sp → sp < W → wrap (wrap (sp + W - 32) + 32) ≡ sp
+stack sp bottom top = omega

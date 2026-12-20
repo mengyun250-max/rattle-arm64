@@ -1,0 +1,60 @@
+-- SPDX-License-Identifier: Apache-2.0
+pub mod Image
+pub mod Motion
+pub mod Routes
+pub mod Bridge
+pub mod Link
+pub mod Slots
+from std.Path use refl
+from Link use Linked, join
+from Routes use cwd
+use A64Adapters.Slots as S
+use A64Adapters.Routes as R
+
+pub pipe : Linked S.slot0 25 0x9f8 59 (λ x. (x 0, 0, 0, 0, 0, 0))
+pipe = join S.slot0 25 0x9f8 59 _ (omega, omega, omega) refl refl R.pipe
+
+pub eventfd : Linked S.slot1 26 0x9d4 19 (λ x. (x 0, 0, 0, 0, 0, 0))
+eventfd = join S.slot1 26 0x9d4 19 _ (omega, omega, omega) refl refl R.eventfd
+
+pub inotify_init : Linked S.slot2 25 0x9b0 26 (λ x. (0, 0, 0, 0, 0, 0))
+inotify_init = join S.slot2 25 0x9b0 26 _ (omega, omega, omega) refl refl R.inotify_init
+
+pub getpgrp : Linked S.slot3 27 0x3f4 155 (λ x. (0, 0, 0, 0, 0, 0))
+getpgrp = join S.slot3 27 0x3f4 155 _ (omega, omega, omega) refl refl R.getpgrp
+
+pub access : Linked S.slot4 27 0x5dc 48 (λ x. (cwd, x 0, x 1, 0, 0, 0))
+access = join S.slot4 27 0x5dc 48 _ (omega, omega, omega) refl refl R.access
+
+pub mkdir : Linked S.slot5 27 0x464 34 (λ x. (cwd, x 0, x 1, 0, 0, 0))
+mkdir = join S.slot5 27 0x464 34 _ (omega, omega, omega) refl refl R.mkdir
+
+pub rename : Linked S.slot6 25 0x804 38 (λ x. (cwd, x 0, cwd, x 1, 0, 0))
+rename = join S.slot6 25 0x804 38 _ (omega, omega, omega) refl refl R.rename
+
+pub link : Linked S.slot7 27 0x610 37 (λ x. (cwd, x 0, cwd, x 1, 0, 0))
+link = join S.slot7 27 0x610 37 _ (omega, omega, omega) refl refl R.link
+
+pub symlink : Linked S.slot8 27 0x98c 36 (λ x. (x 0, cwd, x 1, 0, 0, 0))
+symlink = join S.slot8 27 0x98c 36 _ (omega, omega, omega) refl refl R.symlink
+
+pub readlink : Linked S.slot9 29 0x1f0 78 (λ x. (cwd, x 0, x 1, x 2, 0, 0))
+readlink = join S.slot9 29 0x1f0 78 _ (omega, omega, omega) refl refl R.readlink
+
+pub mknod : Linked S.slot10 27 0x498 33 (λ x. (cwd, x 0, x 1, x 2, 0, 0))
+mknod = join S.slot10 27 0x498 33 _ (omega, omega, omega) refl refl R.mknod
+
+pub chmod : Linked S.slot11 25 0x6b8 53 (λ x. (cwd, x 0, x 1, 0, 0, 0))
+chmod = join S.slot11 25 0x6b8 53 _ (omega, omega, omega) refl refl R.chmod
+
+pub unlink : Linked S.slot12 27 0x668 35 (λ x. (cwd, x 0, 0, 0, 0, 0))
+unlink = join S.slot12 27 0x668 35 _ (omega, omega, omega) refl refl R.unlink
+
+pub rmdir : Linked S.slot13 27 0x668 35 (λ x. (cwd, x 0, 512, 0, 0, 0))
+rmdir = join S.slot13 27 0x668 35 _ (omega, omega, omega) refl refl R.rmdir
+
+pub chown : Linked S.slot14 29 0x63c 54 (λ x. (cwd, x 0, x 1, x 2, 0, 0))
+chown = join S.slot14 29 0x63c 54 _ (omega, omega, omega) refl refl R.chown
+
+pub lchown : Linked S.slot15 27 0x63c 54 (λ x. (cwd, x 0, x 1, x 2, 256, 0))
+lchown = join S.slot15 27 0x63c 54 _ (omega, omega, omega) refl refl R.lchown
