@@ -1,0 +1,54 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Rejoin the exact munmap invocation with the actual wrapper restore.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌<◌, ◌≤◌
+from std.Bool use true
+from std.Path use refl, ap, sym, ◌≡◌, ◌∙◌
+from A64.Word use W, wrap
+from A64.Machine use State, Bank, Map, Svc
+from A64.Flags use Flags
+from A64Calls.Stack use Intact
+from A64Calls.Spill use saved
+from A64Calls.Dispatch use Deliver
+from A64Adapters.Motion use base, run, response
+from A64Adapters.Closure use Return, close
+from A64Adapters.Routes use registers
+from A64Buffers.Count use valid, count, size
+from A64Buffers.Wait use Way, at_pc
+from A64Buffers.Cleanup use Cleanup, unmap
+from A64Buffers.WaitReply use Saved
+from A64Buffers.EventLoop use Preserved
+
+abbrev pub Preserves : Way → Type 0
+Preserves q = (13 ≤ q.length_reg) × (13 ≤ q.pointer_reg) × (q.loop + 24 ≡ q.free)
+
+pub stable : (t : State) (q : Way) (u v : State) (p n : ℕ) →
+    Preserves q → Saved t q u p n → Preserved u v → Saved t q v p n
+stable t q u v p n info before after =
+    (after.1 ∙ before.0, after.2 q.length_reg info.0 ∙ before.1,
+     after.2 q.pointer_reg info.1 ∙ before.2, after.0 ∙ before.3,
+     after.2 18 (omega) ∙ before.4, after.2 30 (omega) ∙ before.5)
+
+abbrev pub Released : Map → ℕ → State → Bank → State → Way → State → ℕ → ℕ → Type 0
+Released m b z v t q u p n =
+    let k = unmap u q in
+    (u.pc ≡ base + q.free) × Saved t q u p n × Cleanup u q ×
+    (run 8 u ≡ Svc 0 k) × (registers k ≡ (p, count (t.r 2) * 16, 0, 0, 0, 0)) ×
+    ((raw : ℕ) (mem : Bank) (f : Flags) → Intact b (saved b z v).cells mem →
+        Return m b z v t (response k raw mem f) 4 n mem)
+
+pub finish : (m : Map) (b : ℕ) (z : State) (v : Bank) (t : State) (q : Way)
+    (u : State) (p n : ℕ) → 32 ≤ t.sp → t.sp < W → Deliver m b z v t →
+    valid (t.r 2) ≡ true → u.pc ≡ base + q.free → Saved t q u p n → Cleanup u q →
+    Released m b z v t q u p n
+finish m b z v t q u p n low hi deliver fits pc kept path =
+    let k = unmap u q in
+    let entry : u ≡ at_pc u q.free = ap (λ a. record u { pc = a }) pc in
+    let length = kept.1 ∙ (size (t.r 2) fits).0 in
+    (pc, kept, path, ap (run 8) entry ∙ path.0,
+     path.3 ∙ ap (λ a. (a, u.r q.length_reg, 0, 0, 0, 0)) kept.2 ∙
+        ap (λ a. (p, a, 0, 0, 0, 0)) length,
+     λ raw mem f live.
+        let ret = path.8 raw mem f in
+        close m b z v t (response k raw mem f) 4 n mem low hi deliver live
+            (ret.0, ret.1 ∙ kept.5, ret.2 ∙ ap (λ a. wrap (a + 32)) kept.3,
+             ret.3 ∙ kept.0, ret.4 ∙ kept.4, ret.5))

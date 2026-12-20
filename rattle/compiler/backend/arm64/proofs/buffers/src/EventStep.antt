@@ -1,0 +1,77 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Six instructions per event, with post-indexed pointers and a
+-- countdown in X10. Negative offsets are nonwrapping under the loop
+-- invariant. A zero remaining count is handled before entering.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌%◌
+from native.Bool use eqb, leb
+from std.Bool use not, cond, ◌&&◌
+from std.Path use refl, ◌≡◌
+from A64.Word use W, wrap
+from A64.Flags use cmp, holds
+from A64.Decode use matches, rd, rn
+from A64.Script use bias
+from A64.Machine use State, Result, Next, Fault, put, read, write, assign, forward
+from A64Adapters.Motion use base, instr
+from A64Adapters.Image use image, span
+from A64Buffers.Bytes use load, save
+from A64Buffers.Pack use flags
+from A64Buffers.Wait use at_pc
+
+-- Only LDUR Wt,[Xn,#-8], SUBS Xd,Xn,#1, STUR Wt,[Xn,#-4],
+-- LDR Xt,[Xn],#16, STR Xt,[Xn],#12 and B.cond occur here.
+abbrev pub step : State → Result
+step s =
+    let w = image (s.pc - bias) in
+    let n = rn w in
+    let d = rd w in
+    let x = read s.r n in
+    let y = read s.r d in
+    let src = not (eqb n 31) in
+    let post = src && not (eqb n d) in
+    cond (leb base s.pc && leb (s.pc + 4) (base + span) && eqb (s.pc % 4) 0)
+      (cond (matches w 0xfffffc00 0xb85f8000 && src)
+            (Next (assign s d (load s.mem (x - 8) 4)))
+      (cond (matches w 0xfffffc00 0xf1000400 && src && not (eqb d 31))
+            (Next (record (assign s d (wrap (x + W - 1))) { nzcv = cmp x 1 }))
+      (cond (matches w 0xfffffc00 0xb81fc000 && src)
+            (Next (record (forward s) { mem = save s.mem (x - 4) 4 y }))
+      (cond (matches w 0xfffffc00 0xf8410400 && post)
+            (Next (record (forward s) { r = put (write s.r d (load s.mem x 8)) n (wrap (x + 16)) }))
+      (cond (matches w 0xfffffc00 0xf800c400 && post)
+            (Next (record (forward s) { mem = save s.mem x 8 y; r = put s.r n (wrap (x + 12)) }))
+            (instr s))))))
+      Fault
+
+abbrev pub next : Result → Result
+next (Next s) = step s
+next _ = Fault
+
+abbrev pub six : State → Result
+six s = next (next (next (next (next (step s)))))
+
+-- Keep raw pointer expressions here to avoid assuming absence of wrap
+-- until that has been derived from a valid pair of buffer regions.
+abbrev pub after : State → ℕ → State
+after s pc =
+    let x = s.r 8 in
+    let y = s.r 9 in
+    let n = s.r 10 in
+    let m = flags s.mem (x - 8) (y - 4) in
+    let values = put (put s.r 12 (load s.mem (x - 8) 4)) 10 (wrap (n + W - 1)) in
+    let moved = put (put (put values 12 (load m x 8)) 8 (wrap (x + 16))) 9 (wrap (y + 12)) in
+    record s {
+        pc = cond (holds (cmp n 1) 1) (base + pc) (base + pc + 24);
+        r = moved; nzcv = cmp n 1; mem = save m y 8 (load m x 8)
+    }
+
+abbrev pub Cycle : ℕ → Type 0
+Cycle pc = (s : State) → six (at_pc s pc) ≡ Next (after s pc)
+
+pub epoll_wait : Cycle 0x170
+epoll_wait s = refl
+
+pub epoll_pwait : Cycle 0x574
+epoll_pwait s = refl
+
+pub epoll_pwait2 : Cycle 0x2a4
+epoll_pwait2 s = refl

@@ -1,0 +1,98 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Issue the loop only for a strictly positive signed reply. Connect
+-- all three copies of the prologue to the same cursor specification.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from std.Bool use Bool, true, false, cond
+from std.Path use refl, ap, ◌≡◌
+from A64.Word use W, H, wrap
+from A64.Flags use Flags, cmp, holds
+from A64.Machine use Bank, Result, State, Next
+from A64Adapters.Event use scratch
+from A64Adapters.Motion use run, response, entry, base
+from A64Adapters.Branch use state
+from A64Buffers.Count use wide
+from A64Buffers.Wait use Way, mapped, at_pc, epoll_wait_way, epoll_pwait_way, epoll_pwait2_way
+from A64Buffers.Allocation use wait
+
+abbrev pub negative : ℕ → Type 0
+negative x = holds (cmp x 1) 11 ≡ true
+
+pub empty : negative 0
+empty = refl
+
+pub failed : (x : ℕ) → H ≤ x → x < W → negative x
+failed x lo hi = grind_qf
+
+pub positive : (x : ℕ) → 0 < x → x < H → holds (cmp x 1) 11 ≡ false
+positive x lo hi = grind_qf
+
+abbrev pub test : State → State
+test u = state u (run 2 u)
+
+abbrev pub done : State → Way → State
+done u q = at_pc (test u) q.free
+
+abbrev pub prep : State → Way → State
+prep u q = at_pc (test u) (q.wait_pc + 16)
+
+abbrev pub start : State → Way → State
+start u q = state (prep u q) (run 3 (prep u q))
+
+abbrev pub Saved : State → Way → State → ℕ → ℕ → Type 0
+Saved t q u p raw =
+    (u.r 11 ≡ raw) × (u.r q.length_reg ≡ wide (t.r 2)) ×
+    (u.r q.pointer_reg ≡ p) × (u.sp ≡ scratch t) ×
+    (u.r 18 ≡ t.r 18) × (u.r 30 ≡ t.r 30)
+
+abbrev pub Enter : State → Way → State → ℕ → Type 0
+Enter t q k p =
+    (raw : ℕ) (mem : Bank) (f : Flags) →
+    let u = response k raw mem f in
+    let a = start u q in
+    (negative raw → (run 3 u ≡ Next (done u q)) ×
+        Saved t q (done u q) p raw × ((done u q).mem ≡ mem)) ×
+    (0 < raw → raw < H → (run 3 u ≡ Next (prep u q)) ×
+        (run 3 (prep u q) ≡ Next a) × (a.pc ≡ base + q.loop) ×
+        (a.r 8 ≡ wrap (p + 8)) × (a.r 9 ≡ wrap (t.r 1 + 4)) × (a.r 10 ≡ raw) ×
+        (a.mem ≡ mem) × Saved t q a p raw)
+
+abbrev pub Route : State → Way → Type 0
+Route t q = (p : ℕ) (bytes : Bank) (flags : Flags) →
+    let s = response (mapped t q) p bytes flags in
+    Enter t q (wait s q p) p
+
+pub epoll_wait : (z : State) (lr : ℕ) → Route (entry z epoll_wait_way.model lr) epoll_wait_way
+epoll_wait z lr p bytes flags raw mem f =
+    let q = epoll_wait_way in
+    let t = entry z q.model lr in
+    let s = response (mapped t q) p bytes flags in
+    let u = response (wait s q p) raw mem f in
+    let branch : Bool → Result = λ b. Next (record (test u) {
+        pc = cond b (base + q.free) (base + q.wait_pc + 16) }) in
+    ((λ neg. (ap branch neg, (refl, refl, refl, refl, refl, refl), refl)),
+     λ lo hi. (ap branch (positive raw lo hi), refl, refl, refl, refl, refl, refl,
+        (refl, refl, refl, refl, refl, refl)))
+
+pub epoll_pwait : (z : State) (lr : ℕ) → Route (entry z epoll_pwait_way.model lr) epoll_pwait_way
+epoll_pwait z lr p bytes flags raw mem f =
+    let q = epoll_pwait_way in
+    let t = entry z q.model lr in
+    let s = response (mapped t q) p bytes flags in
+    let u = response (wait s q p) raw mem f in
+    let branch : Bool → Result = λ b. Next (record (test u) {
+        pc = cond b (base + q.free) (base + q.wait_pc + 16) }) in
+    ((λ neg. (ap branch neg, (refl, refl, refl, refl, refl, refl), refl)),
+     λ lo hi. (ap branch (positive raw lo hi), refl, refl, refl, refl, refl, refl,
+        (refl, refl, refl, refl, refl, refl)))
+
+pub epoll_pwait2 : (z : State) (lr : ℕ) → Route (entry z epoll_pwait2_way.model lr) epoll_pwait2_way
+epoll_pwait2 z lr p bytes flags raw mem f =
+    let q = epoll_pwait2_way in
+    let t = entry z q.model lr in
+    let s = response (mapped t q) p bytes flags in
+    let u = response (wait s q p) raw mem f in
+    let branch : Bool → Result = λ b. Next (record (test u) {
+        pc = cond b (base + q.free) (base + q.wait_pc + 16) }) in
+    ((λ neg. (ap branch neg, (refl, refl, refl, refl, refl, refl), refl)),
+     λ lo hi. (ap branch (positive raw lo hi), refl, refl, refl, refl, refl, refl,
+        (refl, refl, refl, refl, refl, refl)))

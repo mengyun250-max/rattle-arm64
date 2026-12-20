@@ -1,0 +1,57 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌
+from std.Bool use Bool, true, false
+from std.Logic use ◌⊎◌, inl, inr
+from std.Path use refl, ◌≡◌, ◌∙◌
+from A64.Machine use Map, Bank
+from A64.Byte use get
+from A64Calls.Stack use Intact
+from A64Buffers.Bytes use Words, Outside, Region
+from A64Buffers.Pack use Apart, location
+from A64Buffers.Many use many, fields, outside, cells, fits
+
+-- The map gives ordinary readable bytes for the temporary array
+-- returned by the kernel and writable bytes for the original output.
+abbrev pub Space : Map → ℕ → Bank → ℕ → ℕ → ℕ → Type 0
+Space m b mem p q n = Words mem × Region m true p (16 * n) ×
+    Region m false q (12 * n) × Apart p q n ×
+    ((q + 12 * n ≤ b) ⊎ (b + 192 ≤ q)) × ((p + 16 * n ≤ b) ⊎ (b + 192 ≤ p))
+
+abbrev pub Packed : Map → ℕ → Bank → Bank → Bank → ℕ → ℕ → ℕ → Type 0
+Packed m b mem out frame p q n =
+    Words out × Intact b frame out ×
+    ((i : ℕ) → i < n →
+        Region m true (p + 16 * i) 4 × Region m true (p + 16 * i + 8) 8 ×
+        Region m false (q + 12 * i) 4 × Region m false (q + 12 * i + 4) 8 ×
+        ((j : ℕ) → j < 12 → get out (q + 12 * i + j) ≡ get mem (location (p + 16 * i) j))) ×
+    ((a : ℕ) → Outside q (12 * n) a → get out a ≡ get mem a)
+
+pub interval : (m : Map) (r : Bool) (s n a k : ℕ) →
+    Region m r s n → s ≤ a → a + k ≤ s + n → Region m r a k
+interval m r s n a k region lo hi =
+    (omega region.0, λ i small.
+        let addr : a + i ≡ s + (a - s + i) = omega in
+        rw addr (region.1 (a - s + i) (omega)))
+
+pub describe : (m : Map) (b : ℕ) (mem frame : Bank) (p q n : ℕ) →
+    Space m b mem p q n → Intact b frame mem →
+    Packed m b mem (many mem p q n) frame p q n
+describe m b mem frame p q n input live =
+    (fits mem p q n input.0, preserve,
+     (λ i hi.
+        let src = p + 16 * i in
+        let dst = q + 12 * i in
+        (interval m true p (16 * n) src 4 input.1 (omega) (omega),
+         interval m true p (16 * n) (src + 8) 8 input.1 (omega) (omega),
+         interval m false q (12 * n) dst 4 input.2 (omega) (omega),
+         interval m false q (12 * n) (dst + 4) 8 input.2 (omega) (omega),
+         λ j small. fields mem p q n i j input.0 input.3 hi small)),
+     outside mem p q n)
+  where
+    preserve : Intact b frame (many mem p q n)
+    preserve i hi used = cells mem p q n (b + 8 * i) (apart input.4) ∙ live i hi used
+      where
+        apart : (q + 12 * n ≤ b) ⊎ (b + 192 ≤ q) →
+            (b + 8 * i + 8 ≤ q) ⊎ (q + 12 * n ≤ b + 8 * i)
+        apart (inl before) = inr (omega)
+        apart (inr after) = inl (omega)

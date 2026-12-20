@@ -1,0 +1,81 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Unaligned transfers are little-endian and are observed byte by byte.
+-- Reuse the same eight-byte memory cells as the rest of the machine.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+from std.Bool use true, false, Bool
+from std.Logic use ◌⊎◌, inl, inr, ◌≢◌
+from std.Path use refl, ap, ◌≡◌, ◌∙◌
+from A64.Word use W
+from A64.Machine use Map, Bank, allowed
+from A64.Byte use get, base, store, fits, stored, unchanged, size
+
+abbrev pub load : Bank → ℕ → ℕ → ℕ
+load m a zero = 0
+load m a (suc n) = get m a + 256 * load m (a + 1) n
+
+abbrev pub save : Bank → ℕ → ℕ → ℕ → Bank
+save m a zero x = m
+save m a (suc n) x = save (store m a x) (a + 1) n (x / 256)
+
+abbrev pub Words : Bank → Type 0
+Words m = (a : ℕ) → m a < W
+
+abbrev pub Outside : ℕ → ℕ → ℕ → Type 0
+Outside a n i = (i < a) ⊎ (a + n ≤ i)
+
+abbrev pub Region : Map → Bool → ℕ → ℕ → Type 0
+Region m read a n = (a + n ≤ W) × ((i : ℕ) → i < n → allowed m read (base (a + i)) ≡ true)
+
+pub shorter : (a n i : ℕ) → Outside a (suc n) i → Outside (a + 1) n i
+shorter a n i (inl small) = inl (omega)
+shorter a n i (inr large) = inr (omega)
+
+pub different : (a n i : ℕ) → Outside a (suc n) i → a ≢ i
+different a n i (inl small) = omega
+different a n i (inr large) = omega
+
+pub keep : (m : Bank) (a n x i : ℕ) → Outside a n i → get (save m a n x) i ≡ get m i
+keep m a zero x i apart = refl
+keep m a (suc n) x i apart =
+    keep (store m a x) (a + 1) n (x / 256) i (shorter a n i apart) ∙
+        unchanged m a x i (different a n i apart)
+
+pub bounded : (m : Bank) (a n x : ℕ) → Words m → Words (save m a n x)
+bounded m a zero x fit = fit
+bounded m a (suc n) x fit =
+    bounded (store m a x) (a + 1) n (x / 256) (fits m a x fit)
+
+-- A disjoint save cannot change a source used in a later load.
+pub same : (m r : Bank) (a n : ℕ) →
+    ((i : ℕ) → a ≤ i → i < a + n → get m i ≡ get r i) → load m a n ≡ load r a n
+same m r a zero eq = refl
+same m r a (suc n) eq =
+    let more = same m r (a + 1) n (λ i lo hi. eq i (omega) (omega)) in
+    rw (eq a (omega) (omega), more) refl
+
+pub copied : (m r : Bank) (a b n i : ℕ) → Words m → i < n →
+    get (save m a n (load r b n)) (a + i) ≡ get r (b + i)
+copied m r a b zero i fit impossible = grind_qf
+copied m r a b (suc n) zero fit ok =
+    let word = load r b (suc n) in
+    let low : word % 256 ≡ get r b = omega (size r b) in
+    let pa : a + 0 ≡ a = omega in
+    let pb : b + 0 ≡ b = omega in
+    rw (pa, pb) (keep (store m a word) (a + 1) n (word / 256) a (inl (omega)) ∙
+        stored m a word (fit (base a)) ∙ low)
+copied m r a b (suc n) (suc i) fit ok =
+    let word = load r b (suc n) in
+    let upper : word / 256 ≡ load r (b + 1) n = omega (size r b) in
+    let pa : a + suc i ≡ a + 1 + i = omega in
+    let pb : b + suc i ≡ b + 1 + i = omega in
+    rw (pa, pb, upper) (copied (store m a word) r (a + 1) (b + 1) n i (fits m a word fit) (omega))
+
+pub other_cell : (m : Bank) (a n x i : ℕ) → (i + 8 ≤ a) ⊎ (a + n ≤ i) →
+    save m a n x i ≡ m i
+other_cell m a zero x i apart = refl
+other_cell m a (suc n) x i (inl before) =
+    other_cell (store m a x) (a + 1) n (x / 256) i (inl (omega)) ∙
+        (grind_qf)
+other_cell m a (suc n) x i (inr after) =
+    other_cell (store m a x) (a + 1) n (x / 256) i (inr (omega)) ∙
+        (grind_qf)

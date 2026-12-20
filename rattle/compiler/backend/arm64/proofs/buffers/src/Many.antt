@@ -1,0 +1,70 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The event index and the byte within that event are both arbitrary.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Path use refl, sym, ◌≡◌, ◌∙◌
+from A64.Machine use Bank
+from A64.Byte use get
+from A64Buffers.Bytes use Words, Outside
+from A64Buffers.Pack use Apart, pack, field, location
+use A64Buffers.Pack as P
+
+abbrev pub many : Bank → ℕ → ℕ → ℕ → Bank
+many mem p q zero = mem
+many mem p q (suc n) = many (pack mem p q) (p + 16) (q + 12) n
+
+pub head : (p q n : ℕ) → Apart p q (suc n) → Apart p q 1
+head p q n (inl l) = inl (omega)
+head p q n (inr r) = inr (omega)
+
+pub tail : (p q n : ℕ) → Apart p q (suc n) → Apart (p + 16) (q + 12) n
+tail p q n (inl l) = inl (omega)
+tail p q n (inr r) = inr (omega)
+
+pub fits : (m : Bank) (p q n : ℕ) → Words m → Words (many m p q n)
+fits m p q zero ok = ok
+fits m p q (suc n) ok = fits (pack m p q) (p + 16) (q + 12) n (P.fits m p q ok)
+
+pub outside : (m : Bank) (p q n a : ℕ) → Outside q (12 * n) a →
+    get (many m p q n) a ≡ get m a
+outside m p q zero a apart = refl
+outside m p q (suc n) a (inl low) =
+    outside (pack m p q) (p + 16) (q + 12) n a (inl (omega)) ∙ P.outside m p q a (inl low)
+outside m p q (suc n) a (inr high) =
+    outside (pack m p q) (p + 16) (q + 12) n a (inr (omega)) ∙ P.outside m p q a (inr (omega))
+
+pub cells : (m : Bank) (p q n a : ℕ) → (a + 8 ≤ q) ⊎ (q + 12 * n ≤ a) →
+    many m p q n a ≡ m a
+cells m p q zero a apart = refl
+cells m p q (suc n) a (inl low) =
+    cells (pack m p q) (p + 16) (q + 12) n a (inl (omega)) ∙ P.cells m p q a (inl low)
+cells m p q (suc n) a (inr high) =
+    cells (pack m p q) (p + 16) (q + 12) n a (inr (omega)) ∙ P.cells m p q a (inr (omega))
+
+pub range : (p q n i j : ℕ) → Apart p q (suc n) → i < n → j < 12 →
+    Outside q 12 (location (p + 16 * suc i) j)
+range p q n i j (inl l) ok byte =
+    let upper : location (p + 16 * suc i) j < q = grind_qf in
+    inl upper
+range p q n i j (inr r) ok byte =
+    let lower : q + 12 ≤ location (p + 16 * suc i) j = grind_qf in
+    inr lower
+
+pub fields : (m : Bank) (p q n i j : ℕ) → Words m → Apart p q n → i < n → j < 12 →
+    get (many m p q n) (q + 12 * i + j) ≡ get m (location (p + 16 * i) j)
+fields m p q zero i j ok apart small byte = grind_qf
+fields m p q (suc n) zero j ok apart small byte =
+    let dest : q + 12 * 0 + j ≡ q + j = omega in
+    let src : p + 16 * 0 ≡ p = omega in
+    rw (dest, src) (outside (pack m p q) (p + 16) (q + 12) n (q + j) (inl (omega)) ∙
+        field m p q j ok (head p q n apart) byte)
+fields m p q (suc n) (suc i) j ok apart small byte =
+    let a = location (p + 16 * suc i) j in
+    let dest : q + 12 * suc i + j ≡ q + 12 + 12 * i + j = omega in
+    let src : p + 16 + 16 * i ≡ p + 16 * suc i = omega in
+    let next = fields (pack m p q) (p + 16) (q + 12) n i j
+            (P.fits m p q ok) (tail p q n apart) (omega) byte in
+    let same = P.outside m p q a (range p q n i j apart (omega) byte) in
+    let row : get (many (pack m p q) (p + 16) (q + 12) n) (q + 12 + 12 * i + j) ≡
+            get (pack m p q) a = rw (sym src) next in
+    rw dest (row ∙ same)

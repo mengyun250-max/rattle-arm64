@@ -1,0 +1,63 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Join a wait reply to the induction over the actual six-word loops,
+-- then to the correct munmap site and preserved caller registers.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌<◌, ◌≤◌
+from std.Path use refl, ap, sym, subst, ◌≡◌, ◌∙◌
+from std.Bool use true
+from A64.Word use W, H
+from A64.Machine use Map, Bank, State
+from A64.Flags use Flags
+from A64Calls.Stack use Intact
+from A64Calls.Spill use saved
+from A64Calls.Dispatch use Deliver
+from A64Adapters.Motion use base, response
+from A64Buffers.Count use valid, count
+from A64Buffers.Wait use Way
+from A64Buffers.WaitReply use Enter, negative, start, done
+from A64Buffers.Release use Preserves, Released, stable, finish
+from A64Buffers.EventStep use Cycle
+from A64Buffers.EventLoop use Ready, Completed, execute
+from A64Buffers.Cleanup use Cleanup
+from A64Buffers.Batch use Space, Packed, describe
+from A64Buffers.Many use many
+
+abbrev pub Verified : Map → ℕ → State → Bank → State → Way → State → ℕ → Type 0
+Verified m b z v t q k p =
+    let frame = (saved b z v).cells in
+    let dst = t.r 1 in
+    Enter t q k p ×
+    ((raw : ℕ) (mem : Bank) (f : Flags) → negative raw →
+        let u = done (response k raw mem f) q in
+        (u.mem ≡ mem) × Released m b z v t q u p raw) ×
+    ((n : ℕ) (mem : Bank) (f : Flags) → 0 < n → n ≤ count (t.r 2) →
+        Space m b mem p dst n → Intact b frame mem →
+        let s = start (response k n mem f) q in
+        (u : State) × Completed s u q.loop p dst n ×
+        Packed m b mem u.mem frame p dst n × Released m b z v t q u p n)
+
+pub verify : (m : Map) (b : ℕ) (z : State) (v : Bank) (t : State) (q : Way)
+    (k : State) (p : ℕ) → 32 ≤ t.sp → t.sp < W → Deliver m b z v t →
+    valid (t.r 2) ≡ true → Preserves q → Cycle q.loop → ((u : State) → Cleanup u q) →
+    Enter t q k p → Verified m b z v t q k p
+verify m b z v t q k p low hi deliver fits info cycle clean enter =
+    (enter,
+     (λ raw mem f empty.
+        let u = done (response k raw mem f) q in
+        let skip = (enter raw mem f).0 empty in
+        (skip.2, finish m b z v t q u p raw low hi deliver fits refl skip.1 (clean u))),
+     λ n mem f pos limit space intact.
+        let dst = t.r 1 in
+        let frame = (saved b z v).cells in
+        let s = start (response k n mem f) q in
+        let prefix = (enter n mem f).1 pos (omega) in
+        let ready : Ready s q.loop p dst n =
+            (prefix.2 ∙ (grind_qf), prefix.3, prefix.4, prefix.5, space.1.0, space.2.0, omega) in
+        let path = execute n q.loop p dst s cycle ready in
+        let u = path.0 in
+        let loop = path.1 in
+        let pc : u.pc ≡ base + q.free = loop.1 ∙ (omega info.2) in
+        let state = stable t q s u p n info prefix.7 loop.4 in
+        let answer = loop.3 ∙ ap (λ r. many r p dst n) prefix.6 in
+        let spec = describe m b mem frame p dst n space intact in
+        let payload = subst (λ r. Packed m b mem r frame p dst n) (sym answer) spec in
+        (u, loop, payload, finish m b z v t q u p n low hi deliver fits pc state (clean u)))

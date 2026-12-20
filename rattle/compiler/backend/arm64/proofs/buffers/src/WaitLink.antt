@@ -1,0 +1,95 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌-◌, ◌<◌, ◌≤◌
+from std.Bool use true, false
+from std.Path use refl, ◌≡◌
+from A64.Word use W
+from A64.Flags use Flags
+from A64.Machine use Bank, State
+from A64Calls.Spill use saved, entered
+from A64Calls.Stack use Intact, unaltered
+from A64Calls.Compat use jumped
+from A64Adapters.Image use target
+from A64Adapters.Bridge use mapped
+from A64Adapters.Site use Contract, Body, Linked, join
+from A64Adapters.Motion use response, entry
+from A64Adapters.Closure use Return, close
+from A64Buffers.Count use valid
+from A64Buffers.Wait use Way, checked, at_pc, Start, epoll_wait_way,
+    epoll_pwait_way, epoll_pwait2_way
+from A64Buffers.EventStep use Cycle
+from A64Buffers.Cleanup use Cleanup
+from A64Buffers.Release use Preserves
+use A64Buffers.Wait as G
+use A64Buffers.WaitReply as R
+use A64Buffers.Allocation as A
+use A64Buffers.BatchLink as B
+use A64Buffers.Cleanup as C
+use A64Buffers.EventStep as E
+use A64Adapters.Slots as S
+
+abbrev pub Verified : Way → Contract
+Verified q m b z v t =
+    let frame = (saved b z v).cells in
+    let s = checked t q in
+    Start t q ×
+    (valid (t.r 2) ≡ false → Return m b z v t (at_pc s 0xb08) 5 (W - 22) t.mem) ×
+    (valid (t.r 2) ≡ true →
+        (t.r 1 ≡ 0 → Return m b z v t (at_pc s 0xb10) 5 (W - 14) t.mem) ×
+        (0 < t.r 1 → A.Route t q ×
+            ((p : ℕ) (mem : Bank) (f : Flags) →
+            let u = response (G.mapped t q) p mem f in
+            let k = A.wait u q p in
+            (p ≡ 0 → Intact b frame mem → Return m b z v t (A.branch u q 0) 5 (W - 12) mem) ×
+            (W - 4095 ≤ p → p < W → Intact b frame mem → Return m b z v t (A.branch u q 0) 5 (W - 12) mem) ×
+            (0 < p → p < W - 4095 →
+                A.Waiting t q u p × B.Verified m b z v t q k p))))
+
+pub verify : (q : Way) →
+    ((s : State) (lr : ℕ) → Start (entry s q.model lr) q) →
+    ((s : State) (lr : ℕ) → A.Route (entry s q.model lr) q) →
+    ((s : State) (lr : ℕ) → R.Route (entry s q.model lr) q) →
+    Preserves q → Cycle q.loop → ((s : State) → Cleanup s q) → Body q.model (Verified q)
+
+verify q guard alloc reply info cycle clean initial b z v room spare bottom deliver =
+    let m = mapped initial in
+    let w = entered b z v in
+    let t = jumped m w q.model target in
+    let lr = t.r 30 in
+    let first = guard w lr in
+    let mapping = alloc w lr in
+    let waits = reply w lr in
+    let low : 32 ≤ t.sp = omega in
+    let hi : t.sp < W = omega room.3 in
+    let live = unaltered b z.mem (saved b z v).cells in
+    let s = checked t q in
+    (first,
+     (λ invalid. close m b z v t (at_pc s 0xb08) 5 (W - 22) t.mem low hi deliver live
+                    (first.2 invalid).1),
+     λ fits.
+        ((λ null. close m b z v t (at_pc s 0xb10) 5 (W - 14) t.mem low hi deliver live
+                    ((first.3 fits).1 null).1),
+         λ pos. (mapping, λ p mem f.
+            let u = response (G.mapped t q) p mem f in
+            let k = A.wait u q p in
+            let r = mapping p mem f in
+            ((λ null intact. close m b z v t (A.branch u q 0) 5 (W - 12) mem low hi
+                                   deliver intact (r.0 null).1),
+             (λ lo word intact. close m b z v t (A.branch u q 0) 5 (W - 12) mem low hi
+                                   deliver intact (r.1 lo word).1),
+             λ ptr ok. (r.2 ptr ok, B.verify m b z v t q k p low hi deliver
+                             fits info cycle clean (waits p mem f))))))
+
+pub epoll_wait : Linked S.slot29 (Verified epoll_wait_way)
+epoll_wait = join S.slot29 (Verified epoll_wait_way) (omega, omega, omega) refl refl
+    (verify epoll_wait_way G.epoll_wait A.epoll_wait R.epoll_wait (omega, omega, omega)
+        E.epoll_wait C.epoll_wait)
+
+pub epoll_pwait : Linked S.slot51 (Verified epoll_pwait_way)
+epoll_pwait = join S.slot51 (Verified epoll_pwait_way) (omega, omega, omega) refl refl
+    (verify epoll_pwait_way G.epoll_pwait A.epoll_pwait R.epoll_pwait (omega, omega, omega)
+        E.epoll_pwait C.epoll_pwait)
+
+pub epoll_pwait2 : Linked S.slot52 (Verified epoll_pwait2_way)
+epoll_pwait2 = join S.slot52 (Verified epoll_pwait2_way) (omega, omega, omega) refl refl
+    (verify epoll_pwait2_way G.epoll_pwait2 A.epoll_pwait2 R.epoll_pwait2 (omega, omega, omega)
+        E.epoll_pwait2 C.epoll_pwait2)

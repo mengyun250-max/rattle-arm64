@@ -1,0 +1,83 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Continue exactly once for each remaining event, leave the loop at
+-- PC+24 with count zero, and keep all registers needed for munmap.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌
+from native.Bool use eqb
+from std.Bool use cond, true, false
+from std.Path use refl, ap, sym, ◌≡◌, ◌∙◌
+from A64.Word use W, wrap
+from A64.Flags use holds, cmp
+from A64.Machine use State, Result, Next, Fault, Bank
+from A64Adapters.Motion use base
+from A64Buffers.Wait use at_pc
+from A64Buffers.Bytes use save, load
+from A64Buffers.Pack use pack, flags
+from A64Buffers.Many use many
+from A64Buffers.EventStep use six, after, Cycle
+
+abbrev pub run : ℕ → Result → Result
+run zero r = r
+run (suc n) (Next s) = run n (six s)
+run (suc n) _ = Fault
+
+abbrev pub where_at : ℕ → ℕ → ℕ
+where_at pc n = cond (eqb n 0) (base + pc + 24) (base + pc)
+
+abbrev pub Ready : State → ℕ → ℕ → ℕ → ℕ → Type 0
+Ready s pc p q n = (s.pc ≡ where_at pc n) × (s.r 8 ≡ wrap (p + 8)) ×
+    (s.r 9 ≡ wrap (q + 4)) × (s.r 10 ≡ n) ×
+    (p + 16 * n ≤ W) × (q + 12 * n ≤ W) × (n < W)
+
+abbrev pub Preserved : State → State → Type 0
+Preserved s t = (t.sp ≡ s.sp) × (t.r 11 ≡ s.r 11) × ((i : ℕ) → 13 ≤ i → t.r i ≡ s.r i)
+
+pub test : (pc x n : ℕ) → x ≡ suc n → x < W →
+    cond (holds (cmp x 1) 1) (base + pc) (base + pc + 24) ≡ where_at pc n
+test pc x n count bound = grind_qf
+
+pub update : (m : Bank) (x y p q : ℕ) → x ≡ p + 8 → y ≡ q + 4 →
+    let r = flags m (x - 8) (y - 4) in
+    save r y 8 (load r x 8) ≡ pack m p q
+update m x y p q a b =
+    let i : p + 8 - 8 ≡ p = omega in
+    let j : q + 4 - 4 ≡ q = omega in
+    rw (a, b, i, j) refl
+
+pub move : (s : State) (pc p q n : ℕ) → Cycle pc → Ready s pc p q (suc n) →
+    let t = after s pc in
+    (six s ≡ Next t) × Ready t pc (p + 16) (q + 12) n ×
+    (t.mem ≡ pack s.mem p q) × Preserved s t
+move s pc p q n cycle ready =
+    let pos : s.pc ≡ base + pc = ready.0 ∙ (grind_qf) in
+    let same : s ≡ at_pc s pc = ap (λ a. record s { pc = a }) pos in
+    let step = ap six same ∙ cycle s in
+    let x : s.r 8 ≡ p + 8 = omega (ready.1, ready.4) in
+    let y : s.r 9 ≡ q + 4 = omega (ready.2, ready.5) in
+    let dest : wrap (s.r 9 + 12) ≡ wrap (q + 12 + 4) = omega in
+    let src : wrap (s.r 8 + 16) ≡ wrap (p + 16 + 8) = omega in
+    let less : wrap (s.r 10 + W - 1) ≡ n = omega (ready.3, ready.6) in
+    (step, (test pc (s.r 10) n ready.3 (omega (ready.3, ready.6)), src, dest, less,
+         omega ready.4, omega ready.5, omega ready.6),
+     update s.mem (s.r 8) (s.r 9) p q x y, (refl, refl, λ i high. grind_qf))
+
+abbrev pub Completed : State → State → ℕ → ℕ → ℕ → ℕ → Type 0
+Completed s t pc p q n =
+    (run n (Next s) ≡ Next t) × (t.pc ≡ base + pc + 24) ×
+    (t.r 10 ≡ 0) × (t.mem ≡ many s.mem p q n) × Preserved s t
+
+pub execute : (n pc p q : ℕ) (s : State) → Cycle pc → Ready s pc p q n →
+    (t : State) × Completed s t pc p q n
+execute zero pc p q s cycle ready =
+    (s, (refl, ready.0, ready.3, refl, (refl, refl, λ i high. refl)))
+execute (suc n) pc p q s cycle ready =
+    let single = move s pc p q n cycle ready in
+    let u = after s pc in
+    let tail = execute n pc (p + 16) (q + 12) u cycle single.1 in
+    let t = tail.0 in
+    let end = tail.1 in
+    let copied = end.3 ∙ ap (λ m. many m (p + 16) (q + 12) n) single.2 in
+    let original = single.3 in
+    let last = end.4 in
+    (t, (ap (run n) single.0 ∙ end.0, end.1, end.2, copied,
+        (last.0 ∙ original.0, last.1 ∙ original.1,
+            λ i high. last.2 i high ∙ original.2 i high)))

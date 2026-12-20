@@ -1,0 +1,59 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Source guard and machine comparison for epoll_{wait,pwait,pwait2}.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, true, false, cond, not, ◌&&◌
+from std.Path use refl, ◌≡◌
+from A64.Flags use cmp, holds, arithmetic
+from A64.Word use W, H, wrap
+from A64Adapters.Packed use D
+
+abbrev pub sx32 : ℕ → ℕ
+sx32 x = cond (leb 2147483648 (x % D)) (W - D + x % D) (x % D)
+
+abbrev pub asr28 : ℕ → ℕ
+asr28 x = cond (leb H x) (W - 68719476736 + x / 268435456) (x / 268435456)
+
+abbrev pub wide : ℕ → ℕ
+wide x = asr28 (x % D * D)
+
+abbrev pub count : ℕ → ℕ
+count x = x % D
+
+abbrev pub valid : ℕ → Bool
+valid x = ltb 0 (count x) && leb (count x) 134217727
+
+pub limit : 2147483647 / 16 ≡ 134217727
+limit = refl
+
+abbrev pub reject : ℕ → Bool
+reject x = holds (cmp (wrap (W - 134217728 + sx32 x)) (W - 134217727)) 3
+
+pub guard : (x : ℕ) → reject x ≡ not (valid x)
+guard x = split (leb 2147483648 (x % D)) refl
+  where
+    split : (sign : Bool) → leb 2147483648 (x % D) ≡ sign → reject x ≡ not (valid x)
+    split true neg = rw neg (grind_qf)
+    split false pos = rw pos (grind_qf)
+
+pub size : (x : ℕ) → valid x ≡ true →
+    (wide x ≡ count x * 16) × (16 ≤ wide x) × (wide x ≤ 2147483647) ×
+    (holds (cmp (wide x) 1) 8 ≡ true)
+size x ok =
+    let pos : leb H (x % D * D) ≡ false = grind_qf in
+    rw pos (grind_qf, grind_qf, grind_qf, grind_qf)
+
+-- CMN X0,#4096 followed by CSEL ... HI drops just -4095..-1.
+-- A zero address is rejected separately by CBZ.
+abbrev pub failed : ℕ → Bool
+failed x = holds (arithmetic H x 4096 false) 8
+
+pub mmap_result : (x : ℕ) → x < W → failed x ≡ leb (W - 4095) x
+mmap_result x word = grind_qf
+
+pub mapped : (x : ℕ) → 0 < x → x < W - 4095 →
+    (cond (failed x) 0 x ≡ x) × (eqb (cond (failed x) 0 x) 0 ≡ false)
+mapped x pos ok = rw (mmap_result x (omega)) (grind_qf, grind_qf)
+
+pub error : (x : ℕ) → W - 4095 ≤ x → x < W → cond (failed x) 0 x ≡ 0
+error x low word = rw (mmap_result x word) (grind_qf)

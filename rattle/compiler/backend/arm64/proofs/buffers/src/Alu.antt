@@ -1,0 +1,36 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Scalar extension for the count guards. Every word is fetched from
+-- the attested adapter symbol, including before and after each branch.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌%◌
+from native.Bool use eqb, leb
+from std.Bool use cond, not, ◌&&◌
+from A64.Word use wrap
+from A64.Script use bias
+from A64.Decode use matches, rm, rn, rd
+from A64.Machine use State, Result, Next, Fault, assign, read, base_reg
+from A64Adapters.Image use image, span
+from A64Adapters.Motion use base, instr
+from A64Adapters.Packed use D
+from A64Buffers.Count use sx32, asr28
+
+abbrev pub step : State → Result
+step s =
+    let w = image (s.pc - bias) in
+    let n = rn w in
+    let x = read s.r n in
+    let d = rd w in
+    let y = read s.r (rm w) in
+    cond (leb base s.pc && leb (s.pc + 4) (base + span) && eqb (s.pc % 4) 0)
+      (cond (matches w 0xffe0fc00 0x8b20c000 && not (eqb d 31))
+            (Next (assign s d (wrap (base_reg s n + sx32 y))))
+      (cond (matches w 0xfffffc00 0xd3607c00) (Next (assign s d (x % D * D)))
+      (cond (matches w 0xfffffc00 0x935cfc00) (Next (assign s d (asr28 x))) (instr s))))
+      Fault
+
+abbrev pub iterate : ℕ → Result → Result
+iterate zero r = r
+iterate (suc i) (Next s) = iterate i (step s)
+iterate (suc i) _ = Fault
+
+abbrev pub run : ℕ → State → Result
+run n t = iterate n (Next t)

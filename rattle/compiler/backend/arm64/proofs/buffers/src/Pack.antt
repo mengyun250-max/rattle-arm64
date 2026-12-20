@@ -1,0 +1,78 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Drop the four padding bytes of a natural event. LDUR and LDR read
+-- the event flag and data, respectively, in separate transactions.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌
+from native.Bool use ltb
+from std.Bool use cond
+from std.Logic use ◌⊎◌, inl, inr
+from std.Path use refl, ap, ◌≡◌, ◌∙◌
+from A64.Machine use Bank
+from A64.Byte use get
+from A64Buffers.Bytes use Words, Outside, load, save, bounded, keep, copied, same, other_cell
+
+abbrev pub flags : Bank → ℕ → ℕ → Bank
+flags mem src dst = save mem dst 4 (load mem src 4)
+
+abbrev pub pack : Bank → ℕ → ℕ → Bank
+pack mem src dst =
+    let m = flags mem src dst in
+    save m (dst + 4) 8 (load m (src + 8) 8)
+
+abbrev pub Apart : ℕ → ℕ → ℕ → Type 0
+Apart src dst n = (src + 16 * n ≤ dst) ⊎ (dst + 12 * n ≤ src)
+
+abbrev pub location : ℕ → ℕ → ℕ
+location src i = cond (ltb i 4) (src + i) (src + 8 + (i - 4))
+
+pub fits : (mem : Bank) (src dst : ℕ) → Words mem → Words (pack mem src dst)
+fits mem src dst ok =
+    let m = flags mem src dst in
+    bounded m (dst + 4) 8 (load m (src + 8) 8) (bounded mem dst 4 (load mem src 4) ok)
+
+pub outside : (mem : Bank) (src dst a : ℕ) → Outside dst 12 a →
+    get (pack mem src dst) a ≡ get mem a
+outside mem src dst a (inl before) =
+    let m = flags mem src dst in
+    keep m (dst + 4) 8 (load m (src + 8) 8) a (inl (omega)) ∙
+        keep mem dst 4 (load mem src 4) a (inl before)
+outside mem src dst a (inr after) =
+    let m = flags mem src dst in
+    keep m (dst + 4) 8 (load m (src + 8) 8) a (inr (omega)) ∙
+        keep mem dst 4 (load mem src 4) a (inr (omega))
+
+pub cells : (mem : Bank) (src dst a : ℕ) → (a + 8 ≤ dst) ⊎ (dst + 12 ≤ a) →
+    pack mem src dst a ≡ mem a
+cells mem src dst a (inl before) =
+    let m = flags mem src dst in
+    other_cell m (dst + 4) 8 (load m (src + 8) 8) a (inl (omega)) ∙
+        other_cell mem dst 4 (load mem src 4) a (inl before)
+cells mem src dst a (inr after) =
+    let m = flags mem src dst in
+    other_cell m (dst + 4) 8 (load m (src + 8) 8) a (inr (omega)) ∙
+        other_cell mem dst 4 (load mem src 4) a (inr (omega))
+
+pub field : (mem : Bank) (src dst i : ℕ) → Words mem → Apart src dst 1 → i < 12 →
+    get (pack mem src dst) (dst + i) ≡ get mem (location src i)
+field mem src dst i ok separate small =
+    let cases : (i < 4) ⊎ (4 ≤ i) = omega in
+    split cases
+  where
+    m : Bank
+    m = flags mem src dst
+
+    untouched : Outside dst 4 (src + 8 + (i - 4))
+    untouched = elim separate [
+        inl low ↦ inl (omega)
+      | inr high ↦ inr (omega) ]
+
+    split : (i < 4) ⊎ (4 ≤ i) → get (pack mem src dst) (dst + i) ≡ get mem (location src i)
+    split (inl low) =
+        let addr : location src i ≡ src + i = grind_qf in
+        rw addr (keep m (dst + 4) 8 (load m (src + 8) 8) (dst + i) (inl (omega)) ∙
+            copied mem mem dst src 4 i ok low)
+    split (inr high) =
+        let addr : location src i ≡ src + 8 + (i - 4) = grind_qf in
+        let dest : dst + i ≡ dst + 4 + (i - 4) = omega in
+        let fit = bounded mem dst 4 (load mem src 4) ok in
+        rw (addr, dest) (copied m m (dst + 4) (src + 8) 8 (i - 4) fit (omega) ∙
+            keep mem dst 4 (load mem src 4) (src + 8 + (i - 4)) untouched)

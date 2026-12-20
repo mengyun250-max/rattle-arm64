@@ -1,0 +1,40 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The munmap result is discarded. X11 carries the original wait
+-- reply both on the no-event path and after a successful copy.
+from Prim.Native.Nat use ℕ, ◌+◌
+from std.Path use refl, ◌≡◌
+from A64.Word use wrap
+from A64.Flags use Flags
+from A64.Machine use Bank, State, Next, Svc
+from A64Adapters.Branch use state
+from A64Adapters.Motion use base, stopped, run, response
+from A64Adapters.Routes use registers
+from A64Buffers.Wait use Way, at_pc, epoll_wait_way, epoll_pwait_way, epoll_pwait2_way
+
+abbrev pub unmap : State → Way → State
+unmap s q = stopped (at_pc s q.free) 8
+
+abbrev pub Cleanup : State → Way → Type 0
+Cleanup s q =
+    let k = unmap s q in
+    (run 8 (at_pc s q.free) ≡ Svc 0 k) × (k.pc ≡ base + q.munmap_pc) ×
+    (k.r 8 ≡ 215) ×
+    (registers k ≡ (s.r q.pointer_reg, s.r q.length_reg, 0, 0, 0, 0)) ×
+    (k.mem ≡ s.mem) × (k.sp ≡ s.sp) × (k.r 18 ≡ s.r 18) × (k.r 30 ≡ s.r 30) ×
+    ((raw : ℕ) (mem : Bank) (f : Flags) →
+        let a = response k raw mem f in
+        let u = state a (run 4 a) in
+        (run 4 a ≡ Next u) × (u.pc ≡ s.r 30) × (u.sp ≡ wrap (s.sp + 32)) ×
+        (u.r 0 ≡ s.r 11) × (u.r 18 ≡ s.r 18) × (u.mem ≡ mem))
+
+pub epoll_wait : (s : State) → Cleanup s epoll_wait_way
+epoll_wait s = (refl, refl, refl, refl, refl, refl, refl, refl,
+    λ raw mem f. (refl, refl, refl, refl, refl, refl))
+
+pub epoll_pwait : (s : State) → Cleanup s epoll_pwait_way
+epoll_pwait s = (refl, refl, refl, refl, refl, refl, refl, refl,
+    λ raw mem f. (refl, refl, refl, refl, refl, refl))
+
+pub epoll_pwait2 : (s : State) → Cleanup s epoll_pwait2_way
+epoll_pwait2 s = (refl, refl, refl, refl, refl, refl, refl, refl,
+    λ raw mem f. (refl, refl, refl, refl, refl, refl))

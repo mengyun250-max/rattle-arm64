@@ -1,0 +1,101 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- CMN / CSEL / CBZ after anonymous mmap, then the actual epoll SVC.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.Bool use eqb
+from std.Bool use true, false, beq, cond
+from std.Path use refl, ap, ◌≡◌, ◌∙◌
+from A64.Word use W
+from A64.Machine use State, Bank, Next, Result, Svc, put
+from A64.Flags use Flags
+from A64Adapters.Motion use base, response, entry, run, stopped
+from A64Adapters.Routes use Args, registers
+from A64Adapters.Branch use state, Finish
+from A64Adapters.Event use scratch
+from A64Buffers.Count use failed, error, wide
+from A64Buffers.Wait use Way, mapped, epoll_wait_way, epoll_pwait_way, epoll_pwait2_way
+use A64Buffers.Count as C
+
+abbrev pub branch : State → Way → ℕ → State
+branch s q ptr =
+    let a = state s (run 1 s) in
+    record a { r = put a.r q.pointer_reg ptr; pc =
+        cond (beq true (eqb ptr 0)) (base + 0xbe8) (base + q.mmap_pc + 16) }
+
+abbrev pub begin : State → Way → ℕ → State
+begin s q ptr = record (branch s q ptr) { pc = base + q.mmap_pc + 16 }
+
+abbrev pub wait : State → Way → ℕ → State
+wait s q ptr = stopped (begin s q ptr) 8
+
+abbrev pub args : State → Way → ℕ → Args
+args t q ptr = (t.r 0, ptr, t.r 2, t.r 3,
+    cond (eqb q.model 232) 0 (t.r 4), cond (eqb q.model 232) 8 (t.r 5))
+
+abbrev pub Waiting : State → Way → State → ℕ → Type 0
+Waiting t q s ptr =
+    let k = wait s q ptr in
+    (run 3 s ≡ Next (begin s q ptr)) ×
+    (run 8 (begin s q ptr) ≡ Svc 0 k) × (k.pc ≡ base + q.wait_pc) ×
+    (k.r 8 ≡ q.wait_no) × (registers k ≡ args t q ptr) ×
+    (k.r 9 ≡ t.r 1) × (k.r q.length_reg ≡ wide (t.r 2)) ×
+    (k.r q.pointer_reg ≡ ptr) × (k.sp ≡ scratch t) × (k.mem ≡ s.mem) ×
+    (k.r 18 ≡ t.r 18) × (k.r 30 ≡ t.r 30)
+
+abbrev pub Failure : State → Way → State → Type 0
+Failure t q s = (run 3 s ≡ Next (branch s q 0)) ×
+    Finish t (branch s q 0) 5 (W - 12) s.mem
+
+abbrev pub Route : State → Way → Type 0
+Route t q = (raw : ℕ) (mem : Bank) (f : Flags) →
+    let s = response (mapped t q) raw mem f in
+    (raw ≡ 0 → Failure t q s) ×
+    (W - 4095 ≤ raw → raw < W → Failure t q s) ×
+    (0 < raw → raw < W - 4095 → Waiting t q s raw)
+
+pub reach : (s : State) (q : Way) (ptr : ℕ) → 0 < ptr → ptr < W - 4095 →
+    Next (branch s q (cond (failed ptr) 0 ptr)) ≡ Next (begin s q ptr)
+reach s q ptr pos ok =
+    let alloc = C.mapped ptr pos ok in
+    let taken : beq true (eqb ptr 0) ≡ false = grind_qf in
+    ap (λ p. Next (branch s q p)) alloc.0 ∙
+        ap (λ bit. Next (record (branch s q ptr) {
+            pc = cond bit (base + 0xbe8) (base + q.mmap_pc + 16) })) taken
+
+pub epoll_wait : (z : State) (lr : ℕ) → Route (entry z epoll_wait_way.model lr) epoll_wait_way
+epoll_wait z lr raw mem f =
+    let q = epoll_wait_way in
+    let t = entry z q.model lr in
+    let s = response (mapped t q) raw mem f in
+    let jump : ℕ → Result = λ p. Next (branch s q p) in
+    ((λ null.
+        let zero : cond (failed raw) 0 raw ≡ 0 = rw null refl in
+        (ap jump zero, (refl, refl, refl, refl, refl, refl))),
+     (λ low word. (ap jump (error raw low word), (refl, refl, refl, refl, refl, refl))),
+     λ pos hi. (reach s q raw pos hi, refl, refl, refl, refl, refl, refl, refl,
+        refl, refl, refl, refl))
+
+pub epoll_pwait : (z : State) (lr : ℕ) → Route (entry z epoll_pwait_way.model lr) epoll_pwait_way
+epoll_pwait z lr raw mem f =
+    let q = epoll_pwait_way in
+    let t = entry z q.model lr in
+    let s = response (mapped t q) raw mem f in
+    let jump : ℕ → Result = λ p. Next (branch s q p) in
+    ((λ null.
+        let zero : cond (failed raw) 0 raw ≡ 0 = rw null refl in
+        (ap jump zero, (refl, refl, refl, refl, refl, refl))),
+     (λ low word. (ap jump (error raw low word), (refl, refl, refl, refl, refl, refl))),
+     λ pos hi. (reach s q raw pos hi, refl, refl, refl, refl, refl, refl, refl,
+        refl, refl, refl, refl))
+
+pub epoll_pwait2 : (z : State) (lr : ℕ) → Route (entry z epoll_pwait2_way.model lr) epoll_pwait2_way
+epoll_pwait2 z lr raw mem f =
+    let q = epoll_pwait2_way in
+    let t = entry z q.model lr in
+    let s = response (mapped t q) raw mem f in
+    let jump : ℕ → Result = λ p. Next (branch s q p) in
+    ((λ null.
+        let zero : cond (failed raw) 0 raw ≡ 0 = rw null refl in
+        (ap jump zero, (refl, refl, refl, refl, refl, refl))),
+     (λ low word. (ap jump (error raw low word), (refl, refl, refl, refl, refl, refl))),
+     λ pos hi. (reach s q raw pos hi, refl, refl, refl, refl, refl, refl, refl,
+        refl, refl, refl, refl))

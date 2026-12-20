@@ -1,0 +1,168 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The count check precedes the pointer check. Short paths contain
+-- no SVC, not even an attempt to allocate a temporary event vector.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌<◌
+from native.Bool use eqb
+from std.Bool use Bool, true, false, cond, beq, not
+from std.Path use refl, ap, ◌≡◌, ◌∙◌
+from A64.Word use W
+from A64.Flags use holds, cmp
+from A64.Machine use State, Result, Next, Svc
+from A64Adapters.Motion use entry, trap, base
+from A64Adapters.Branch use state, Finish
+from A64Adapters.Routes use registers
+from A64Adapters.Event use scratch
+from A64Buffers.Alu use run
+from A64Buffers.Count use valid, guard, reject, count, wide, size
+
+pub record Way : Type 0 where
+    pub model : ℕ
+    pub steps : ℕ
+    pub check : ℕ
+    pub mmap_pc : ℕ
+    pub length_reg : ℕ
+    pub pointer_reg : ℕ
+    pub wait_pc : ℕ
+    pub wait_no : ℕ
+    pub free : ℕ
+    pub munmap_pc : ℕ
+    pub loop : ℕ
+
+abbrev pub epoll_wait_way : Way
+epoll_wait_way = record {
+    model = 232; steps = 25; check = 0xf8; mmap_pc = 0x128; length_reg = 14; pointer_reg = 15;
+    wait_pc = 0x154; wait_no = 22; free = 0x188; munmap_pc = 0x1a4; loop = 0x170
+}
+
+abbrev pub epoll_pwait_way : Way
+epoll_pwait_way = record {
+    model = 281; steps = 24; check = 0x4fc; mmap_pc = 0x52c; length_reg = 16; pointer_reg = 17;
+    wait_pc = 0x558; wait_no = 22; free = 0x58c; munmap_pc = 0x5a8; loop = 0x574
+}
+
+abbrev pub epoll_pwait2_way : Way
+epoll_pwait2_way = record {
+    model = 441; steps = 26; check = 0x22c; mmap_pc = 0x25c; length_reg = 16; pointer_reg = 17;
+    wait_pc = 0x288; wait_no = 441; free = 0x2bc; munmap_pc = 0x2d8; loop = 0x2a4
+}
+
+abbrev pub at_pc : State → ℕ → State
+at_pc s a = record s { pc = base + a }
+
+abbrev pub checked : State → Way → State
+checked t q = state t (run q.steps t)
+
+abbrev pub pointer : State → Way → State
+pointer t q = at_pc (checked t q) (q.check + 4)
+
+abbrev pub begin_map : State → Way → State
+begin_map t q = at_pc (checked t q) (q.check + 8)
+
+abbrev pub mapped : State → Way → State
+mapped t q =
+    let s = begin_map t q in
+    trap s (run 11 s)
+
+abbrev pub Request : State → Way → Type 0
+Request t q =
+    let k = mapped t q in
+    let n = count (t.r 2) * 16 in
+    (run 11 (begin_map t q) ≡ Svc 0 k) × (k.pc ≡ base + q.mmap_pc) × (k.r 8 ≡ 222) ×
+    (registers k ≡ (0, n, 3, 34, W - 1, 0)) × (k.r q.length_reg ≡ n) ×
+    (k.sp ≡ scratch t) × (k.mem ≡ t.mem) × (k.r 18 ≡ t.r 18) × (k.r 30 ≡ t.r 30)
+
+abbrev pub Start : State → Way → Type 0
+Start t q =
+    let s = checked t q in
+    let x = t.r 2 in
+    let p = t.r 1 in
+    (run q.steps t ≡ Next s) × (s.pc ≡ base + q.check) ×
+    (valid x ≡ false →
+        (run 1 s ≡ Next (at_pc s 0xb08)) × Finish t (at_pc s 0xb08) 5 (W - 22) t.mem) ×
+    (valid x ≡ true →
+        (run 1 s ≡ Next (pointer t q)) ×
+        (p ≡ 0 → (run 1 (pointer t q) ≡ Next (at_pc s 0xb10)) ×
+            Finish t (at_pc s 0xb10) 5 (W - 14) t.mem) ×
+        (0 < p → (run 1 (pointer t q) ≡ Next (begin_map t q)) × Request t q))
+
+abbrev pub branch : State → ℕ → ℕ → Bool → Result
+branch s yes_pc no_pc b = Next (record s { pc = cond b (base + yes_pc) (base + no_pc) })
+
+pub bytes : (x : ℕ) → valid x ≡ true →
+    cond (holds (cmp (wide x) 1) 8) (wide x) 1 ≡ count x * 16
+bytes x ok = rw ((size x ok).3) (size x ok).0
+
+pub epoll_wait : (z : State) (lr : ℕ) → Start (entry z epoll_wait_way.model lr) epoll_wait_way
+epoll_wait z lr =
+    let q = epoll_wait_way in
+    let t = entry z q.model lr in
+    let s = checked t q in
+    let x = z.r 2 in
+    let p = z.r 1 in
+    let first = branch s 0xb08 (q.check + 4) in
+    let second = branch s 0xb10 (q.check + 8) in
+    (refl, refl,
+     (λ invalid.
+        let fail : reject x ≡ true = guard x ∙ ap not invalid in
+        (ap first fail, (refl, refl, refl, refl, refl, refl))),
+     λ ok.
+        let pass : reject x ≡ false = guard x ∙ ap not ok in
+        (ap first pass,
+         (λ null.
+            let skip : beq true (eqb p 0) ≡ true = rw null refl in
+            (ap second skip, (refl, refl, refl, refl, refl, refl))),
+         λ pos.
+            let use_ptr : beq true (eqb p 0) ≡ false = grind_qf in
+            (ap second use_ptr, (refl, refl, refl,
+                ap (λ n. (0, n, 3, 34, W - 1, 0)) (bytes x ok), (size x ok).0,
+                refl, refl, refl, refl))))
+
+pub epoll_pwait : (z : State) (lr : ℕ) → Start (entry z epoll_pwait_way.model lr) epoll_pwait_way
+epoll_pwait z lr =
+    let q = epoll_pwait_way in
+    let t = entry z q.model lr in
+    let s = checked t q in
+    let x = z.r 2 in
+    let p = z.r 1 in
+    let first = branch s 0xb08 (q.check + 4) in
+    let second = branch s 0xb10 (q.check + 8) in
+    (refl, refl,
+     (λ invalid.
+        let fail : reject x ≡ true = guard x ∙ ap not invalid in
+        (ap first fail, (refl, refl, refl, refl, refl, refl))),
+     λ ok.
+        let pass : reject x ≡ false = guard x ∙ ap not ok in
+        (ap first pass,
+         (λ null.
+            let skip : beq true (eqb p 0) ≡ true = rw null refl in
+            (ap second skip, (refl, refl, refl, refl, refl, refl))),
+         λ pos.
+            let use_ptr : beq true (eqb p 0) ≡ false = grind_qf in
+            (ap second use_ptr, (refl, refl, refl,
+                ap (λ n. (0, n, 3, 34, W - 1, 0)) (bytes x ok), (size x ok).0,
+                refl, refl, refl, refl))))
+
+pub epoll_pwait2 : (z : State) (lr : ℕ) → Start (entry z epoll_pwait2_way.model lr) epoll_pwait2_way
+epoll_pwait2 z lr =
+    let q = epoll_pwait2_way in
+    let t = entry z q.model lr in
+    let s = checked t q in
+    let x = z.r 2 in
+    let p = z.r 1 in
+    let first = branch s 0xb08 (q.check + 4) in
+    let second = branch s 0xb10 (q.check + 8) in
+    (refl, refl,
+     (λ invalid.
+        let fail : reject x ≡ true = guard x ∙ ap not invalid in
+        (ap first fail, (refl, refl, refl, refl, refl, refl))),
+     λ ok.
+        let pass : reject x ≡ false = guard x ∙ ap not ok in
+        (ap first pass,
+         (λ null.
+            let skip : beq true (eqb p 0) ≡ true = rw null refl in
+            (ap second skip, (refl, refl, refl, refl, refl, refl))),
+         λ pos.
+            let use_ptr : beq true (eqb p 0) ≡ false = grind_qf in
+            (ap second use_ptr, (refl, refl, refl,
+                ap (λ n. (0, n, 3, 34, W - 1, 0)) (bytes x ok), (size x ok).0,
+                refl, refl, refl, refl))))
