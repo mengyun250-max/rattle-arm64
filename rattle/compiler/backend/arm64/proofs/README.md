@@ -114,7 +114,7 @@
 python3 tests/arm64_elf/machine.py --case all --sdk "$SDK" --report arm64.json
 ```
 
-第二版复验包内提供三份固定程序、一个字节返回程序、两个取小再选择的程序、九组常量的程序及对应的 MIR 输入。
+第三版复验包内提供三份固定程序、一个字节返回程序、两个取小再选择的程序、九组常量的程序、全运行时入口样例及各证明所需的 MIR 输入。
 以下命令只读取程序文件。检查器使用解包后 SDK 中的 `bin/antt`。
 
 ```sh
@@ -177,6 +177,82 @@ done
 "$SDK/bin/rattle" mir --crate-name core "${common[@]}" \
     --output mir/core.mir library/core/src/lib.rt
 ```
+
+## 从运行时符号检查系统调用
+
+第三版证明使用 0.19.2 SDK。`--case syscalls` 检查 [Rattle 运行时](../../runtime/src/arm64_linux.rt) 生成的入口。
+`--case adapters` 还深入 [兼容适配器](../../runtime/arm64_linux/compat.c) 的 16 条路径。
+二者都只读取目标 ELF。用 `--sdk "$SDK"` 替换 `--elf elf/syscalls` 时会先调用 SDK，
+以 `--incremental` 链接原有合约样例。这个链接模式保留全部运行时入口，无需让程序实际发出每种系统调用。
+
+```sh
+export ANTT="$SDK/bin/antt"
+python3 tests/arm64_elf/machine.py --case syscalls --elf elf/syscalls --report calls.json
+python3 tests/arm64_elf/machine.py --case adapters --elf elf/syscalls --report adapters.json
+```
+
+普通链接会裁去未使用的入口。检查 Sculta-Rattle `e231cde` 这份实际 CLI 可按名称选取保留的两个入口。
+
+```sh
+python3 tests/arm64_elf/machine.py --case syscalls --elf "$APP" \
+    --call write --call exit_group --report app-calls.json
+```
+
+[读取器](../../../../tests/arm64_elf/runtime_calls.py)从 [calls.rt](../../runtime/src/calls.rt)
+读取名称、原模型号和参数宽度掩码，再从 [numbers.rt](../../runtime/src/arm64_linux/numbers.rt)
+读取目标号或兼容分派标记。两表按哈希锁定。301 个名称中有别名，共用 212 个原模型号。
+期望值独立于指令，地址和长度取自 ELF 符号表。检查拒绝缺失、重复、交叠或超出可执行节的函数。
+AnTT 复核每个入口的所有机器字、对齐、长度和可执行段范围。符号解析和元数据提取仍需信任读取器，
+未证明表中每个编号与所有版本的 Android 内核相符。
+
+### 两种入口
+
+| 入口 | 数量 | 指令位置 | 形式化结论 |
+| --- | ---: | ---: | --- |
+| [直接调用](syscalls/src/Direct.antt) | 248 | 1,972 | 六个参数、`x8` 中的目标号、`SVC #0`、约定返回后的三条指令与原始结果 |
+| [兼容调用](syscalls/src/Dispatch.antt) | 53 | 1,194 | 保存现场、`x6` 中的原模型号、实际 `BL` 目标、适配器按约定返回时恢复现场 |
+
+[Arguments.narrow](syscalls/src/Arguments.antt) 证明对任意掩码，按升序只处理 `x0` 至 `x5`。
+第 `i` 位为 1 时，`MOV Wi,Wi` 清除该寄存器的高 32 位。高于六个参数的掩码位不产生额外机器指令。
+直接调用不假设内核会返回。若返回到下一条指令且保持 SP 和 `x1` 至 `x30`，返回原值经 `x0` 转到 `x6`，
+`x0` 恢复为处理过宽度的第一个参数，保留内核应答时的内存和条件码。定理允许错误返回。
+
+兼容调用以小端、SIMD 可用、SP 对齐到 16 字节、有 192 字节可用栈帧为前提。
+[Frame](syscalls/src/Frame.antt) 对固定的九条保存指令和十条返回指令解释通用寄存器及向量寄存器。
+[Slices](syscalls/src/Slices.antt) 证明每一步的 PC 在同一映像中取得相应机器字。
+[Stack](syscalls/src/Stack.antt) 与 [Spill](syscalls/src/Spill.antt) 检查 24 个八字节单元的权限及内容。
+若适配器返回到链接地址，保持帧底 SP、`x18` 和 23 个有效栈单元，偏移 56 处的填充及帧外内存可以改变。
+[Restore](syscalls/src/Restore.antt) 证明返回值到达 `x6`，恢复原 SP、返回地址、
+`x29`、`x30`、缩窄后的 `x0`、`x1`、`x2`、`x4`、`x5` 和 `Q0` 至 `Q7`。不要求恢复 `x3`。
+
+### 深入适配器的 16 条路径
+
+[Link](adapters/src/Link.antt) 连接同一 ELF 内的入口和 `__a64_compat`。
+[Motion](adapters/src/Motion.antt) 限定每步取指在实际函数体内，另支持两种用来移位标志的 `UBFIZ`。
+[Routes](adapters/src/Routes.antt) 对任意参数寄存器检查调用号及六个参数，包含清零的未用参数。
+[Bridge](adapters/src/Bridge.antt) 证明内核按约定应答后，适配器的三条收尾指令满足外层返回条件。
+
+| 原调用 | 送给内核的 ARM64 调用号 |
+| --- | --- |
+| `pipe`、`eventfd`、`inotify_init`、`getpgrp` | 59、19、26、155 |
+| `access`、`mkdir`、`rename`、`link`、`symlink`、`readlink` | 48、34、38、37、36、78 |
+| `mknod`、`chmod` | 33、53 |
+| `unlink`、`rmdir` | 35，第三个参数分别为 0 和 512 |
+| `chown`、`lchown` | 54，第五个参数分别为 0 和 256 |
+
+本版适配器长 3,192 字节。进入适配器至发出请求共 25 至 29 步。证明采用加载偏移 `0x4000`，
+在外层 192 字节之外另需 32 字节栈空间。若内核应答，PC 前进四字节，`x0`、内存和标志可变，
+其余寄存器、SP 和帧中有效单元保持。剩余 37 个兼容入口只验证到适配器调用和条件返回。
+没有执行或证明内核，也没有证明应用一定调用这些入口。
+
+`--negative` 在整表检查中改变参数宽度、调用号、恢复来源、适配器分支及向量目标。
+在适配器检查中，改 `pipe` 调用号应只使 `pipe` 失败，把共用的移位量 9 改成 8 应只使 `rmdir` 失败。
+报告保存在 `arm64_syscalls` 和 `arm64_adapters` 下。两类输入的整文件 SHA-256 应一致。
+复验依赖同一编译器版本和元数据。寄存器对与位域指令参考
+[STP SIMD](https://www.scs.stanford.edu/~zyedidia/arm64/stp_fpsimd.html)、
+[LDP SIMD](https://www.scs.stanford.edu/~zyedidia/arm64/ldp_fpsimd.html)、
+[LDP](https://www.scs.stanford.edu/~zyedidia/arm64/ldp_gen.html) 和
+[UBFIZ](https://www.scs.stanford.edu/~zyedidia/arm64/ubfiz_ubfm.html)。
 
 ## 复验其他应用从入口到 main 的路径
 
