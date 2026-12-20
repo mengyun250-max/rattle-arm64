@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: Apache-2.0
+use core::intrinsics::{abs, ceil, copy_sign, floor, mul_add, round, round_ties_even, sqrt, trunc};
+
+fn main() -> u8 {
+    let x = -2.5f64;
+    if floor(x) != -3.0 || ceil(x) != -2.0 || trunc(x) != -2.0 { return 1; }
+    if round(x) != -3.0 || round_ties_even(x) != -2.0 { return 2; }
+    if round(2.5f32) != 3.0 || round_ties_even(2.5f32) != 2.0 { return 3; }
+    if copy_sign(3.0f32, -0.0f32) != -3.0 || copy_sign(x, 1.0) != 2.5 { return 4; }
+    // The exact square is one more than the nearest representable double.
+    let a = 134217729.0f64;
+    if mul_add(a, a, -18014398777917440.0) != 1.0 { return 5; }
+    if mul_add(2.0f32, 0.5, 0.25) != 1.25 { return 6; }
+    (sqrt(256.0f64) + abs(-8.0f64)) as u8
+}

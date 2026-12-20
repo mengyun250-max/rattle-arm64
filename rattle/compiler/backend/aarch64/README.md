@@ -47,7 +47,8 @@ If you move the binary, set `RATTLE_A64_ROOT` to this directory.
   aggregate returns. The bridge uses RattleLanguage.Layout to choose field
   offsets. Cross-function aggregate transfers use a private by-address ABI,
   with a result area in x8. They are internal calls only.
-- Scalar f32 and f64 arithmetic, comparisons, exact numeric conversions and
+- Scalar f32 and f64 arithmetic, comparisons, exact numeric conversions,
+  fused multiply-add, five rounding operations, sign copying, square root and
   mixed integer/floating-point function calls. See [geometry.rt](examples/geometry.rt).
   Unsupported operators such as floating remainder are rejected.
 - Dynamic byte copies with overlap, nonoverlapping copies, fills and comparisons.

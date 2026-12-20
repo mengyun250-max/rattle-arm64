@@ -66,3 +66,4 @@ check plainunit 0
 printf 'Test\n' | cmp - "$work/plainunit.out"
 check repeat 129
 check bulk 22
+check rounding 24

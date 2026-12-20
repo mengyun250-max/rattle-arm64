@@ -43,18 +43,45 @@ pub fn unary(a: &mut Assembler, trap: Label, t: Ty, op: u64) -> Res<()> {
         2 => 0x1e214210,  // fneg
         13 => 0x1e20c210, // fabs
         14 => 0x1e21c210, // fsqrt
+        23 => 0x1e254210, // frintm
+        24 => 0x1e24c210, // frintp
+        25 => 0x1e25c210, // frintz
+        26 => 0x1e264210, // frinta
+        27 => 0x1e244210, // frintn
         _ => return Err(format!("unsupported floating unary {op}")),
     };
     a.emit(instr | width(t));
-    if op == 14 {
+    if matches!(op, 14 | 23..=27) {
         reject_nan(a, trap, t);
     }
+    from_fp(a, t, 9, 16);
+    Ok(())
+}
+pub fn fused(a: &mut Assembler, trap: Label, t: Ty) -> Res<()> {
+    if !t.float() {
+        return Err("expected floating mul_add".into());
+    }
+    to_fp(a, t, 16, 9);
+    to_fp(a, t, 17, 10);
+    to_fp(a, t, 18, 11);
+    a.emit(0x1f114a10 | width(t)); // fmadd v16,v16,v17,v18
+    reject_nan(a, trap, t);
     from_fp(a, t, 9, 16);
     Ok(())
 }
 pub fn binary(a: &mut Assembler, trap: Label, t: Ty, op: u64, mode: u64) -> Res<()> {
     if !matches!(mode, 0 | 3) {
         return Err(format!("invalid floating mode {mode}"));
+    }
+    if op == 21 {
+        // Keep the sign of x10. BFXIL replaces just the magnitude.
+        a.emit(if t.bits() == 64 {
+            0xb340f92a
+        } else {
+            0x3300792a
+        });
+        a.emit(0xaa0a03e9); // mov x9,x10
+        return Ok(());
     }
     let w = width(t);
     to_fp(a, t, 16, 9);

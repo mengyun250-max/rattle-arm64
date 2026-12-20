@@ -308,6 +308,13 @@ impl Lower<'_> {
                 Self::require(dst, if (11..=16).contains(&op) { Ty(1) } else { t })?;
                 self.binary(op, mode, t)?;
             }
+            Expr::Fused(t, x, y, z) => {
+                Self::require(dst, t)?;
+                Self::require(self.arg(x, 9)?, t)?;
+                Self::require(self.arg(y, 10)?, t)?;
+                Self::require(self.arg(z, 11)?, t)?;
+                fp::fused(self.a, self.trap, t)?;
+            }
             Expr::Cast(kind, src, to, x) => {
                 Self::require(self.arg(x, 9)?, src)?;
                 Self::require(to, dst)?;

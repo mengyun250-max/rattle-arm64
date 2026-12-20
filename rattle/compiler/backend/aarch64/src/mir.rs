@@ -58,6 +58,7 @@ pub enum Expr {
     Use(Arg),
     Unary(u64, Ty, Arg),
     Binary(u64, u64, Ty, Arg, Arg),
+    Fused(Ty, Arg, Arg, Arg),
     Cast(u64, Ty, Ty, Arg),
     Size(Ty, bool),
     Load(Place),
@@ -206,7 +207,7 @@ impl Reader<'_> {
     fn expr(&mut self) -> Res<Expr> {
         Ok(match self.n()? {
             1 => Expr::Use(self.arg()?),
-            t @ (2 | 3 | 13 | 14) => Expr::Unary(t, self.ty()?, self.arg()?),
+            t @ (2 | 3 | 13 | 14 | 23..=27) => Expr::Unary(t, self.ty()?, self.arg()?),
             4 => Expr::Binary(self.n()?, self.n()?, self.ty()?, self.arg()?, self.arg()?),
             t @ (5..=7 | 15) => Expr::Cast(t, self.ty()?, self.ty()?, self.arg()?),
             t @ (8 | 9) => Expr::Size(self.ty()?, t == 9),
@@ -226,6 +227,7 @@ impl Reader<'_> {
             20 => Expr::Addr(self.arg()?),
             21 => Expr::WithAddr(self.arg()?, self.arg()?),
             22 => Expr::Repeat(self.ty()?, self.arg()?),
+            28 => Expr::Fused(self.ty()?, self.arg()?, self.arg()?, self.arg()?),
             t => return Err(format!("unsupported MIR rvalue {t}")),
         })
     }

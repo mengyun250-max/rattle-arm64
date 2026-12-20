@@ -4,6 +4,7 @@
 from Prim.Native.Nat use Ordering
 from Prim.Native.String use String, compare
 from Rattle.base.specs.Item use input_bounds_id
+from RattleIeee.Arithmetic use Rounding
 use RattleLanguage.Syntax as M
 from RattleA64.Layout use Words, describe
 from RattleA64.Specialize use instance, index_of, reachable
@@ -93,7 +94,15 @@ mod _ (ty : M.Ty → Words) (env : Environment) (callee : M.FunctionRef → Opti
   binary (M.max m) = [ 18, mode m ]
   binary (M.minimum m) = [ 19, mode m ]
   binary (M.maximum m) = [ 20, mode m ]
+  binary M.copy_sign = [ 21, 0 ]
   binary _ = [ 999, 0 ]
+
+  abbrev rounding : Rounding → ℕ
+  rounding Rounding.toward_negative = 23
+  rounding Rounding.toward_positive = 24
+  rounding Rounding.toward_zero = 25
+  rounding Rounding.ties_away = 26
+  rounding Rounding.ties_even = 27
 
   -- Name tags only. Linux call numbers belong to machine code generation.
   abbrev system_tag : String → ℕ
@@ -150,6 +159,8 @@ mod _ (ty : M.Ty → Words) (env : Environment) (callee : M.FunctionRef → Opti
     | _ ↦ [ 999 ]
   ]
   expr (M.intrinsic (M.repeat t) [ value ]) = 22 ∷ (ty t ++ arg value)
+  expr (M.unary (M.to_whole M.strict how) t a) = rounding how ∷ (ty t ++ arg a)
+  expr (M.mul_add M.strict t a b c) = 28 ∷ (ty t ++ arg a ++ arg b ++ arg c)
   expr _ = [ 999 ]
 
   abbrev mutual
