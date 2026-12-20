@@ -268,6 +268,26 @@ library bodies. With the pinned sources, the script indexed 73 files in
 16 parser batches. It added 335 items for `limits`, 361 for `base` and
 1,576 for `syntax` to the standard 31,672 entries.
 
+Run the same script again with that directory as the base for the
+optional 0.18 compiler libraries. Each invocation creates a new index.
+
+    bash tools/compiler-index.sh --unproved "$work/compiler" "$work/support"
+    bash tests/compiler-jobs.sh "$bundle/bin/rattle-native" "$work/support"
+
+The second stage uses 19 parser batches. It appends encoding (415), pool
+(167), memo (10), stack (28), walk (123), parallel (111) and expansion
+(1,018), giving 35,816 items across 17 crates including std. The separate
+compiler index supplied in the 0.18 binary bundle already includes these
+two stages. Pass its directory as the second argument to the test.
+
+[compiler_jobs.rt](tests/indexed/compiler_jobs.rt) checks a stack, a
+distinct-value traversal, the compiler's `Numbers` encoding and a filled
+memo slot. It starts a two-thread compiler `Pool`, partitions a slice,
+maps a closure over five inputs, checks the results and shuts the pool
+down. Using 1,296 function instances, both code generators produced
+programs that exited with 57. This tests just the reachable operations
+of the six libraries. The rest of the compiler still needs porting.
+
 Run from the backend checkout using either the index above or a matching
 bundle's `compiler-index`. The following example loads `syntax` only for
 this build. It exercises upstream `trivia_len`, `first_token`, `parse_file`

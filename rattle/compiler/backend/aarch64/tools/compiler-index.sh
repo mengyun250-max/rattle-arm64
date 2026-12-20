@@ -6,13 +6,26 @@ set -euo pipefail
 shopt -s inherit_errexit
 umask 077
 if [[ $# -ne 3 || $1 != --unproved ]]; then
-    echo "usage: tools/compiler-index.sh --unproved TRUSTED_STD_INDEX NEW_DIRECTORY" >&2
+    echo "usage: tools/compiler-index.sh --unproved TRUSTED_STD_OR_SYNTAX_INDEX NEW_DIRECTORY" >&2
     exit 2
 fi
 base=$(realpath -e -- "$2")
 out=$(realpath -m -- "$3")
 if [[ -e $out || -L $out ]]; then echo "output already exists" >&2;exit 1;fi
-diff -u <(printf '%s\n' core os access heap global alloc std) "$base/crates.txt"
+std=(core os access heap global alloc std)
+syntax=(limits base syntax)
+if cmp -s <(printf '%s\n' "${std[@]}") "$base/crates.txt"; then
+    extra=0
+    names=("${syntax[@]}")
+    dirs=(limits base syntax)
+elif cmp -s <(printf '%s\n' "${std[@]}" "${syntax[@]}") "$base/crates.txt"; then
+    extra=1
+    names=(encoding pool memo stack walk parallel expansion)
+    dirs=(encoding pool base/memo base/stack base/walk pool/parallel syntax/expand)
+else
+    echo "expected a standard or syntax index" >&2
+    exit 1
+fi
 script=$(realpath -e "$0")
 tools=$(dirname "$script")
 root=$(cd "$tools/../../../.." && pwd -P)
@@ -22,7 +35,6 @@ export WORK="$out.work" JOBS=${JOBS:-1}
 INDEX_ANTT=$(realpath -e "$(command -v "${ANTT:-antt}")")
 export INDEX_ANTT ANTT="$tools/index-antt.sh" LC_ALL=C
 manifest="$WORK/compiler.crates"
-names=(limits base syntax)
 if [[ ! -d $WORK ]]; then
     mkdir -pm700 -- "$WORK"
 elif [[ ! -f $WORK/inputs.sha256 || -L $WORK ]]; then
@@ -36,7 +48,9 @@ hash=$(
             "${MAX_MACRO_DEPTH:-DEFAULT_MACRO_DEPTH}"
         sha256sum "$stage" "$here/imports" "$INDEX_ANTT" "$base"/{src/Every.antt,antt-project.json,crates.txt} bootstrap/modules.sh \
             "$tools/compact_index.py" "$tools/index-antt.sh" "$tools/extend_compiler.py" "$script"
-        find -L compiler/{limits,base,syntax}/src reference logic antt/lib -type f \
+        src=()
+        for dir in "${dirs[@]}"; do src+=("compiler/$dir/src"); done
+        find -L "${src[@]}" reference logic antt/lib -type f \
             \( -name '*.rt' -o -name '*.antt' -o -name 'antt-project.json' \) -print0 |
             sort -z | xargs -0 sha256sum
     } | sha256sum
@@ -48,11 +62,25 @@ printf '%s\n' "$hash" > "$WORK/inputs.sha256"
 # The upstream manifest is space-separated. Keep absolute paths out of
 # its fields so a checkout in a directory containing spaces still works.
 ln -sfnT "$root/compiler" "$WORK/sources"
-cat > "$manifest" <<'MANIFEST'
+if ((extra)); then
+    cat > "$manifest" <<'MANIFEST'
+encoding sources/encoding/src/lib.rt std limits base
+pool sources/pool/src/lib.rt std limits
+memo sources/base/memo/src/lib.rt std
+stack sources/base/stack/src/lib.rt std limits
+walk sources/base/walk/src/lib.rt std limits base
+parallel sources/pool/parallel/src/lib.rt std limits base pool
+expansion sources/syntax/expand/src/lib.rt std limits base encoding syntax
+MANIFEST
+else
+    cat > "$manifest" <<'MANIFEST'
 limits sources/limits/src/lib.rt std
 base sources/base/src/lib.rt std limits
 syntax sources/syntax/src/lib.rt std limits base
 MANIFEST
+fi
+# The index writer relies on the order of the manifest, including aliases.
+diff -u <(printf '%s\n' "${names[@]}") <(cut -d' ' -f1 "$manifest")
 "$root/reference/mounts/generate.sh" --check
 "$root/bootstrap/mounts/generate.sh"
 mkdir -p "$WORK/src"

@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: Apache-2.0
+// Exercise real, unmodified compiler crates against a private extended index.
+use encoding::numbers::Numbers;
+use memo::{Memo, Suits};
+use pool::{Pool, Started};
+use stack::Stack;
+use walk::Distinct;
+
+#[derive(Clone, Copy)]
+struct Answer(u32);
+
+impl Suits<u32> for Answer {
+    ghost suits = { λ key it. it.field-0 ≡ key };
+}
+
+fn main() -> u8 {
+    let mut pending = Stack::new();
+    pending.push(70001u32);
+    pending.push(4u32);
+    if pending.pop() != Some(4) || pending.pop() != Some(70001) || !pending.is_empty() { return 1; }
+    let mut visited = Distinct::new(Vec::new());
+    if !visited.add(4u32) || visited.add(4u32) || !visited.add(70001u32) { return 2; }
+    let saved = Numbers::new(Numbers::columns(visited.as_slice()));
+    if saved.len() != 2 || saved.get(0) != 4 || saved.get(1) != 70001 { return 3; }
+    let memo = Memo::new(&42u32);
+    if memo.get().is_some() || memo.fill(Answer(42)).0 != 42 || memo.get().unwrap().0 != 42 {
+        return 4;
+    }
+    let started = Started::new();
+    let pool = Pool::noting(2, &started);
+    let inputs = [1u32, 3, 10, 21, 7];
+    let groups = parallel::pieces(&inputs, 2);
+    let squares = pool.map(&inputs, |x| *x * *x);
+    let ok = pool.threads() == 2 && groups.len() == 3 && groups[2][0] == 7
+        && squares.len() == 5 && squares[0] == 1 && squares[3] == 441 && squares[4] == 49;
+    pool.end(started);
+    if ok { 57 } else { 5 }
+}

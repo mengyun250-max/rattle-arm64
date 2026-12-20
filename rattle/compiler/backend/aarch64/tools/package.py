@@ -159,8 +159,15 @@ if args.compiler_index:
     index = args.compiler_index
     names = ["limits", "base", "syntax"]
     manifest = index / "crates.txt"
-    if manifest.read_text().splitlines() != crates + names:
-        raise SystemExit("expected the same std crates followed by limits, base and syntax")
+    paths = {name: name for name in names}
+    extensions = {"encoding": "encoding", "pool": "pool", "memo": "base/memo",
+                  "stack": "base/stack", "walk": "base/walk",
+                  "parallel": "pool/parallel", "expansion": "syntax/expand"}
+    contents = manifest.read_text().splitlines()
+    if contents == crates + names + list(extensions):
+        paths.update(extensions)
+    elif contents != crates + names:
+        raise SystemExit("expected a syntax or extended compiler index built on this std index")
     # The prefix contains each original item table. The last lookup table
     # changes when the compiler crates are appended. Never transfer a
     # cached normal form between these two index namespaces.
@@ -179,8 +186,8 @@ if args.compiler_index:
     add(f"{package}/antt-project.json", compact_index.project(root / package))
     terms = library_cache(package, args.compiler_cache, size, signature)
     native_table(package, size, terms)
-    for name in names:
-        directory = f"rattle/compiler/{name}/src"
+    for path in paths.values():
+        directory = f"rattle/compiler/{path}/src"
         include_tree(root / directory, directory, lambda f: f.suffix == ".rt" or notice(f))
     optional.append("  # Optional compiler crates are in a separate trusted index.")
     optional.append('  cat compiler-index/crates.txt')
@@ -189,6 +196,13 @@ if args.compiler_index:
     optional.append('  ./bin/rattle-native --unproved --std --core-index "$PWD/compiler-index" '
                     '--extern syntax examples/indexed/compiler_syntax.rt -o ./syntax-test')
     optional.append('  ./syntax-test; echo "$?"  # 63')
+    if "parallel" in paths:
+        add("examples/indexed/compiler_jobs.rt", backend / "tests/indexed/compiler_jobs.rt")
+        optional.append('  # Run a job on the compiler\'s worker pool.')
+        optional.append('  ./bin/rattle-native --unproved --std --core-index "$PWD/compiler-index" '
+                        '--extern encoding --extern pool --extern memo --extern stack --extern walk '
+                        '--extern parallel examples/indexed/compiler_jobs.rt -o ./jobs')
+        optional.append('  ./jobs; echo "$?"  # 57')
     if args.parser:
         add("bin/rattle-parse", args.parser, True)
         optional.append('  # Fast syntax inspection of a single UTF-8 file. Does not check types or contracts.')

@@ -45,6 +45,9 @@ printf 'Rattle ARM64\n' | "$work/echo"
 报错时给出行号和字节列。此工具只解析单个文件，不展开宏，也不检查类型或契约。
 0.18 增加 [Linux 线程、独立线程局部存储和计时](rattle/compiler/backend/aarch64/README.md#linux-threads)。
 两个后端都通过原版 [tied](rattle/tests/programs/tied/src/main.rt) 的双线程测试。
+新增[向量掩码选择和数组转换](rattle/compiler/backend/aarch64/examples/lanes_select.rt)，
+可以运行[上游线程池、编码和数据结构示例](rattle/compiler/backend/aarch64/tests/indexed/compiler_jobs.rt)。
+编译器索引合计 35,816 项，按需编译的验证范围见[说明](rattle/compiler/backend/aarch64/README.md#compiler-crate-check)。
 这些检查尚未覆盖整个上游编译器。下方保留上游项目介绍。
 
 ---
