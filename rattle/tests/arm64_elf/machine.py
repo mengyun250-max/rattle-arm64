@@ -35,6 +35,37 @@ class Case:
         return self.name.capitalize() + "Image.antt"
 
 
+# Distinct instruction words on the examined wide executable paths.
+# Tables embedded next to code are read-only data, not extra instructions.
+WIDE_CODE = (
+    (0xed10, 0xed24), (0xed28, 0xed68), (0xedc0, 0xee90), (0xf120, 0xf190),
+    (0xf1d0, 0xf240), (0xf370, 0xf384), (0xf388, 0xf3c4), (0xf3d8, 0xf3f8),
+    (0xf420, 0xf434), (0xf438, 0xf480), (0xf4a0, 0xf4b8), (0xfb60, 0xfb74),
+    (0xfb78, 0xfba8), (0xfbc0, 0xfbd4), (0xfbd8, 0xfc20), (0xfc80, 0xfc94),
+    (0xfc98, 0xfcd4), (0xfd70, 0xfd84), (0xfd88, 0xfe40), (0xfe8c, 0xfe98),
+    (0x111c0, 0x111d4), (0x111d8, 0x11230), (0x11270, 0x11284), (0x11288, 0x112e0),
+    (0x11300, 0x11314), (0x11318, 0x113d8), (0x113e8, 0x11484), (0x11494, 0x114bc),
+    (0x114c0, 0x115a8), (0x115b0, 0x119b4), (0x12040, 0x1205c), (0x12060, 0x120b8),
+    (0x122a0, 0x1232c), (0x12360, 0x12390), (0x12404, 0x12410), (0x12448, 0x12488),
+    (0x12490, 0x124b8), (0x124c0, 0x125b8), (0x12600, 0x12614), (0x12620, 0x12660),
+    (0x126c8, 0x126d4), (0x12704, 0x1275c), (0x12760, 0x12770), (0x12794, 0x127d0),
+    (0x12830, 0x12840), (0x12868, 0x128a4), (0x12900, 0x129dc), (0x129e4, 0x12a00),
+    (0x12a08, 0x12a6c), (0x12a70, 0x12a90), (0x12aa8, 0x12bb4), (0x12bc0, 0x12bf0),
+    (0x12cb0, 0x12e48), (0x12e90, 0x12f10), (0x12f34, 0x12f6c), (0x12f94, 0x1303c),
+    (0x13040, 0x13130), (0x13138, 0x13148), (0x13154, 0x1317c), (0x13180, 0x13204),
+    (0x1321c, 0x13290), (0x132a8, 0x132c8), (0x132d0, 0x133d0), (0x13410, 0x13524),
+    (0x13530, 0x13578), (0x135a8, 0x135c4), (0x135f0, 0x13684), (0x1368c, 0x13698),
+    (0x136b4, 0x13718), (0x13ad0, 0x13b94), (0x13e90, 0x13eec), (0x13f04, 0x13f10),
+    (0x14030, 0x140cc), (0x14540, 0x145b4), (0x1b0c0, 0x1b0d0), (0x1b0e8, 0x1b0f8),
+    (0x1b12c, 0x1b254),
+)
+WIDE_TABLES = (
+    (0xe5b0, 0xe5c0), (0xf510, 0xf518), (0xfce0, 0xfd70), (0x10ba0, 0x10bb0),
+    (0x10c10, 0x10c20), (0x10c70, 0x10c80), (0x10f00, 0x10f08), (0x10f98, 0x10fa0),
+    (0x11090, 0x11098), (0x110c0, 0x110c8), (0x11130, 0x11138), (0x11170, 0x11180),
+)
+
+
 # Reviewed virtual addresses relative to the load bias. Leave UDF padding
 # and instructions beyond the specified return or trap out of each slice.
 CASES = {
@@ -59,18 +90,21 @@ CASES = {
         "u64 pairs in 29 or 27 steps, or BRK #0 in 8; example PIE from entry to exit_group(7) in 316"),
     "wide": Case(
         "wide", "arm64_wide", 0x114c0,
-        ((0xf120, 0xf190), (0xf1d0, 0xf240),
-         (0x1120c, 0x11210), (0x112bc, 0x112c0),
-         (0x114c0, 0x115a8), (0x115b0, 0x119b4),
-         (0x12040, 0x1205c)),
+        WIDE_CODE,
         ((0xf16c, 0x20000000, "A64.Wide"), (0xf220, 0x40000000, "A64.Wide"),
          (0x12048, 32, "A64.Syscall"), (0x12054, 0x10000, "A64.Syscall"),
-         (0x41e8, 1, "A64.WideBoot"), (0x11590, 0x2000, "A64.RelaLoop")),
-        "u128 wrapping_add and wrapping_sub in 28 steps, or BRK #0 in 8, plus write ABI and 43 RELATIVE entries up to main"),
+         (0x41e8, 1, "A64.WideBoot"), (0x11590, 0x2000, "A64.RelaLoop"),
+         (0x1259c, 1, "A64.CompareExchange"), (0x115a0, 32, "A64.SdkRun")),
+        "u128 wrapping_add/sub in 28 steps, or BRK #0 in 8, plus write ABI; "
+        "single-thread example from entry to exit_group(7) in 10385"),
 }
 
 REQUIRED = {
     "A64.RelaLoop": {"contract_loop", "minimum_loop", "wide_loop", "apply_all", "finish", "relocate"},
+    "A64.Access": {"little", "aligned", "crossing", "bottom", "top"},
+    "A64.Monitor": {"acquired", "mismatch", "denied", "success"},
+    "A64.SdkRun": {"from_entry", "adding", "subtracting", "leaving", "exit7"},
+    "A64.CompareExchange": {"different", "exchange", "retry"},
     "A64.WideBoot": {"start", "relocated", "entered", "all_slots", "patched"},
     "A64.WideImage": {"image"},
     "A64.Wide": {"classify", "all_u128"},
@@ -146,7 +180,8 @@ def words(elf, case):
     result = {i: block(i, 4, 4) for i in range(0, 0x1c8, 4)}
     for i in range(0x208, 0x2a8, 4):
         result[i] = block(i, 4, 4)
-    for first, end in case.ranges:
+    tables = WIDE_TABLES if case.name == "wide" else ()
+    for first, end in (*case.ranges, *tables):
         for pc in range(first, end, 4):
             result[pc] = block(pc, 4, 5)
     if len(dynamic) != 1:
@@ -224,18 +259,29 @@ def render(code, case):
     return "\n".join(lines) + "\n"
 
 
-def check_tree(src, rejected_module=None):
-    proc = subprocess.run(["antt", "report", "--declared", "--no-cache", "-j", "2", "--memory-limit", "1920MiB",
-                           "--arena-nodes", "48000000", str(src)], stdout=subprocess.PIPE)
+ANTT = ["antt", "report", "--no-cache", "--memory-limit", "1920MiB", "--arena-nodes", "48000000"]
+
+
+def expect_mismatch(src, module):
+    # Recheck only the named theorem file with its full import closure.
+    # A crash, timeout, parse failure, or an unrelated rejection is not evidence.
+    path = src / (module.removeprefix("A64.") + ".antt")
+    proc = subprocess.run([*ANTT, str(path)], stdout=subprocess.PIPE)
+    result = json.loads(proc.stdout)
+    failures = [row["name"] for row in result.get("declarations", [])
+                if any(e["kind"] == "TypeMismatch" for e in row["errors"])]
+    if (proc.returncode != 1 or result["verdict"] != "rejected:user"
+            or result["module"] != module or result["caught"] or result["stopped"] or not failures):
+        raise ValueError(f"expected a theorem mismatch in {module}, got {result.get('verdict')}")
+    return failures
+
+
+def check_tree(src):
+    proc = subprocess.run([*ANTT, "--declared", "-j", "2", str(src)], stdout=subprocess.PIPE)
     if not proc.stdout:
         raise ValueError(f"AnTT supplied no verdict (status {proc.returncode})")
     result = json.loads(proc.stdout)
     modules = {r["name"]: r for r in result["modules"]}
-    if rejected_module:
-        if (proc.returncode != 1 or not result["verdict"].startswith("rejected")
-                or not modules.get(rejected_module, {}).get("counts", {}).get("rejected")):
-            raise ValueError(f"mutation did not cause the expected rejection in {rejected_module}")
-        return
     if proc.returncode or result["verdict"] != "accepted" or result["exit_status"] != 0:
         bad = [n for n, r in modules.items() if r["counts"]["rejected"]]
         raise ValueError("AnTT did not accept the machine proof: " + result["verdict"] + " " + ", ".join(bad))
@@ -248,7 +294,8 @@ def check_tree(src, rejected_module=None):
         if name not in modules or not required.issubset(result["declared"].get(name, [])):
             raise ValueError(f"missing theorem or byte table in {name}")
     for name, module in modules.items():
-        if (not module["kernel_checked"] or module["holes"]["goals"] or module["counts"]["with_holes"]
+        if (not module["kernel_checked"] or module["stopped"] or module["reused_declarations"]
+                or module["holes"]["goals"] or module["counts"]["with_holes"]
                 or any(module["counts"][k] for k in ("axioms", "admitted_by_signature", "rejected", "undetermined"))):
             raise ValueError(f"incomplete or unchecked module {name}")
     return result
@@ -298,6 +345,7 @@ def verify(inputs, work, report=None, negative=False):
         print(f"{case.name} ELF SHA-256 {digest}, {count} instruction words", flush=True)
         binding[case.name] = dict(sha256=digest, file_size=len(elf), entry=case.entry,
                                   text_ranges=case.ranges, instruction_words=count,
+                                  rx_tables=WIDE_TABLES if case.name == "wide" else (),
                                   antt_image_sha256=hashlib.sha256(text.encode()).hexdigest())
     result = check_tree(src)
     for case in images:
@@ -315,8 +363,8 @@ def verify(inputs, work, report=None, negative=False):
                 raw = int.from_bytes(code.words[pc], "little")
                 changed.words[pc] = (raw ^ delta).to_bytes(4, "little")
                 (src / case.image).write_text(render(changed, case), encoding="utf-8")
-                check_tree(src, rejected_module=module)
-                rejected.append(dict(case=case.name, offset=pc, xor=delta, module=module))
+                failures = expect_mismatch(src, module)
+                rejected.append(dict(case=case.name, offset=pc, xor=delta, module=module, failures=failures))
                 print(f"AnTT rejected {case.name} change at {pc:#06x} in {module}", flush=True)
             (src / case.image).write_text(render(code, case), encoding="utf-8")
     if report:

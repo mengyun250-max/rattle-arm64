@@ -3,7 +3,7 @@
 -- checks the result in main, and selects the successful exit. The separate
 -- Minimum module proves this callee for all u64 argument pairs.
 from Prim.Native.Nat use ◌+◌, ◌-◌
-from std.Bool use true
+from std.Bool use true, false
 from std.Path use refl, ◌≡◌
 from A64.Machine use State, Result, Svc, Next, run, chain
 from A64.Elf use relative_table, rela
@@ -11,7 +11,7 @@ from A64.MinimumImage use file, length
 from A64.Script use Program, bias, sp, Started, after_guard, begin, memory, captured
 
 abbrev pub program : Program
-program = record { file = file; length = length; rw_bytes = 32 }
+program = record { file = file; length = length; rw_bytes = 32; embedded = λ _. false }
 
 pub descriptor : (relative_table file 2 ≡ true) ×
     (rela file 0 ≡ 0x18000) × (rela file 1 ≡ 1027) × (rela file 2 ≡ 0xc010) ×

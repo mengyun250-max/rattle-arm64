@@ -2,6 +2,7 @@
 -- A closed execution of the linked contract PIE, including the allocator.
 -- Script specifies argv = ["/app"], envp = [] and the six kernel replies.
 from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
+from std.Bool use false
 from std.Path use refl, ◌≡◌
 from A64.Word use W
 from A64.Machine use Map, State, Result, Bank, Svc, Brk, run
@@ -10,7 +11,7 @@ from A64.Script use Program, bias, sp, Started, after_guard, begin, ram, mapped,
     reply, s1, s2, s3, s4, s5, s6, Mmap
 
 abbrev pub program : Program
-program = record { file = file; length = length; rw_bytes = 16 }
+program = record { file = file; length = length; rw_bytes = 16; embedded = λ _. false }
 
 abbrev pub initial : State
 initial = begin program

@@ -3,16 +3,33 @@
 -- executable region, and the data segment at 0x20000 instead of 0x18000.
 from Prim.Native.Nat use ℕ, suc, zero, ◌%◌, ◌+◌, ◌*◌, ◌<◌
 from native.Bool use eqb, leb
-from std.Bool use Bool, true, ◌&&◌
+from std.Bool use Bool, true, ◌&&◌, ◌||◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Path use refl, ◌≡◌
 from A64.Machine use State, Result, Next, run, step, chain
 from A64.Elf use relative_table, rela, va, filesz, read64
 from A64.WideImage use file, length
-from A64.Script use Program, bias, Started, after_guard, begin, memory
+from A64.Script use Program, range, bias, Started, after_guard, begin, memory
+
+-- The standard library reads little-endian lookup tables embedded in
+-- the executable segment. Only the listed cells have data permissions.
+abbrev metadata : ℕ → Bool
+metadata a =
+    range a (bias + 0xe5b0) (bias + 0xe5c0) ||
+    range a (bias + 0xf510) (bias + 0xf518) ||
+    range a (bias + 0xfce0) (bias + 0xfd70) ||
+    range a (bias + 0x10ba0) (bias + 0x10bb0) ||
+    range a (bias + 0x10c10) (bias + 0x10c20) ||
+    range a (bias + 0x10c70) (bias + 0x10c80) ||
+    range a (bias + 0x10f00) (bias + 0x10f08) ||
+    range a (bias + 0x10f98) (bias + 0x10fa0) ||
+    range a (bias + 0x11090) (bias + 0x11098) ||
+    range a (bias + 0x110c0) (bias + 0x110c8) ||
+    range a (bias + 0x11130) (bias + 0x11138) ||
+    range a (bias + 0x11170) (bias + 0x11180)
 
 abbrev pub program : Program
-program = record { file = file; length = length; rw_bytes = 0x700 }
+program = record { file = file; length = length; rw_bytes = 0x700; embedded = metadata }
 
 pub start : Started program
 start = (

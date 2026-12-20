@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: Apache-2.0
--- Fixed /app invocation used by both small executables. This module
--- specifies the process inputs and the six kernel answers. Trace and
--- MinimumRun prove that every request and the exit actually occur.
+-- Fixed /app invocation used by all three executables. This module
+-- specifies the process inputs and the six kernel answers. Trace,
+-- MinimumRun and WideBoot prove that every request and the exit actually occur.
 from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
 from native.Bool use eqb, leb
 from std.Bool use Bool, false, cond, ◌&&◌, ◌||◌
@@ -14,6 +14,7 @@ pub record Program : Type 0 where
     pub file : Bank
     pub length : ℕ
     pub rw_bytes : ℕ
+    pub embedded : ℕ → Bool
 
 abbrev pub bias : ℕ
 bias = 0x4000
@@ -27,7 +28,7 @@ arg = 0x80001000
 abbrev pub name : ℕ
 name = 0x7070612f
 
-abbrev range : ℕ → ℕ → ℕ → Bool
+abbrev pub range : ℕ → ℕ → ℕ → Bool
 range a start end = leb start a && leb (a + 8) end
 
 -- Include precisely the RELA table in RO, pointer slots in RW, and
@@ -53,7 +54,8 @@ ram p a =
     cond (eqb a (sp + 8)) arg (
     cond (eqb a arg) name (
     cond (table p a) (read64 p.file (pos p.file 1 + (a - bias - va p.file 1))) (
-    cond (pointers p a) (read64 p.file (pos p.file 3 + (a - bias - va p.file 3))) 0))))
+    cond (p.embedded a) (read64 p.file (pos p.file 2 + (a - bias - va p.file 2))) (
+    cond (pointers p a) (read64 p.file (pos p.file 3 + (a - bias - va p.file 3))) 0)))))
 
 abbrev pub begin : Program → State
 begin p = record {
@@ -68,7 +70,7 @@ abbrev pub mapped : Program → ℕ → ℕ → Map
 mapped p end phase = record {
     base = bias; image = text p.file p.length; low = sp - 0x4000; high = sp + 0x4000;
     extra = λ load a.
-        (load && table p a) || pointers p a || bss p a ||
+        (load && (table p a || p.embedded a)) || pointers p a || bss p a ||
         (leb 2 phase && range a 0x20000000 0x20004000) ||
         (leb 3 phase && range a 0x21000000 0x21004000) ||
         (leb 5 phase && range a (cond (leb 6 phase) 0x30004000 0x30000000) end);

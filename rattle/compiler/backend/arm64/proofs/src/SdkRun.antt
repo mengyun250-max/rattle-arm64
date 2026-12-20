@@ -1,0 +1,67 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The SDK main exercises carry, borrow, variable shifts, the Rust runtime
+-- entry and stream cleanup. This is a concrete single-thread execution.
+-- No snapshots are imported. Each checkpoint is derived from called,
+-- itself reached in 627 steps in WideBoot.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
+from std.Path use refl, ◌≡◌
+from A64.Word use W
+from A64.Machine use State, Next, run as normal
+from A64.Script use bias, memory, Started, after_guard
+from A64.WideBoot use called, program, start as initialized, entered
+from A64.Monitor use Event, Go, Trap
+from A64.Sdk use run
+
+abbrev pub start : Event
+start = Go called W
+
+abbrev pub project : Event → State
+project (Trap i s) = s
+project (Go s k) = s
+project _ = called
+
+abbrev pub at : ℕ → Event
+at steps = run (memory program 6) steps start
+
+abbrev pub state : ℕ → State
+state steps = project (at steps)
+
+-- Check argument placement and results at both sides of both calls.
+pub adding : (at 103 ≡ Go (state 103) W) × ((state 103).pc ≡ bias + 0x1120c) ×
+    ((state 103).r 0 ≡ W - 1) × ((state 103).r 1 ≡ 0) ×
+    ((state 103).r 2 ≡ 1) × ((state 103).r 3 ≡ 0) ×
+    (at 131 ≡ Go (state 131) W) × ((state 131).pc ≡ bias + 0x11210) ×
+    ((state 131).r 6 ≡ 0) × ((state 131).r 2 ≡ 1) × ((state 131).sp ≡ (state 103).sp)
+adding = (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl)
+
+pub subtracting : (at 349 ≡ Go (state 349) W) × ((state 349).pc ≡ bias + 0x112bc) ×
+    ((state 349).r 0 ≡ 0) × ((state 349).r 1 ≡ 1) ×
+    ((state 349).r 2 ≡ 1) × ((state 349).r 3 ≡ 0) ×
+    (at 377 ≡ Go (state 377) W) × ((state 377).pc ≡ bias + 0x112c0) ×
+    ((state 377).r 6 ≡ W - 1) × ((state 377).r 2 ≡ 0) × ((state 377).sp ≡ (state 349).sp)
+subtracting = (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl)
+
+pub leaving : (at 415 ≡ Go (state 415) W) × ((state 415).pc ≡ bias + 0x114a0) ×
+    ((state 415).r 0 ≡ 7) × ((state 415).r 18 ≡ 0x12345678)
+leaving = (refl, refl, refl, refl)
+
+abbrev out : Event
+out = at 9758
+
+abbrev final : State
+final = project out
+
+pub exit7 : (out ≡ Trap 0 final) × (final.r 8 ≡ 94) × (final.r 0 ≡ 7) ×
+    (final.pc ≡ bias + 0x115a4) × (final.r 18 ≡ 0x12345678) ×
+    (final.sp ≡ 0x3081d000) × (final.r 27 ≡ 0x3001d000)
+exit7 = (refl, refl, refl, refl, refl, refl, refl)
+
+-- The extended scalar semantics begin at the very next instruction
+-- after the BL into main. No lock was held by the startup sequence.
+pub from_entry : Started program ×
+    (normal (memory program 6) 420 (after_guard program) ≡ Next called) ×
+    (called.pc ≡ bias + 0x11300) ×
+    (run (memory program 6) 9758 (Go called W) ≡ Trap 0 final) ×
+    (final.r 8 ≡ 94) × (final.r 0 ≡ 7) ×
+    (50 + 14 + 52 + 67 + 13 + 11 + 420 + 9758 ≡ 10385)
+from_entry = (initialized, entered.0, entered.1, exit7.0, exit7.1, exit7.2, refl)
