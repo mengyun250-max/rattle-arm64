@@ -383,6 +383,11 @@ mod _ (ty : M.Ty → Words) (env : Environment) (callee : M.FunctionRef → Opti
     statement (M.vector i (M.each_lane (M.operand a))) = 14 ∷ i ∷ 1 ∷ arg a
     statement (M.vector i (M.from_array a)) = 14 ∷ i ∷ 2 ∷ arg a
     statement (M.vector i (M.to_bitmask a)) = 14 ∷ i ∷ 3 ∷ arg a
+    statement (M.vector i (M.to_array a)) = 14 ∷ i ∷ 6 ∷ arg a
+    statement (M.vector i (M.VectorOp.select (M.top_bits mask) on_true on_false)) =
+        14 ∷ i ∷ 7 ∷ (arg mask ++ arg on_true ++ arg on_false)
+    statement (M.vector i (M.VectorOp.select (M.set_bits mask) on_true on_false)) =
+        14 ∷ i ∷ 8 ∷ (arg mask ++ arg on_true ++ arg on_false)
     statement (M.vector i (M.each_lane (M.binary op t a b))) =
         14 ∷ i ∷ 4 ∷ (binary op ++ ty t ++ arg a ++ arg b)
     statement (M.vector i (M.all_ones_if (M.binary op t a b))) =

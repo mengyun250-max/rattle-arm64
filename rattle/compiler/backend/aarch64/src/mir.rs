@@ -129,6 +129,13 @@ pub enum Stmt {
 pub enum Vector {
     Each(Arg),
     FromArray(Arg),
+    ToArray(Arg),
+    Select {
+        bits: bool,
+        mask: Arg,
+        yes: Arg,
+        no: Arg,
+    },
     Bitmask(Arg),
     Binary {
         test: bool,
@@ -509,6 +516,13 @@ impl Reader<'_> {
                             lane: self.ty()?,
                             left: self.arg()?,
                             right: self.arg()?,
+                        },
+                        6 => Vector::ToArray(self.arg()?),
+                        kind @ (7 | 8) => Vector::Select {
+                            bits: kind == 8,
+                            mask: self.arg()?,
+                            yes: self.arg()?,
+                            no: self.arg()?,
                         },
                         _ => return Err("unsupported vector operation".into()),
                     };

@@ -1,0 +1,61 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Select an entire lane via the high bit of a byte, or via a bit in a
+-- u64. A block starts after 'offset' bits. The selector duplicates its
+-- next byte over eight lanes and tests a different bit in each lane.
+from std.Nat use
+    ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌^◌, ◌/◌, ◌%◌, ◌∣◌, ◌<◌,
+    add_comm, add-sub_of_le, pow-add, mul_assoc, mod-add-div', mul-add-mod_self_right,
+    mul-add-div_right, zero-lt-suc, mod-mod_of_dvd, dvd-mul_right
+from std.Path use ◌≡◌, sym, refl, ap, subst, ◌∙◌
+from std.List use List
+from A64Branch.Masks use bit, mask, lane, recovered
+
+abbrev pub shift : ℕ → ℕ → ℕ
+shift m zero = m
+shift m (suc n) = shift (m / 2) n
+
+pub shifted : (m offset i : ℕ) → bit (shift m offset) i ≡ bit m (i + offset)
+shifted m zero i = refl
+shifted m (suc n) i = shifted (m / 2) n i
+
+-- Higher bits cannot influence the requested bit position.
+pub retained : (a b i : ℕ) → bit (a * (2 ^ suc i) + b) i ≡ bit b i
+retained a b zero = mul-add-mod_self_right a 2 b
+retained a b (suc i) =
+    ap (λ n. bit ((n + b) / 2) i) (sym (mul_assoc a (2 ^ suc i) 2))
+    ∙ ap (λ n. bit n i) (mul-add-div_right (zero-lt-suc 1) (a * (2 ^ suc i)) b)
+    ∙ retained a (b / 2) i
+
+pub low : (m i : ℕ) → bit (m % (2 ^ suc i)) i ≡ bit m i
+low m i =
+    sym (retained (m / modulus) (m % modulus) i)
+    ∙ ap (λ n. bit n i) (add_comm (m / modulus * modulus) (m % modulus) ∙ mod-add-div' m modulus)
+  where
+    modulus : ℕ
+    modulus = 2 ^ suc i
+
+pub byte_bit : (m i : ℕ) → i < 8 → bit (m % 256) i ≡ bit m i
+byte_bit m i small =
+    sym (low (m % 256) i)
+    ∙ ap (λ n. bit n i) (mod-mod_of_dvd m divides)
+    ∙ low m i
+  where
+    divides : 2 ^ suc i ∣ 256
+    divides = subst (λ n. 2 ^ suc i ∣ n)
+        (sym (pow-add 2 (suc i) (8 - suc i)) ∙ ap (λ n. 2 ^ n) (add-sub_of_le small))
+        (dvd-mul_right (2 ^ suc i) (2 ^ (8 - suc i)))
+
+abbrev pub choose : ℕ → ℕ → ℕ → ℕ
+choose zero _ b = b
+choose (suc _) a _ = a
+
+pub selected : (m offset i a b : ℕ) → i < 8 →
+    choose (bit (shift m offset % 256) i) a b ≡ choose (bit m (i + offset)) a b
+selected m offset i a b small =
+    ap (λ k. choose k a b) (byte_bit (shift m offset) i small ∙ shifted m offset i)
+
+-- A mask extracted from vector high bits makes the same selection.
+pub roundtrip : (xs : List ℕ) (offset i a b : ℕ) → i < 8 →
+    choose (bit (shift (mask xs) offset % 256) i) a b ≡ choose (lane xs (i + offset)) a b
+roundtrip xs offset i a b small =
+    selected (mask xs) offset i a b small ∙ ap (λ k. choose k a b) (recovered xs (i + offset))

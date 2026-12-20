@@ -246,6 +246,12 @@ pub mod simd {
     pub struct Simd<T, const N: usize>;
     #[intrinsic = "simd_from_array"]
     pub fn from_array<T, const N: usize>(lanes: [T; N]) -> Simd<T, N>;
+    #[intrinsic = "simd_to_array"]
+    pub fn to_array<T, const N: usize>(a: Simd<T, N>) -> [T; N];
+    #[intrinsic = "simd_select"]
+    pub fn select<T, U, const N: usize>(mask: Simd<U, N>, yes: Simd<T, N>, no: Simd<T, N>) -> Simd<T, N>;
+    #[intrinsic = "simd_select_bits"]
+    pub fn select_bits<T, const N: usize>(mask: u64, yes: Simd<T, N>, no: Simd<T, N>) -> Simd<T, N>;
     #[intrinsic = "simd_splat"]
     pub fn splat<T, const N: usize>(value: T) -> Simd<T, N>;
     #[intrinsic = "simd_eq"]

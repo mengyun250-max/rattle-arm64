@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Check or regenerate the two inlined Linux thread fragments."""
+"""Check or regenerate the inlined Linux thread fragments."""
 from argparse import ArgumentParser
 from pathlib import Path
 import shlex

@@ -32,6 +32,13 @@ impl Lower<'_> {
             }
             return self.store(i, 9);
         }
+        if let Vector::ToArray(a) = op {
+            let src = self.arg(a, 9)?;
+            if self.program.layouts.vector(src)? != self.program.layouts.array(dst)? {
+                return Err("mismatched SIMD result array".into());
+            }
+            return self.store(i, 9);
+        }
         let (element, count) = self.program.layouts.vector(dst)?;
         let invert = matches!(
             op,
@@ -42,7 +49,52 @@ impl Lower<'_> {
             }
         );
         let (left_mem, right_mem, instr) = match op {
-            Vector::Bitmask(_) => unreachable!(),
+            Vector::Bitmask(_) | Vector::ToArray(_) => unreachable!(),
+            Vector::Select {
+                bits,
+                mask,
+                yes,
+                no,
+            } => {
+                let selector = self.arg(mask, 9)?;
+                if bits {
+                    Self::require(selector, Ty(64))?;
+                } else if self.program.layouts.vector(selector)?.1 != count {
+                    return Err("wrong number of SIMD mask lanes".into());
+                }
+                let a = self.arg(yes, 10)?;
+                let b = self.arg(no, 11)?;
+                if self.program.layouts.vector(a)? != (element, count)
+                    || self.program.layouts.vector(b)? != (element, count)
+                {
+                    return Err("mismatched SIMD select operands".into());
+                }
+                frame::address(self.a, 12, self.frame.homes[i]);
+                if bits {
+                    self.a.imm(13, 0x8040201008040201);
+                    self.a.emit(0x4e080db4); // dup v20.2d,x13
+                }
+                for part in 0..count / 16 {
+                    if bits {
+                        // Spread successive mask bytes over two groups of eight lanes.
+                        self.a.emit(0x0e010d32); // dup v18.8b,w9
+                        self.a.emit(0xd348fd29); // lsr x9,x9,#8
+                        self.a.emit(0x0e010d33); // dup v19.8b,w9
+                        self.a.emit(0xd348fd29); // lsr x9,x9,#8
+                        self.a.emit(0x6e180672); // ins v18.d[1],v19.d[0]
+                        self.a.emit(0x4e348e52); // cmtst v18.16b,v18.16b,v20.16b
+                    } else {
+                        self.a.emit(0x3dc00132 | part << 10); // ldr q18,[x9]
+                        // Only the high bit selects a lane. Expand it to all eight bits.
+                        self.a.emit(0x4f090652); // sshr v18.16b,v18.16b,#7
+                    }
+                    self.a.emit(0x3dc00150 | part << 10); // ldr q16,[x10]
+                    self.a.emit(0x3dc00171 | part << 10); // ldr q17,[x11]
+                    self.a.emit(0x6e711e12); // bsl v18.16b,v16.16b,v17.16b
+                    self.a.emit(0x3d800192 | part << 10); // str q18,[x12]
+                }
+                return Ok(());
+            }
             Vector::Each(a) => (self.lanes(a, 9, element, count)?, false, None),
             Vector::FromArray(a) => {
                 let src = self.arg(a, 9)?;

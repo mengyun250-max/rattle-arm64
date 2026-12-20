@@ -22,7 +22,7 @@ printf 'seed\0round trip\n' > "$work/input"
 "$work/echo" < "$work/input" > "$work/actual"
 cmp "$work/input" "$work/actual"
 echo "Native calls, branches and binary echo passed"
-for sample in lanes:83 lanes_compare:84 int128:71 enum:48 geometry:54; do
+for sample in lanes:83 lanes_compare:84 lanes_select:85 int128:71 enum:48 geometry:54; do
     name=${sample%:*}
     "$cc" --unproved --codegen "$work/third" "examples/$name.rt" -o "$work/$name"
     status=0

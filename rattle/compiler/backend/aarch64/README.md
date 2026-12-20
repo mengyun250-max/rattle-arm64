@@ -108,7 +108,13 @@ If you move the binary, set `RATTLE_A64_ROOT` to this directory.
   and a general-purpose allocator remain open.
 - Byte SIMD for parsing and scanning, including splats, bitwise operations,
   wrapping add/subtract, all six signed and unsigned byte comparisons
-  and mask extraction. A 32-byte vector uses two 128-bit NEON operations.
+  and mask extraction. A 32-byte vector uses two 128-bit NEON parts.
+  Version 0.18 also lowers a vector to an array and selects whole bytes
+  using either the high bit of each mask lane or bit *i* of a u64. The
+  `sshr` instruction expands noncanonical high-bit masks before `bsl`.
+  [lanes_select.rt](examples/lanes_select.rt) checks both representations
+  and the byte boundaries. MIR v4 vector operations 6, 7 and 8 encode
+  `to_array`, `select` with top bits and `select` with packed bits.
   [lanes_compare.rt](examples/lanes_compare.rt) checks both register halves
   and the sign boundary. Other SIMD types are unsupported.
 - Dynamic byte copies with overlap, nonoverlapping copies, fills and comparisons.
@@ -980,6 +986,13 @@ bit of byte *i*, with zeros above the last lane. The `fits` bound gives
 a result below 2ⁿ for *n* lanes. The model includes the byte truncation
 and shift. It assumes the inputs to this loop and does not verify the
 NEON operations producing them.
+
+[proofs/src/Selection.antt](proofs/src/Selection.antt) proves the relation
+between a truncated mask byte, the bit inside it and the bit at the
+corresponding position of the original mask. In `roundtrip`, making
+a choice from a packed vector mask selects the same value as using the
+corresponding lane's high bit. This assumes the operations perform the
+shifts and selections in the model.
 
 [proofs/src/Storage.antt](proofs/src/Storage.antt) shows alignment,
 bounds on padding and separation of consecutive TLS slots. It relates

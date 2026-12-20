@@ -1538,6 +1538,47 @@ fn lanes(p: *mut u8, reg: usize, lane: usize, count: usize) -> bool {
     true
 }
 
+// Select by each high bit (k=7) or by consecutive bits of a u64 (k=8).
+fn pick_lanes(p: *mut u8, i: usize, k: usize, elem: usize, count: usize) {
+    let mask = arg(p, 9);
+    if k == 7 {
+        if shape(p, mask) != 509 || load(p, mask + 4) != count { fail(p, 95, mask); }
+    } else if mask != 64 { fail(p, 95, mask); }
+    let yes = arg(p, 10);
+    let no = arg(p, 11);
+    if shape(p, yes) != 509 || load(p, yes + 3) != elem || load(p, yes + 4) != count {
+        fail(p, 95, yes);
+    }
+    if shape(p, no) != 509 || load(p, no + 3) != elem || load(p, no + 4) != count {
+        fail(p, 95, no);
+    }
+    stack_ptr(p, 12, load(p, HOME + i));
+    if k == 8 {
+        imm(p, 13, 0x8040201008040201);
+        emit(p, 0x4e080db4);
+    }
+    let mut part = 0usize;
+    while part < count / 16 {
+        if k == 8 {
+            // Fill two groups of eight bytes. Test one bit per lane.
+            emit(p, 0x0e010d32);
+            emit(p, 0xd348fd29);
+            emit(p, 0x0e010d33);
+            emit(p, 0xd348fd29);
+            emit(p, 0x6e180672);
+            emit(p, 0x4e348e52);
+        } else {
+            emit(p, 0x3dc00132 | (part << 10));
+            emit(p, 0x4f090652); // sshr v18.16b,v18.16b,#7
+        }
+        emit(p, 0x3dc00150 | (part << 10));
+        emit(p, 0x3dc00171 | (part << 10));
+        emit(p, 0x6e711e12); // bsl v18.16b,v16.16b,v17.16b
+        emit(p, 0x3d800192 | (part << 10));
+        part += 1;
+    }
+}
+
 fn vector(p: *mut u8) {
     let i = next(p);
     let k = next(p);
@@ -1556,6 +1597,15 @@ fn vector(p: *mut u8) {
         save(p, i, 9);
         return;
     }
+    if k == 6 {
+        let src = arg(p, 9);
+        if shape(p, src) != 509 || shape(p, out) != 502
+            || load(p, src + 3) != load(p, out + 3) || load(p, src + 4) != load(p, out + 4) {
+            fail(p, 95, src);
+        }
+        save(p, i, 9);
+        return;
+    }
     if shape(p, out) != 509 { fail(p, 94, out); }
     let elem = load(p, out + 3);
     let count = load(p, out + 4);
@@ -1563,6 +1613,7 @@ fn vector(p: *mut u8) {
     let mut right = false;
     let mut inst = 0usize;
     let mut invert = false;
+    if k == 7 || k == 8 { pick_lanes(p, i, k, elem, count); return; }
     if k == 1 { left = lanes(p, 9, elem, count); }
     else if k == 2 {
         let src = arg(p, 9);

@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: Apache-2.0
+// Bits at 7/8, 15/16, 23/24 and 31 cross each boundary in the mask.
+use core::simd::{Simd, from_array, select, select_bits, splat, to_array};
+
+fn main() -> u8 {
+    let masks: Simd<i8, 16> = from_array([
+        0, 1, -1, -128, 127, -2, -45, 45, 0, -128, 127, -1, -1, 1, 2, -2,
+    ]);
+    let a: Simd<u8, 16> = splat(37);
+    let b: Simd<u8, 16> = splat(202);
+    let picked = to_array(select(masks, a, b));
+    if picked[0] != 202 || picked[1] != 202 || picked[2] != 37 || picked[3] != 37
+        || picked[4] != 202 || picked[5] != 37 || picked[6] != 37 || picked[7] != 202
+        || picked[8] != 202 || picked[9] != 37 || picked[14] != 202 || picked[15] != 37 {
+        return 1;
+    }
+    let bits = 0xa5018181c5818181u64;
+    let left: Simd<i8, 32> = splat(-81);
+    let right: Simd<i8, 32> = splat(73);
+    let wide = to_array(select_bits(bits, left, right));
+    let mut i = 0usize;
+    while i < 32 {
+        let expected: i8 = if (bits >> i) & 1 == 1 { -81 } else { 73 };
+        if wide[i] != expected { return 2; }
+        i += 1;
+    }
+    let mask: Simd<u8, 32> = from_array([
+        1, 127, 255, 128, 0, 127, 10, 81, 194, 36, 71, 42, 92, 99, 51, 128,
+        127, 15, 90, 65, 1, 24, 210, 10, 255, 81, 17, 29, 45, 79, 50, 150,
+    ]);
+    let last = to_array(select(mask, from_array(wide), splat(9i8)));
+    if last[0] != 9 || last[15] != -81 || last[16] != 9 || last[22] != 73
+        || last[24] != -81 || last[31] != -81 { return 3; }
+    85
+}
