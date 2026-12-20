@@ -1,0 +1,32 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Nine header instructions, five setup instructions, five for each
+-- shifted byte, then five instructions to commit and test the cursor.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌-◌, ◌<◌, ◌≤◌
+from std.Path use refl, ◌≡◌, ◌∙◌
+from std.Bool use false
+from A64.Machine use State, Next
+from A64Buffers.DirGuard use At, branch, check
+from A64Buffers.DirRecord use length, translate
+from A64Buffers.DirName use start, copy
+from A64Buffers.DirTail use more, finish
+from A64Buffers.ByteCount use chain, ticks
+from A64Buffers.ByteStep use run
+
+abbrev pub cost : ℕ → ℕ
+cost k = 14 + 5 * (k - 19) + 5
+
+pub step : (t s : State) (i n k : ℕ) → At t s i n → k ≡ length s.mem (t.r 1 + i) →
+    20 ≤ k → i + k ≤ n →
+    (y : State) × (run (cost k) s ≡ Next y) × At t y (i + k) n ×
+    (y.mem ≡ translate s.mem (t.r 1 + i) k)
+step t s i n k at same lo hi =
+    let hdr = check t s i n at (omega) in
+    let body = copy t s i n k at hdr same lo hi in
+    let r = start s in
+    let u = body.0 in
+    let end = finish t s u i n k at lo hi body.3 in
+    let prologue = chain 9 5 s (branch s false) (Next r)
+            (hdr.4 (omega) (omega)) body.1 in
+    let loop = chain 14 (5 * (k - 19)) s r (Next u) prologue
+            (ticks (k - 19) (Next r) ∙ body.2.0) in
+    (more u, chain (14 + 5 * (k - 19)) 5 s u (Next (more u)) loop end.0, end.1, end.2)

@@ -1,0 +1,37 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Exact instruction count for the byte body and concatenated runs.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌*◌
+from std.Path use refl, ap, sym, ◌≡◌, ◌∙◌
+from A64.Machine use State, Result, Next, Svc, Brk, Fault
+from A64Buffers.ByteStep use step, iterate, run, loop
+
+fault : (n : ℕ) → iterate n Fault ≡ Fault
+fault zero = refl
+fault (suc n) = refl
+
+pub sequence : (m n : ℕ) (r : Result) →
+    iterate (m + n) r ≡ iterate n (iterate m r)
+sequence zero n r = ap (λ k. iterate k r) (omega)
+sequence (suc m) n (Next s) =
+    let plus : suc m + n ≡ suc (m + n) = omega in
+    rw plus (sequence m n (step s))
+sequence (suc m) n (Svc i s) =
+    let plus : suc m + n ≡ suc (m + n) = omega in
+    rw plus (sym (fault n))
+sequence (suc m) n (Brk i s) =
+    let plus : suc m + n ≡ suc (m + n) = omega in
+    rw plus (sym (fault n))
+sequence (suc m) n Fault =
+    let plus : suc m + n ≡ suc (m + n) = omega in
+    rw plus (sym (fault n))
+
+pub chain : (m n : ℕ) (s t : State) (out : Result) →
+    run m s ≡ Next t → run n t ≡ out → run (m + n) s ≡ out
+chain m n s t out h k =
+    sequence m n (Next s) ∙ ap (iterate n) h ∙ k
+
+pub ticks : (n : ℕ) (r : Result) → iterate (5 * n) r ≡ loop n r
+ticks zero r = refl
+ticks (suc n) r =
+    let plus : 5 * suc n ≡ 5 + 5 * n = omega in
+    ap (λ i. iterate i r) plus ∙ sequence 5 (5 * n) r ∙ ticks n (iterate 5 r)

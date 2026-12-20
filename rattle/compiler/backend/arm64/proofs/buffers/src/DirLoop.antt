@@ -1,0 +1,58 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Traverse an arbitrary prefix of valid records. Stop either at
+-- the end of the reply or at the first malformed length. The cost
+-- expression counts actual instruction fetches inside the loop.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌
+from std.Path use refl, ap, subst, sym, ◌≡◌, ◌∙◌
+from A64.Machine use Map, Bank, State, Next
+from A64Calls.Stack use Intact
+from A64Buffers.Bytes use Words
+from A64Buffers.ByteStep use run
+from A64Buffers.ByteCount use chain
+from A64Buffers.DirRecord use length, translate, word
+from A64Buffers.DirGuard use At
+from A64Buffers.DirStep use step, cost
+from A64Buffers.DirBatch use Entries, Space, Output, Same, Suffix, size, tail, combine, keep, prepend
+
+abbrev pub Traversed : Map → ℕ → Bank → Bank → State → State → State →
+    ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+Traversed m b saved old t s u i end n r steps =
+    let p = t.r 1 in
+    (run steps s ≡ Next u) × (steps + 76 * r ≡ 5 * (end - i)) ×
+    At t u end n × Words u.mem × Intact b saved u.mem ×
+    Same s.mem u.mem (p + i) (p + end) ×
+    Output m old u.mem p i r × Suffix old u.mem (p + end)
+
+pub execute : (r : ℕ) (m : Map) (b : ℕ) (saved old : Bank) (t s : State) (i end n : ℕ) →
+    let p = t.r 1 in
+    Space m b old p n → Entries old p i end r → end ≤ n → At t s i n →
+    Words s.mem → Intact b saved s.mem → Suffix old s.mem (p + i) →
+    (u : State) × (steps : ℕ) × Traversed m b saved old t s u i end n r steps
+execute zero m b saved old t s i end n space entries limit at fit live suffix =
+    (s, 0, (refl, omega, subst (λ j. At t s j n) entries at, fit, live,
+        (λ j outside. refl), refl, subst (λ j. Suffix old s.mem (t.r 1 + j)) entries suffix))
+execute (suc r) m b saved old t s i end n space entries limit at fit live suffix =
+    let p = t.r 1 in
+    let a = p + i in
+    let k = length old a in
+    let path = step t s i n k at (size old s.mem a suffix) entries.0 (omega entries.1) in
+    let u = path.0 in
+    let data_ok = subst Words (sym path.3) (word s.mem a k fit) in
+    let kept = keep b p n a k saved s.mem space.3 (omega) (omega entries.1) entries.0 live in
+    let intact = subst (Intact b saved) (sym path.3) kept in
+    let pos : a + k ≡ p + (i + k) = omega in
+    let prior = tail old s.mem a k suffix entries.0 in
+    let unread = subst (Suffix old u.mem) pos
+        (subst (λ mem. Suffix old mem (a + k)) (sym path.3) prior) in
+    let rest = execute r m b saved old t u (i + k) end n space entries.2 limit path.2
+                    data_ok intact unread in
+    let z = rest.0 in
+    let steps = rest.1 in
+    let post = rest.2 in
+    let outside = subst (λ mem. Same mem z.mem (p + (i + k)) (p + end)) path.3 post.5 in
+    let contents = prepend m b old s.mem z.mem p i end n r space fit suffix entries.0
+                entries.1 limit outside post.6 in
+    let both = combine s.mem z.mem a k (p + end) entries.0 (omega entries.1)
+        (subst (λ j. Same (translate s.mem a k) z.mem j (p + end)) (sym pos) outside) in
+    (z, cost k + steps, (chain (cost k) steps s u (Next z) path.1 post.0,
+        omega (post.1, entries.0, entries.1), post.2, post.3, post.4, both, contents, post.7))

@@ -1,0 +1,49 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Both terminal branches rejoin the fetched wrapper epilogue. The
+-- error case only reads d_reclen and does not modify the bad record.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from std.Bool use true
+from std.Path use refl, ap, sym, subst, ◌≡◌, ◌∙◌
+from A64.Word use W, wrap
+from A64.Machine use Map, Bank, State, Next
+from A64Calls.Stack use Intact
+from A64Calls.Spill use saved
+from A64Calls.Dispatch use Deliver
+from A64Adapters.Motion use base
+from A64Adapters.Closure use Return, close
+from A64Buffers.Wait use at_pc
+from A64Buffers.Bytes use Region
+from A64Buffers.Batch use interval
+from A64Buffers.ByteStep use run
+from A64Buffers.DirRecord use length
+from A64Buffers.DirGuard use At, Invalid, check, branch
+from A64Buffers.DirBatch use Suffix, Space, size
+
+pub success : (m : Map) (b : ℕ) (z : State) (v : Bank) (t u : State) (n : ℕ) →
+    32 ≤ t.sp → t.sp < W → Deliver m b z v t → At t u n n →
+    Intact b (saved b z v).cells u.mem → Return m b z v t u 4 n u.mem
+success m b z v t u n low hi deliver at live =
+    let pos : u.pc ≡ base + 0x3c4 = at.0 ∙ (grind_qf) in
+    let same : u ≡ at_pc u 0x3c4 = ap (λ a. record u { pc = a }) pos in
+    let done = close m b z v t (at_pc u 0x3c4) 4 n u.mem low hi deliver live
+        (refl, at.7, ap (λ a. wrap (a + 32)) at.5, at.4, at.6, refl) in
+    subst (λ s. Return m b z v t s 4 n u.mem) (sym same) done
+
+abbrev pub Error : Map → ℕ → State → Bank → State → State → ℕ → Type 0
+Error m b z v t u i =
+    Region m true (t.r 1 + i + 16) 2 ×
+    (run 9 u ≡ Next (branch u true)) ×
+    Return m b z v t (branch u true) 5 (W - 5) u.mem
+
+pub failure : (m : Map) (b : ℕ) (z : State) (v old : Bank) (t u : State) (i n : ℕ) →
+    let p = t.r 1 in
+    32 ≤ t.sp → t.sp < W → Deliver m b z v t → At t u i n →
+    Intact b (saved b z v).cells u.mem → Space m b old p n → Suffix old u.mem (p + i) →
+    i + 18 ≤ n → Invalid (length old (p + i)) (n - i) → Error m b z v t u i
+failure m b z v old t u i n low hi deliver at live space same room invalid =
+    let a = t.r 1 + i in
+    let hdr = check t u i n at room in
+    let bad = subst (λ k. Invalid k (n - i)) (size old u.mem a same) invalid in
+    (interval m true (t.r 1) n (a + 16) 2 space.1 (omega) (omega),
+     hdr.3 bad, close m b z v t (branch u true) 5 (W - 5) u.mem low hi deliver live
+        (refl, at.7, ap (λ a. wrap (a + 32)) at.5, refl, at.6, refl))

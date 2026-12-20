@@ -1,0 +1,52 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Commit the saved type byte and test whether another header follows.
+-- The one-past cursor may wrap to zero at the top of the address space.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.Bool use ltb
+from std.Bool use cond, false
+from std.Path use refl, ap, ◌≡◌, ◌∙◌
+from A64.Word use W, H, wrap
+from A64.Flags use add_word, cmp, holds
+from A64.Machine use State, Next
+from A64.Byte use store
+from A64Adapters.Motion use base
+from A64Adapters.Branch use state
+from A64Buffers.Wait use at_pc
+from A64Buffers.ByteStep use run
+from A64Buffers.DirRecord use translate, moved
+from A64Buffers.DirGuard use At
+from A64Buffers.DirName use Finish
+
+abbrev pub more : State → State
+more u = state u (run 5 (at_pc u 0x3b0))
+
+abbrev pub cursor : State → ℕ
+cursor u = add_word H (u.r 13) (u.r 8) false
+
+abbrev pub dest : State → ℕ
+dest u = wrap (add_word H (u.r 12) (u.r 13) false + W - 1)
+
+pub next : (x y i n : ℕ) → x ≡ i → y ≡ n → i ≤ n → n < H →
+    cond (holds (cmp x y) 11) (base + 0x364) (base + 0x3c4) ≡
+    cond (ltb i n) (base + 0x364) (base + 0x3c4)
+next x y i n a b enough word = grind_qf
+
+pub end_addr : (x y a k : ℕ) → x ≡ a → y ≡ k → 20 ≤ k → a + k ≤ W →
+    wrap (add_word H x y false + W - 1) ≡ a + k - 1
+end_addr x y a k p count lo hi = omega
+
+pub finish : (t s u : State) (i n k : ℕ) → At t s i n → 20 ≤ k → i + k ≤ n →
+    Finish t s u i n k →
+    (run 5 u ≡ Next (more u)) × At t (more u) (i + k) n ×
+    ((more u).mem ≡ translate s.mem (t.r 1 + i) k)
+finish t s u i n k at lo hi info =
+    let a = t.r 1 + i in
+    let same : u ≡ at_pc u 0x3b0 = ap (λ p. record u { pc = p }) info.0 in
+    let off : cursor u ≡ i + k = omega (info.1, info.9, at.9) in
+    let pos = end_addr (u.r 12) (u.r 13) a k info.8 info.9 lo (omega at.10) in
+    (ap (run 5) same ∙ refl,
+     (next (cursor u) (u.r 11) (i + k) n off info.4 hi at.9,
+        off, info.2, info.3, info.4, info.5, info.6, info.7, hi, at.9, at.10),
+     ap (λ m. store m (dest u) (u.r 14)) info.11 ∙
+         ap (λ addr. store (moved s.mem a k) addr (u.r 14)) pos ∙
+         ap (store (moved s.mem a k) (a + k - 1)) info.10)

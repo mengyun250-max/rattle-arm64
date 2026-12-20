@@ -1,0 +1,74 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from std.Path use refl, sym, subst, ◌≡◌
+from A64.Word use W, H
+from A64.Flags use Flags
+from A64.Machine use Bank, State
+from A64Calls.Spill use saved, entered
+from A64Calls.Stack use Intact
+from A64Calls.Compat use jumped
+from A64Adapters.Image use target
+from A64Adapters.Bridge use mapped
+from A64Adapters.Site use Contract, Body, Linked, join
+from A64Adapters.Motion use response
+from A64Adapters.Closure use Return, close
+from A64Buffers.Bytes use Words
+from A64Buffers.WaitReply use negative
+from A64Buffers.DirRecord use length
+from A64Buffers.DirGuard use Invalid, At
+from A64Buffers.DirBatch use Suffix, Space, Entries
+from A64Buffers.DirCall use Route, call, skip, start
+from A64Buffers.DirLoop use execute, Traversed
+from A64Buffers.DirEnd use success, failure, Error
+use A64Buffers.DirCall as D
+use A64Adapters.Slots as S
+
+abbrev pub Verified : Contract
+Verified m b z v t =
+    let frame = (saved b z v).cells in
+    let p = t.r 1 in
+    Route t ×
+    ((n : ℕ) (mem : Bank) (f : Flags) →
+        let a = response (call t) n mem f in
+        let s = start a in
+        (negative n → Intact b frame mem → Return m b z v t (skip a) 3 n mem) ×
+        (0 < n → n < H → Space m b mem p n → Intact b frame mem →
+            (end r : ℕ) → end ≤ n → Entries mem p 0 end r →
+            (u : State) × (steps : ℕ) × Traversed m b frame mem t s u 0 end n r steps ×
+            (end ≡ n → Return m b z v t u 4 n u.mem) ×
+            (end + 18 ≤ n → Invalid (length mem (p + end)) (n - end) →
+                Error m b z v t u end)))
+
+pub verify : Body 78 Verified
+verify initial b z v room spare bottom deliver =
+    let m = mapped initial in
+    let w = entered b z v in
+    let t = jumped m w 78 target in
+    let p = t.r 1 in
+    let frame = (saved b z v).cells in
+    let low : 32 ≤ t.sp = omega in
+    let hi : t.sp < W = omega room.3 in
+    let route = D.getdents w (t.r 30) in
+    (route, λ n mem f.
+        let a = response (call t) n mem f in
+        let s = start a in
+        let reply = route.8 n mem f in
+        ((λ nonpos live. close m b z v t (skip a) 3 n mem low hi deliver live
+            (reply.0 nonpos).1),
+         λ pos small space live end r limit entries.
+            let prep = reply.1 pos small space.1.0 in
+            let fit = subst Words (sym prep.3) space.0 in
+            let intact = subst (Intact b frame) (sym prep.3) live in
+            let unread : Suffix mem s.mem (p + 0) =
+                subst (λ bank. Suffix mem bank (p + 0)) (sym prep.3) (λ j lo. refl) in
+            let path = execute r m b frame mem t s 0 end n space entries limit prep.2 fit
+                intact unread in
+            let u = path.0 in
+            let done = path.2 in
+            (u, path.1, done,
+             (λ exact. success m b z v t u n low hi deliver
+                (subst (λ i. At t u i n) exact done.2) done.4),
+             failure m b z v mem t u end n low hi deliver done.2 done.4 space done.7)))
+
+pub getdents : Linked S.slot24 Verified
+getdents = join S.slot24 Verified (omega, omega, omega) refl refl verify

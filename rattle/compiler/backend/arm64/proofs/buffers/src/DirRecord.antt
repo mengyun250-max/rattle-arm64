@@ -1,0 +1,67 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- getdents64 puts d_type at offset 18. Old getdents expects it
+-- at the end of the record. The move includes padding after d_name.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌, ◌%◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Path use refl, ap, ◌≡◌, ◌∙◌
+from A64.Machine use Bank
+from A64.Byte use base, get, store, stored, unchanged, fits, size
+from A64Buffers.Bytes use Words, Outside, other_cell
+from A64Buffers.Slide use slide, away, copied, cell, words
+
+abbrev pub length : Bank → ℕ → ℕ
+length m a = get m (a + 16) + get m (a + 17) * 256
+
+abbrev pub moved : Bank → ℕ → ℕ → Bank
+moved m a k = slide m (a + 19) (a + 18) (k - 19)
+
+abbrev pub translate : Bank → ℕ → ℕ → Bank
+translate m a k = store (moved m a k) (a + k - 1) (get m (a + 18))
+
+abbrev pub Layout : Bank → Bank → ℕ → ℕ → Type 0
+Layout m out a k =
+    ((i : ℕ) → i < 18 → get out (a + i) ≡ get m (a + i)) ×
+    ((i : ℕ) → 18 ≤ i → i + 1 < k → get out (a + i) ≡ get m (a + i + 1)) ×
+    (get out (a + k - 1) ≡ get m (a + 18))
+
+pub bounded : (m : Bank) (a : ℕ) → length m a < 65536
+bounded m a = omega (size m (a + 16), size m (a + 17))
+
+pub word : (m : Bank) (a k : ℕ) → Words m → Words (translate m a k)
+word m a k fit = fits (moved m a k) (a + k - 1) (get m (a + 18))
+    (words m (a + 19) (a + 18) (k - 19) fit)
+
+pub layout : (m : Bank) (a k : ℕ) → Words m → 20 ≤ k → Layout m (translate m a k) a k
+layout m a k fit ok =
+    let u = moved m a k in
+    let x = get m (a + 18) in
+    let last = a + k - 1 in
+    let good = words m (a + 19) (a + 18) (k - 19) fit in
+    ((λ i small. unchanged u last x (a + i) (omega) ∙
+        away m (a + 19) (a + 18) (k - 19) (a + i) (inl (omega))),
+     (λ i lo hi.
+        let j = i - 18 in
+        let dst : a + i ≡ a + 18 + j = omega in
+        let src : a + i + 1 ≡ a + 19 + j = omega in
+        let exact : get u (a + i) ≡ get m (a + i + 1) =
+            rw (src, dst) (copied m (a + 19) (a + 18) (k - 19) j fit (inl (omega)) (omega)) in
+        unchanged u last x (a + i) (omega) ∙ exact),
+     stored u last x (good (base last)) ∙ (omega (size m (a + 18))))
+
+pub outside : (m : Bank) (a k i : ℕ) → 20 ≤ k → Outside a k i →
+    get (translate m a k) i ≡ get m i
+outside m a k i ok (inl before) =
+    unchanged (moved m a k) (a + k - 1) (get m (a + 18)) i (omega) ∙
+        away m (a + 19) (a + 18) (k - 19) i (inl (omega))
+outside m a k i ok (inr after) =
+    unchanged (moved m a k) (a + k - 1) (get m (a + 18)) i (omega) ∙
+        away m (a + 19) (a + 18) (k - 19) i (inr (omega))
+
+pub cells : (m : Bank) (a k i : ℕ) → 20 ≤ k → (i + 8 ≤ a) ⊎ (a + k ≤ i) →
+    translate m a k i ≡ m i
+cells m a k i ok (inl before) =
+    other_cell (moved m a k) (a + k - 1) 1 (get m (a + 18)) i (inl (omega)) ∙
+        cell m (a + 19) (a + 18) (k - 19) i (inl (omega))
+cells m a k i ok (inr after) =
+    other_cell (moved m a k) (a + k - 1) 1 (get m (a + 18)) i (inr (omega)) ∙
+        cell m (a + 19) (a + 18) (k - 19) i (inr (omega))

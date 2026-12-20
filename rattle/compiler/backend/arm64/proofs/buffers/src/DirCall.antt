@@ -1,0 +1,57 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- A positive signed result sets up the cursor. Zero and every
+-- negative word bypass memory accesses and return unchanged.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from std.Bool use Bool, cond
+from std.Path use refl, ap, ◌≡◌, ◌∙◌
+from A64.Word use W, H
+from A64.Flags use Flags
+from A64.Machine use State, Result, Bank, Next, Svc
+from A64Adapters.Motion use base, entry, run, response, stopped
+from A64Adapters.Branch use state, Finish
+from A64Adapters.Routes use registers
+from A64Adapters.Event use scratch
+from A64Buffers.Wait use at_pc
+from A64Buffers.WaitReply use negative, positive
+from A64Buffers.DirGuard use At
+
+abbrev pub call : State → State
+call t = stopped t 27
+
+abbrev pub check : State → State
+check u = state u (run 2 u)
+
+abbrev pub skip : State → State
+skip u = at_pc (check u) 0xba8
+
+abbrev pub prep : State → State
+prep u = at_pc (check u) 0x35c
+
+abbrev pub start : State → State
+start u = state (prep u) (run 2 (prep u))
+
+abbrev pub Route : State → Type 0
+Route t =
+    let k = call t in
+    (run 27 t ≡ Svc 0 k) × (k.pc ≡ base + 0x34c) × (k.r 8 ≡ 61) ×
+    (registers k ≡ (t.r 0, t.r 1, t.r 2, 0, 0, 0)) ×
+    (k.sp ≡ scratch t) × (k.mem ≡ t.mem) × (k.r 18 ≡ t.r 18) × (k.r 30 ≡ t.r 30) ×
+    ((n : ℕ) (mem : Bank) (f : Flags) →
+        let u = response k n mem f in
+        (negative n → (run 3 u ≡ Next (skip u)) × Finish t (skip u) 3 n mem) ×
+        (0 < n → n < H → t.r 1 + n ≤ W →
+            (run 3 u ≡ Next (prep u)) × (run 2 (prep u) ≡ Next (start u)) ×
+            At t (start u) 0 n × ((start u).mem ≡ mem)))
+
+pub getdents : (z : State) (lr : ℕ) → Route (entry z 78 lr)
+getdents z lr =
+    let t = entry z 78 lr in
+    (refl, refl, refl, refl, refl, refl, refl, refl,
+     λ n mem f.
+        let u = response (call t) n mem f in
+        let branch : Bool → Result = λ b. Next (record (check u) {
+            pc = cond b (base + 0xba8) (base + 0x35c) }) in
+        ((λ no. (ap branch no, (refl, refl, refl, refl, refl, refl))),
+         λ lo hi room. (ap branch (positive n lo hi), refl,
+            (grind_qf only (lo), refl, refl, refl, refl, refl, refl, refl,
+                omega, hi, room), refl)))

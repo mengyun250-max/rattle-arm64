@@ -1,0 +1,97 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Read exactly the two little-endian d_reclen bytes. The kernel
+-- buffer must contain those bytes even on the malformed-length path.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+from native.Bool use ltb
+from std.Bool use Bool, true, false, cond
+from std.Path use refl, ap, ◌≡◌, ◌∙◌
+from std.Logic use ◌⊎◌, inl, inr
+from A64.Word use W, H, wrap
+from A64.Flags use add_word, holds, cmp
+from A64.Machine use State, Bank, Result, Next, unpack
+from A64.Byte use get, size
+from A64Adapters.Branch use state
+from A64Adapters.Motion use base
+from A64Adapters.Event use scratch
+from A64Buffers.DirRecord use length, bounded
+from A64Buffers.ByteStep use run
+from A64Buffers.Wait use at_pc
+
+abbrev pub At : State → State → ℕ → ℕ → Type 0
+At t s i n =
+    (s.pc ≡ cond (ltb i n) (base + 0x364) (base + 0x3c4)) ×
+    (s.r 8 ≡ i) × (s.r 9 ≡ t.r 1) × (s.r 10 ≡ wrap (t.r 1 + 19)) ×
+    (s.r 11 ≡ n) × (s.sp ≡ scratch t) × (s.r 18 ≡ t.r 18) ×
+    (s.r 30 ≡ t.r 30) × (i ≤ n) × (n < H) × (t.r 1 + n ≤ W)
+
+abbrev pub Invalid : ℕ → ℕ → Type 0
+Invalid k left = (k < 20) ⊎ (left < k)
+
+abbrev pub reject : ℕ → ℕ → Bool
+reject k left = holds (cond (holds (cmp k 20) 2)
+    (cmp k left) (unpack (2 * 268435456))) 8
+
+pub bad : (k left : ℕ) → k < 65536 → left < H → Invalid k left → reject k left ≡ true
+bad k left hi word (inl short) = grind_qf
+bad k left hi word (inr long) = grind_qf
+
+pub good : (k left : ℕ) → left < H → 20 ≤ k → k ≤ left → reject k left ≡ false
+good k left word lo hi = grind_qf
+
+abbrev pub addr : State → ℕ
+addr s = add_word H (s.r 9) (s.r 8) false
+
+abbrev pub left : State → ℕ
+left s = add_word H (s.r 11) (W - 1 - s.r 8) true
+
+abbrev pub byte : State → ℕ → ℕ
+byte s i = get s.mem (wrap (addr s + i))
+
+abbrev pub bfi : ℕ → ℕ → ℕ
+bfi x y = x / 65536 * 65536 + y % 256 * 256 + x % 256
+
+abbrev pub len : State → ℕ
+len s = bfi (byte s 16) (byte s 17)
+
+abbrev pub test : State → State
+test s = state s (run 8 (at_pc s 0x364))
+
+abbrev pub branch : State → Bool → State
+branch s b = record (test s) { pc = cond b (base + 0xbb4) (base + 0x388) }
+
+pub compare : (s : State) → run 9 (at_pc s 0x364) ≡ Next (branch s (reject (len s) (left s)))
+compare s = refl
+
+pub read : (s : State) (a j : ℕ) → addr s ≡ a → a + j < W →
+    byte s j ≡ get s.mem (a + j)
+read s a j pos space = ap (get s.mem) (omega)
+
+pub decode : (s : State) (a : ℕ) → addr s ≡ a → a + 18 ≤ W → len s ≡ length s.mem a
+decode s a pos room =
+    let x = get s.mem (a + 16) in
+    let y = get s.mem (a + 17) in
+    ap (λ v. bfi v (byte s 17)) (read s a 16 pos (omega)) ∙
+        ap (bfi x) (read s a 17 pos (omega)) ∙ (omega (size s.mem (a + 16), size s.mem (a + 17)))
+
+abbrev pub Header : State → ℕ → ℕ → Type 0
+Header s a count =
+    let k = length s.mem a in
+    (addr s ≡ a) × (left s ≡ count) × (len s ≡ k) ×
+    (Invalid k count → run 9 s ≡ Next (branch s true)) ×
+    (20 ≤ k → k ≤ count → run 9 s ≡ Next (branch s false))
+
+pub check : (t s : State) (i n : ℕ) → At t s i n → i + 18 ≤ n →
+    Header s (t.r 1 + i) (n - i)
+check t s i n at room =
+    let a = t.r 1 + i in
+    let k = length s.mem a in
+    let pos : s.pc ≡ base + 0x364 = at.0 ∙ (grind_qf) in
+    let same : s ≡ at_pc s 0x364 = ap (λ p. record s { pc = p }) pos in
+    let p : addr s ≡ a = omega (at.1, at.2, at.10) in
+    let l : left s ≡ n - i = omega (at.1, at.4, at.9) in
+    let d = decode s a p (omega at.10) in
+    let go : Bool → Result = λ b. Next (branch s b) in
+    let path = ap (run 9) same ∙ compare s ∙ ap (λ x. go (reject x (left s))) d ∙
+        ap (λ x. go (reject k x)) l in
+    (p, l, d, (λ invalid. path ∙ ap go (bad k (n - i) (bounded s.mem a) (omega at.9) invalid)),
+        λ lo hi. path ∙ ap go (good k (n - i) (omega at.9) lo hi))

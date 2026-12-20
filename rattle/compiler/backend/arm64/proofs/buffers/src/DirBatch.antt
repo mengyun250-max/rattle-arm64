@@ -1,0 +1,80 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Parse lengths from the original reply. A converted prefix leaves
+-- the unread suffix untouched, including the next length field.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌
+from std.Path use refl, ap, sym, ◌≡◌, ◌∙◌
+from std.Bool use true, false
+from std.Logic use ◌⊎◌, inl, inr
+from A64.Machine use Map, Bank
+from A64.Byte use get
+from A64Calls.Stack use Intact
+from A64Buffers.Batch use interval
+from A64Buffers.Bytes use Region, Words
+from A64Buffers.HowBytes use Free, frame
+from A64Buffers.DirRecord use length, Layout, translate, cells, outside, layout
+
+abbrev pub Entries : Bank → ℕ → ℕ → ℕ → ℕ → Type 0
+Entries old p i end zero = i ≡ end
+Entries old p i end (suc r) =
+    let k = length old (p + i) in
+    (20 ≤ k) × (i + k ≤ end) × Entries old p (i + k) end r
+
+abbrev pub Space : Map → ℕ → Bank → ℕ → ℕ → Type 0
+Space m b old p n = Words old × Region m true p n × Region m false p n × Free b p n
+
+abbrev pub Output : Map → Bank → Bank → ℕ → ℕ → ℕ → Type 0
+Output m old out p i zero = true ≡ true
+Output m old out p i (suc r) =
+    let a = p + i in
+    let k = length old a in
+    Region m true (a + 16) (k - 16) × Region m false (a + 18) (k - 18) ×
+    Layout old out a k × Output m old out p (i + k) r
+
+abbrev pub Same : Bank → Bank → ℕ → ℕ → Type 0
+Same before after p end =
+    (i : ℕ) → (i < p) ⊎ (end ≤ i) → get after i ≡ get before i
+
+abbrev pub Suffix : Bank → Bank → ℕ → Type 0
+Suffix old mem p = (i : ℕ) → p ≤ i → get mem i ≡ get old i
+
+pub size : (old mem : Bank) (p : ℕ) → Suffix old mem p → length old p ≡ length mem p
+size old mem p same = sym (ap (λ x. x + get mem (p + 17) * 256) (same (p + 16) (omega)) ∙
+    ap (λ x. get old (p + 16) + x * 256) (same (p + 17) (omega)))
+
+pub tail : (old mem : Bank) (p k : ℕ) → Suffix old mem p → 20 ≤ k →
+    Suffix old (translate mem p k) (p + k)
+tail old mem p k same lo i room =
+    outside mem p k i lo (inr room) ∙ same i (omega)
+
+pub combine : (mem out : Bank) (p k end : ℕ) → 20 ≤ k → p + k ≤ end →
+    Same (translate mem p k) out (p + k) end → Same mem out p end
+combine mem out p k end lo hi next i (inl before) =
+    next i (inl (omega)) ∙ outside mem p k i lo (inl before)
+combine mem out p k end lo hi next i (inr after) =
+    next i (inr after) ∙ outside mem p k i lo (inr (omega))
+
+pub keep : (b p n a k : ℕ) (saved mem : Bank) → Free b p n → p ≤ a → a + k ≤ p + n →
+    20 ≤ k → Intact b saved mem → Intact b saved (translate mem a k)
+keep b p n a k saved mem space lo hi ok intact i small used =
+    cells mem a k (b + 8 * i) ok (frame b a k i small (sub space)) ∙ intact i small used
+  where
+    sub : Free b p n → Free b a k
+    sub (inl early) = inl (omega)
+    sub (inr late) = inr (omega)
+
+pub prepend : (m : Map) (b : ℕ) (old mem out : Bank) (p i end n r : ℕ) →
+    let a = p + i in
+    let k = length old a in
+    Space m b old p n → Words mem → Suffix old mem a → 20 ≤ k → i + k ≤ end → end ≤ n →
+    Same (translate mem a k) out (p + (i + k)) (p + end) →
+    Output m old out p (i + k) r → Output m old out p i (suc r)
+prepend m b old mem out p i end n r space fit suffix lo hi limit rest output =
+    let a = p + i in
+    let k = length old a in
+    let first = layout mem a k fit lo in
+    (interval m true p n (a + 16) (k - 16) space.1 (omega) (omega),
+     interval m false p n (a + 18) (k - 18) space.2 (omega) (omega),
+     ((λ j small. rest (a + j) (inl (omega)) ∙ first.0 j small ∙ suffix (a + j) (omega)),
+      (λ j start stop. rest (a + j) (inl (omega)) ∙ first.1 j start stop ∙
+        suffix (a + j + 1) (omega)),
+      rest (a + k - 1) (inl (omega)) ∙ first.2 ∙ suffix (a + 18) (omega)), output)

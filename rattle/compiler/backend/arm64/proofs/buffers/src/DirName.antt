@@ -1,0 +1,68 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌
+from std.Bool use false
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+from A64.Word use W, H, wrap
+from A64.Flags use add_word
+from A64.Machine use State, Next
+from A64.Byte use get, size
+from A64Adapters.Branch use state
+from A64Adapters.Motion use base
+from A64Adapters.Event use scratch
+from A64Buffers.ByteStep use run
+from A64Buffers.ByteLoop use Name, Done, execute, shift
+from A64Buffers.DirRecord use length, moved
+from A64Buffers.DirGuard use branch, addr, byte, len, Header, At, read
+
+abbrev pub start : State → State
+start s = state s (run 5 (branch s false))
+
+abbrev pub count : State → ℕ
+count s = wrap (add_word H (wrap (byte s 17 * 256)) (byte s 16) false + W - 19)
+
+pub remaining : (s : State) (a k : ℕ) → addr s ≡ a → a + 20 ≤ W →
+    k ≡ length s.mem a → 20 ≤ k → count s ≡ k - 19
+remaining s a k pos room same lo =
+    let x = read s a 16 pos (omega) in
+    let y = read s a 17 pos (omega) in
+    omega (size s.mem (a + 16), size s.mem (a + 17))
+
+abbrev pub Finish : State → State → State → ℕ → ℕ → ℕ → Type 0
+Finish t s u i n k =
+    let a = t.r 1 + i in
+    (u.pc ≡ base + 0x3b0) × (u.r 8 ≡ i) × (u.r 9 ≡ t.r 1) ×
+    (u.r 10 ≡ wrap (t.r 1 + 19)) × (u.r 11 ≡ n) ×
+    (u.sp ≡ scratch t) × (u.r 18 ≡ t.r 18) × (u.r 30 ≡ t.r 30) ×
+    (u.r 12 ≡ a) × (u.r 13 ≡ k) × (u.r 14 ≡ get s.mem (a + 18)) ×
+    (u.mem ≡ moved s.mem a k)
+
+pub prepare : (t s : State) (i n k : ℕ) → At t s i n →
+    let a = t.r 1 + i in
+    Header s a (n - i) → k ≡ length s.mem a → 20 ≤ k → i + k ≤ n →
+    (run 5 (branch s false) ≡ Next (start s)) ×
+    Name (start s) (start s) (a + 19) (a + 18) (k - 19)
+prepare t s i n k at hdr same lo hi =
+    let a = t.r 1 + i in
+    let x : (start s).r 16 ≡ add_word H (s.r 10) (s.r 8) false = refl in
+    let pc : (start s).pc ≡ base + 0x39c = refl in
+    (refl, (pc ∙ (grind_qf only (lo)), x ∙ (omega (at.1, at.3)), omega,
+        remaining s a k hdr.0 (omega at.10) same lo, omega at.10,
+        refl, (λ j small. refl), λ j big. refl))
+
+pub copy : (t s : State) (i n k : ℕ) → At t s i n →
+    let a = t.r 1 + i in
+    Header s a (n - i) → k ≡ length s.mem a → 20 ≤ k → i + k ≤ n →
+    let r = start s in
+    (u : State) × (run 5 (branch s false) ≡ Next r) ×
+        Done (Name r) r u (a + 19) (a + 18) (k - 19) × Finish t s u i n k
+copy t s i n k at hdr same lo hi =
+    let a = t.r 1 + i in
+    let r = start s in
+    let prep = prepare t s i n k at hdr same lo hi in
+    let path = execute (k - 19) (Name r) (shift r) r (a + 19) (a + 18) prep.1 in
+    let z = path.1.1 in
+    (path.0, prep.0, path.1,
+        (z.0, z.6 8 (omega) ∙ at.1, z.6 9 (omega) ∙ at.2, z.6 10 (omega) ∙ at.3,
+         z.6 11 (omega) ∙ at.4, z.5 ∙ at.5, z.7 18 (omega) ∙ at.6, z.7 30 (omega) ∙ at.7,
+         z.6 12 (omega) ∙ hdr.0, z.6 13 (omega) ∙ hdr.2 ∙ sym same,
+         z.6 14 (omega) ∙ read s a 18 hdr.0 (omega at.10), path.1.2))
