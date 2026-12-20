@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: Apache-2.0
+fn plus(x: u8) -> u8 { x + 2 }
+fn twice(x: u8) -> u8 { x * 2 }
+fn identity<T>(a: T) -> T { a }
+
+static OPS: [fn(u8) -> u8; 2] = [plus, twice];
+static CHOOSE: fn(u8) -> u8 = identity::<u8>;
+static DUP: [fn(u8) -> u8; 3] = [plus; 3];
+
+fn main() -> u8 {
+    let n = CHOOSE(19);
+    let a = OPS[0];
+    let b = OPS[1];
+    let c = DUP[2];
+    b(a(n)) + c(3)
+}

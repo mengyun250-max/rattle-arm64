@@ -222,11 +222,41 @@ discover program (suc fuel) bodies q sites done (target ∷ rest) =
         ]
     ]
 
+-- Objects can be the only owners of a function instance or a runtime
+-- descriptor. Seed the same queue used for calls, including the concrete
+-- generic arguments in the initializer's own term environment.
+abbrev mutual
+  roots : Environment → M.Constant → List Callee
+  roots env (M.function_constant id args) = elim (traverse (lookup env) args) [
+    | some types ↦ [ record { id = id; generic_args = types } ]
+    | none ↦ []
+  ]
+  roots env (M.table_constant term) = elim (lookup env term) [
+    | some witness ↦ [ descriptor_key witness ]
+    | none ↦ []
+  ]
+  roots env (M.aggregate_constant _ _ fields) = field_roots env fields
+  roots env (M.repeat_constant _ _ value) = roots env value
+  roots _ _ = []
+
+  field_roots : Environment → M.Constants → List Callee
+  field_roots _ M.no_constants = []
+  field_roots env (M.next_constant v rest) = roots env v ++ field_roots env rest
+
+abbrev static_roots : Declarations → M.Static → List Callee
+static_roots decl it =
+    let terms : M.Generics = record { parameter_count = 0; terms = it.terms } in
+    elim (instantiate decl terms []) [
+      | some env ↦ roots env it.initial
+      | none ↦ []  -- Wire.data_item rejects this object.
+    ]
+
 abbrev pub reachable : Program → ℕ → Search
 reachable program main =
     let start : Callee = record { id = main; generic_args = [] } in
-    let q = enqueue (record { seen = empty; count = 0; later = [] }) [ start ] in
-    discover program 8192 empty (record q { later = [] }) [] [] [ start ]
+    let seeds = start ∷ flat_map (static_roots program.declarations) program.statics in
+    let q = enqueue (record { seen = empty; count = 0; later = [] }) seeds in
+    discover program 8192 empty (record q { later = [] }) [] [] (reverse q.later)
 
 abbrev pub index_of :
     Declarations → Environment → Keys → M.FunctionRef → Option ℕ

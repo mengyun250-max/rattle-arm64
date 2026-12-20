@@ -343,6 +343,7 @@ impl Reader<'_> {
             2 => Initial::Repeat(self.word32()?, Box::new(self.initial(d + 1)?)),
             3 => Initial::Address(self.idx()?, self.idx()?),
             4 => Initial::Zero,
+            6 => Initial::Code(self.n()?),
             n => return Err(format!("unsupported static initializer {n}")),
         })
     }

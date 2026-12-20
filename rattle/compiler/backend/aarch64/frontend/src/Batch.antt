@@ -128,12 +128,15 @@ survey traits main defs = elim (reachable (assemble traits defs) main) [
 abbrev locals_of : List Definition → List ℕ
 locals_of defs = filter_map (elim [ of_thread_local id _ ↦ some id | _ ↦ none ]) defs
 
-abbrev pub header : Traits → List Definition → ℕ → Words
-header traits defs count =
+abbrev keys_of : List Callee → Keys
+keys_of order = index_by (λ pair. key pair.0.id) (map (λ pair. (pair.1, pair.0)) (numbered order))
+
+abbrev pub header : Traits → List Definition → List Callee → ℕ → Words
+header traits defs order count =
     let p = assemble traits defs in
     let locals = locals_of defs in
     4 ∷ 0 ∷ (length p.statics + length locals) ∷
-        (flat_map (data_item p) p.statics ++ flat_map (tls_item p) locals ++ [ count ])
+        (flat_map (data_item p (keys_of order)) p.statics ++ flat_map (tls_item p) locals ++ [ count ])
 
 abbrev lower : Program → List ℕ → Keys → (ℕ × Callee) → Words
 lower p locals known (i, target) =
@@ -149,5 +152,5 @@ lower p locals known (i, target) =
 abbrev pub page : Traits → List Definition → List Callee → ℕ → ℕ → Words
 page traits defs order start count =
     let ids = numbered order in
-    let keys : Keys = index_by (λ pair. key pair.0.id) (map (λ pair. (pair.1, pair.0)) ids) in
+    let keys = keys_of order in
     flat_map (lower (assemble traits defs) (locals_of defs) keys) (take count (skip start ids))

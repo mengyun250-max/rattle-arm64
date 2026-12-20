@@ -13,6 +13,7 @@ pub enum Initial {
     Fields(usize, Vec<Initial>),
     Repeat(u32, Box<Initial>),
     Address(usize, usize),
+    Code(u64),
 }
 #[derive(Debug)]
 pub struct Static {
@@ -28,7 +29,12 @@ pub struct Data {
 }
 
 impl Data {
-    pub fn place(items: &[Static], layouts: &Layouts, base: u64) -> Res<Self> {
+    pub fn place(
+        items: &[Static],
+        layouts: &Layouts,
+        base: u64,
+        code: &dyn Fn(u64) -> Res<u64>,
+    ) -> Res<Self> {
         let mut data = Self::default();
         let mut offsets = Vec::new();
         for item in items {
@@ -53,12 +59,19 @@ impl Data {
         for (item, off) in items.iter().zip(offsets) {
             let dest = &mut data.sections[item.writable as usize]
                 [off..off + layouts.size(item.ty) as usize];
-            write(layouts, &data.addresses, item.ty, dest, &item.initial)?;
+            write(layouts, &data.addresses, code, item.ty, dest, &item.initial)?;
         }
         Ok(data)
     }
 }
-fn write(layouts: &Layouts, addresses: &[u64], ty: Ty, dst: &mut [u8], init: &Initial) -> Res<()> {
+fn write(
+    layouts: &Layouts,
+    addresses: &[u64],
+    code: &dyn Fn(u64) -> Res<u64>,
+    ty: Ty,
+    dst: &mut [u8],
+    init: &Initial,
+) -> Res<()> {
     match init {
         Initial::Zero => dst.fill(0),
         Initial::Bits(x) => {
@@ -77,6 +90,7 @@ fn write(layouts: &Layouts, addresses: &[u64], ty: Ty, dst: &mut [u8], init: &In
                 write(
                     layouts,
                     addresses,
+                    code,
                     t,
                     &mut dst[start..start + layouts.size(t) as usize],
                     v,
@@ -96,9 +110,15 @@ fn write(layouts: &Layouts, addresses: &[u64], ty: Ty, dst: &mut [u8], init: &In
             let stride = layouts.size(t) as usize;
             if stride != 0 {
                 for d in dst.chunks_exact_mut(stride) {
-                    write(layouts, addresses, t, d, item)?;
+                    write(layouts, addresses, code, t, d, item)?;
                 }
             }
+        }
+        Initial::Code(id) => {
+            if !ty.pointer() {
+                return Err("expected a code pointer destination".into());
+            }
+            dst.copy_from_slice(&code(*id)?.to_le_bytes());
         }
         Initial::Address(i, extra) => {
             if !ty.pointer() {

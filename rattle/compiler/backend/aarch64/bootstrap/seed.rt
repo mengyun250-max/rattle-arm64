@@ -458,6 +458,15 @@ fn initial(p: *mut u8, t: usize, pos: usize, depth: usize, write_it: bool) {
         let addend = next(p);
         if t != 364 && t != 464 { fail(p, 70, t); }
         if write_it { little(p, pos, 8, address(p, target, addend)); }
+    } else if tag == 6 {
+        let id = next(p);
+        if t != 364 && t != 464 { fail(p, 70, t); }
+        if id >= MAX_FUNCTIONS { fail(p, 79, id); }
+        if write_it {
+            let to = load(p, LABEL + id);
+            if to == 0 { fail(p, 19, id); }
+            little(p, pos, 8, BASE + HEADER + (to - 1) * 4);
+        }
     } else if tag != 4 { fail(p, 71, tag); }
 }
 
@@ -478,7 +487,13 @@ fn objects(p: *mut u8) {
         initial(p, t, at, 0, false);
         i += 1;
     }
+}
+
+// Function and data addresses must both be final before expanding
+// initializers. This also preserves relocations inside repeated arrays.
+fn initialize_objects(p: *mut u8) {
     let resume = load(p, CURSOR);
+    let count = load(p, STATIC_COUNT);
     let mut j = 0usize;
     while j < count {
         let info = OBJECTS + j * 3;
@@ -2098,6 +2113,7 @@ fn main() -> u8 {
     let end = skip(p);
     if end != load(p, LIMIT) { fail(p, 44, end); }
     resolve(p);
+    initialize_objects(p);
     image(p);
     0
 }

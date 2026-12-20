@@ -1177,5 +1177,5 @@ pub fn compile(p: &Program) -> Res<crate::Object> {
             .function()
             .map_err(|e| format!("function {id}: {e}"))?;
     }
-    a.object(&p.statics, &p.layouts)
+    a.object(&p.statics, &p.layouts, &labels)
 }

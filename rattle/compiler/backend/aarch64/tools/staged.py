@@ -229,7 +229,7 @@ def encode(helper, work, source, order):
     n = len(order)
     report(f"emitting {n} function instances")
     lines = [source, "abbrev order : List Callee\norder = " + " ∷ ".join(order) + " ∷ []",
-             f"pub metadata : List ℕ\nmetadata = L.header traits defs {n}"]
+             f"pub metadata : List ℕ\nmetadata = L.header traits defs order {n}"]
 
     def declare(i, k):
         name = f"p{i}n{k}"

@@ -123,11 +123,25 @@ impl Assembler {
     }
     #[cfg(test)]
     pub fn finish(self) -> Result<Vec<u8>, String> {
-        Ok(self.object(&[], &Layouts::default())?.link()?.image())
+        Ok(self
+            .object(&[], &Layouts::default(), &Default::default())?
+            .link()?
+            .image())
     }
-    pub fn object(mut self, items: &[Static], layouts: &Layouts) -> Result<Object, String> {
+    pub fn object(
+        mut self,
+        items: &[Static],
+        layouts: &Layouts,
+        functions: &std::collections::BTreeMap<u64, Label>,
+    ) -> Result<Object, String> {
         let base = elf::data_base(self.code.len());
-        let data = Data::place(items, layouts, base)?;
+        // Function labels are final. Both ELF writers use the same
+        // fixed text base, so data can embed these addresses directly.
+        let data = Data::place(items, layouts, base, &|id| {
+            let label = functions.get(&id).ok_or("unknown static function")?;
+            let word = self.labels[label.0].ok_or("unresolved static function")?;
+            Ok(elf::BASE + (elf::START + 4 * word) as u64)
+        })?;
         // Both ELF writers place code at START from a 64 KiB-aligned
         // image base. ADRP always uses 4 KiB units, even on 16 KiB Linux.
         for (pc, label) in self.functions {
