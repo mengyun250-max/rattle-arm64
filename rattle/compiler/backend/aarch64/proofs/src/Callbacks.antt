@@ -1,0 +1,49 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Arithmetic model of static callback relocations in bootstrap/seed.rt
+-- and src/a64.rs. Instruction numbers are zero-based. The seed stores
+-- each defined label as pc + 1 and reserves zero for an absent label.
+from std.Nat use
+    ℕ, zero, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌,
+    zero-lt-suc, add_assoc, add-sub_cancel, add-sub_cancel_left, mul_comm,
+    add-mul-mod_self_right, mul-div_cancel, le_refl, add-le-add, le_trans,
+    add-lt-add_of_le_of_lt, lt_of_lt_of_le, le_of_eq, suc-mul, mul-le-mul_right
+from std.Path use ◌≡◌, ap, sym, ◌∙◌
+
+abbrev pub address : (text pc : ℕ) → ℕ
+address text pc = text + pc * 4
+
+-- The two writers use different addition orders and label conventions.
+pub agree : (base header pc : ℕ) →
+    address (base + header) (pc + 1 - 1) ≡ base + (header + 4 * pc)
+agree base header pc =
+    ap (address (base + header)) (add-sub_cancel pc 1)
+    ∙ add_assoc base header (pc * 4)
+    ∙ ap (λ n. base + (header + n)) (mul_comm pc 4)
+
+pub aligned : (text pc : ℕ) → text % 4 ≡ zero → address text pc % 4 ≡ zero
+aligned text pc aligned_text = add-mul-mod_self_right text pc 4 ∙ aligned_text
+
+abbrev pub index : (text pointer : ℕ) → ℕ
+index text pointer = (pointer - text) / 4
+
+pub recovered : (text pc : ℕ) → index text (address text pc) ≡ pc
+recovered text pc =
+    ap (λ n. n / 4) (add-sub_cancel_left text (pc * 4))
+    ∙ mul-div_cancel pc (zero-lt-suc 3)
+
+pub distinct : (text x y : ℕ) → address text x ≡ address text y → x ≡ y
+distinct text x y same =
+    sym (recovered text x) ∙ ap (index text) same ∙ recovered text y
+
+-- Every one of the four bytes lies below the end of the text region.
+pub within : (text pc count byte : ℕ) → pc < count → byte < 4 →
+    address text pc + byte < address text count
+within text pc count byte valid small =
+    finish (lt_of_lt_of_le (add-lt-add_of_le_of_lt (le_refl (address text pc)) small)
+        (le_of_eq (add_assoc text (pc * 4) 4)))
+  where
+    finish : text + pc * 4 + byte < text + (pc * 4 + 4) →
+        text + pc * 4 + byte < text + count * 4
+    finish h = lt_of_lt_of_le h
+        (add-le-add (le_refl text)
+          (le_trans (le_of_eq (sym (suc-mul pc 4))) (mul-le-mul_right 4 valid)))
