@@ -1,0 +1,69 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Decode the actual MOVN path, including the masks preceding it in
+-- Decode.other, integer, selection, memory and runtime.
+from Prim.Native.Nat use ℕ, ◌<◌, ◌+◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, bit_and, bit_or
+from native.Bits use bit_laws
+from native.Bool use ltb
+from std.Bool use true, false
+from std.Path use refl, ◌≡◌
+from A64.Word use little, fetch32
+from A64.Decode use decode, matches, set, MoveN
+from A64.Immediate use immediate
+
+abbrev pub inverted : ℕ → ℕ → ℕ → ℕ
+inverted d i j = 0x92800000 + j * 2097152 + i * 32 + d
+
+pub decode_n : (d i j : ℕ) → d < 32 → i < 65536 → j < 4 →
+    decode (little (inverted d i j)) ≡ MoveN d i (2 ^ (16 * j))
+decode_n d i j rd hi hw =
+    let w = inverted d i j in
+    let ok : ltb w 4294967296 ≡ true = grind_qf in
+    let major : w / 67108864 ≡ 36 = omega in
+    let byte : w / 16777216 ≡ 146 = omega in
+    let head : w / 8388608 ≡ 293 = omega in
+    let top : set w 31 ≡ true = grind_qf in
+    let dest : w % 32 ≡ d = omega in
+    let imm : w / 32 % 65536 ≡ i = omega in
+    let lane : w / 2097152 % 4 ≡ j = omega in
+    let g0 : matches w 0x7e000000 0x34000000 ≡ false = grind bit_laws in
+    let g1 : matches w 0x7e000000 0x36000000 ≡ false = grind bit_laws in
+    let g2 : matches w 0xfffffc1f 0xd61f0000 ≡ false = grind bit_laws in
+    let g3 : matches w 0xfffffc1f 0xd63f0000 ≡ false = grind bit_laws in
+    let g4 : matches w 0xfffffc1f 0xd65f0000 ≡ false = grind bit_laws in
+    let g5 : matches w 0x9fe0fc00 0x8b000000 ≡ false = grind bit_laws in
+    let g6 : matches w 0xffe0fc00 0x8b000c00 ≡ false = grind bit_laws in
+    let g7 : matches w 0x9fe0fc00 0x9a000000 ≡ false = grind bit_laws in
+    let g8 : matches w 0x7fe0ffe0 0x2a0003e0 ≡ false = grind bit_laws in
+    let g9 : matches w 0xfffffc00 0x12001c00 ≡ false = grind bit_laws in
+    let g10 : matches w 0xfffffc00 0x52030000 ≡ false = grind bit_laws in
+    let g11 : matches w 0xff80001f 0xf100001f ≡ false = grind bit_laws in
+    let g12 : matches w 0xffe00c10 0xfa400000 ≡ false = grind bit_laws in
+    let g13 : matches w 0xffe00c00 0x9a800000 ≡ false = grind bit_laws in
+    let g14 : matches w 0xffc00000 0x52800000 ≡ false = grind bit_laws in
+    let g15 : matches w 0xffff0fe0 0x1a9f07e0 ≡ false = grind bit_laws in
+    let g16 : matches w 0xfffffc00 0xb3401c00 ≡ false = grind bit_laws in
+    let g17 : matches w 0xfffffc00 0xd3401c00 ≡ false = grind bit_laws in
+    let g18 : matches w 0xffc003e0 0xa98003e0 ≡ false = grind bit_laws in
+    let g19 : matches w 0xffc003e0 0xa8c003e0 ≡ false = grind bit_laws in
+    let g20 : matches w 0xffc003e0 0xa90003e0 ≡ false = grind bit_laws in
+    let g21 : matches w 0xffa00c00 0xf8000000 ≡ false = grind bit_laws in
+    let g22 : matches w 0xff800000 0xf9000000 ≡ false = grind bit_laws in
+    let g23 : matches w 0xff800000 0x92800000 ≡ true = grind bit_laws in
+    rw (fetch32 w (omega), ok, major, byte, head, top,
+        g0, g1, g2, g3, g4, g5, g6, g7, g8, g9, g10, g11, g12, g13, g14,
+        g15, g16, g17, g18, g19, g20, g21, g22, g23, dest, imm, lane) refl
+
+-- X variant of encode/src/data.rt::move_wide. The inputs are the
+-- opcode bits, destination, imm16 field and halfword index respectively.
+abbrev pub raw : ℕ → ℕ → ℕ → ℕ → ℕ
+raw op d i j = bit_or (bit_or (bit_or (bit_or (bit_or 0x80000000 op) 0x12800000)
+    (bit_and j 3 * 2097152)) (bit_and i 65535 * 32)) (bit_and d 31)
+
+pub movn : (d i j : ℕ) → d < 32 → i < 65536 → j < 4 → raw 0 d i j ≡ inverted d i j
+movn d i j rd hi hw = grind bit_laws
+
+pub movz : (d i j : ℕ) → d < 32 → i < 65536 → j < 4 → raw 0x40000000 d i j ≡ immediate false d i j
+movz d i j rd hi hw = grind bit_laws
+
+pub movk : (d i j : ℕ) → d < 32 → i < 65536 → j < 4 → raw 0x60000000 d i j ≡ immediate true d i j
+movk d i j rd hi hw = grind bit_laws

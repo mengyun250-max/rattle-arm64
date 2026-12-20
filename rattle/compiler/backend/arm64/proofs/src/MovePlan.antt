@@ -1,0 +1,69 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Build the execution in low-to-high halfword order. More appends at
+-- the end. A skipped field does not advance the PC or emit a NOP.
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌%◌, ◌-◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.Logic use ◌≢◌
+from std.Path use refl, ap, ◌≡◌, ◌∙◌
+from A64.Machine use State, Map, Next, assign, read, execute, chain, run, step, fetch
+from A64.Word use W, wrap
+from A64.Decode use decode
+from A64.Relocation use keep
+from A64.MoveStep use place, base, move, execute_move
+
+pub data Code : Type 0 where
+    Empty : Code
+    More : Code → ℕ → Code
+
+abbrev pub count : Code → ℕ
+count Empty = 0
+count (More p w) = count p + 1
+
+abbrev pub At : Map → ℕ → ℕ → Type 0
+At m a w = (a % 4 ≡ 0) × (m.base ≤ a) × (a + 4 ≤ W) × (m.image (a - m.base) ≡ w)
+
+pub fetch_at : (m : Map) (a w : ℕ) → At m a w → fetch m a ≡ decode w
+fetch_at m a w at =
+    let ok : eqb (a % 4) 0 && leb m.base a && leb (a + 4) W ≡ true =
+            grind_qf (at.0, at.1, at.2) in
+    rw (ok, at.3) refl
+
+abbrev pub Placed : Map → ℕ → Code → Type 0
+Placed m pc Empty = pc < W
+Placed m pc (More p w) = Placed m pc p × At m (wrap (pc + 4 * count p)) w
+
+abbrev pub previous : Bool → ℕ → Code → State → ℕ
+previous b d p s = cond (eqb (count p) 0) (base b) (read s.r d)
+
+abbrev pub Correct : Bool → ℕ → Code → ℕ → Type 0
+Correct b d p v = (m : Map) (s : State) → Placed m s.pc p →
+    (u : State) × (run m (count p) s ≡ Next u) × (u.pc ≡ wrap (s.pc + 4 * count p)) ×
+    (u.sp ≡ s.sp) × (u.mem ≡ s.mem) × (u.nzcv ≡ s.nzcv) ×
+    ((r : ℕ) → r ≢ d → u.r r ≡ s.r r) × (previous b d p u ≡ v)
+
+pub initial : (b : Bool) (d : ℕ) → Correct b d Empty (base b)
+initial b d m s at = (s, refl, omega, refl, refl, refl, λ _ _. refl, refl)
+
+abbrev pub extend : Bool → ℕ → ℕ → ℕ → Code → Code
+extend b d i j p = More p (move b (eqb (count p) 0) d i j)
+
+pub append : (b : Bool) (d i j v : ℕ) (p : Code) → d < 31 → i < 65536 → j < 4 →
+    Correct b d p v → Correct b d (extend b d i j p) (keep v i (place j))
+append b d i j v p hd hi hj good m s at =
+    let done = good m s at.0 in
+    let t = done.0 in
+    let w = move b (eqb (count p) 0) d i j in
+    let x = keep v i (place j) in
+    let u = assign t d x in
+    let code = ap (fetch m) done.2 ∙ fetch_at m _ w at.1 in
+    let last : step m t ≡ Next u =
+            ap (execute m t) code ∙ execute_move m t b (eqb (count p) 0) d i j hd hi hj
+            ∙ ap (λ y. Next (assign t d (keep y i (place j)))) done.7 in
+    let pc : u.pc ≡ wrap (s.pc + 4 * (count p + 1)) = omega done.2 in
+    let keep_reg : (r : ℕ) → r ≢ d → u.r r ≡ s.r r =
+            λ r away. (let out : u.r r ≡ t.r r = grind_qf in out ∙ done.6 r away) in
+    let more : eqb (count p + 1) 0 ≡ false = grind_qf in
+    let reg : read u.r d ≡ x = grind_qf in
+    (u, chain m (count p) 1 s t _ done.1 last, pc, done.3, done.4, done.5, keep_reg,
+     rw more reg)
