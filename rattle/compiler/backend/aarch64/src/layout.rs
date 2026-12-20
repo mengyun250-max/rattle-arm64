@@ -19,6 +19,8 @@ impl Tag {
 pub enum Kind {
     Struct(u64, Vec<(u32, Ty)>),
     Array(Ty, u32),
+    // Exact extent and alignment of the inner type, but with no projections.
+    Uninit(Ty),
     Enum(u64, Tag, Vec<Vec<(u32, Ty)>>),
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,7 +55,7 @@ impl Layouts {
         };
         match &shape.kind {
             Kind::Struct(_, fields) => check_fields(fields)?,
-            Kind::Array(_, _) => {}
+            Kind::Array(_, _) | Kind::Uninit(_) => {}
             Kind::Enum(_, tag, cases) => {
                 if !matches!(tag.size, 0 | 1 | 2 | 4 | 8)
                     || tag.off > shape.size
@@ -167,6 +169,7 @@ impl Layouts {
             Kind::Struct(_, fields) => fields[i],
             Kind::Array(elem, _) => (self.size(*elem) * i as u32, *elem),
             Kind::Enum(_, _, v) => v[variant][i],
+            Kind::Uninit(_) => return Err("cannot project uninitialized bytes".into()),
         })
     }
 }

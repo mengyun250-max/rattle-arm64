@@ -1,0 +1,49 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The reference list in Encoding.Lang is deliberately small. Provide native
+-- definitions for three additional Linux declarations only on this target.
+-- The normal call checks still enforce argument count, types and result.
+from RattleDenotation.Program use Program
+use RattleLanguage.Syntax as M
+from RattleReference.Names.Items use Item, Items, a_function, attribute, item, missing
+from RattleReference.Prelude use
+    List, Option, String, [], is_some, length, none, some, spells, ℕ, if◌then◌else◌, ◌<◌, ◌∷◌
+
+abbrev system : String → List M.Ty → List M.Operand → M.Function
+system name parameters args =
+    let dst = length parameters in
+    record {
+        generics = record { parameter_count = 0; terms = [] };
+        parameters = parameters;
+        variables = [ M.isize ];
+        result = M.isize;
+        body = M.seq (M.assign dst (M.intrinsic (M.system_call name) args))
+            (M.seq (M.return (M.copy dst)) M.skip);
+    }
+
+abbrev vectored : String → M.Function
+vectored name =
+    system name [ M.int M.u32, M.raw_pointer, M.usize ] [ M.copy 0, M.copy 1, M.copy 2 ]
+
+abbrev native : Item → Option M.Function
+native it = if is_some (attribute it "refused") then none else
+    elim it.kind [
+      | a_function f ↦ elim f.body [
+        | missing ↦ elim (attribute it "system_call") [
+          | some name ↦
+            if spells "getpid" name then some (system "getpid" [] []) else
+            if spells "readv" name then some (vectored "readv") else
+            if spells "writev" name then some (vectored "writev") else none
+          | _ ↦ none
+        ]
+        | _ ↦ none
+      ]
+      | _ ↦ none
+    ]
+
+abbrev pub supply : Items → Program → Program
+supply items app = record app {
+    functions = λ id. elim (app.functions id) [
+      | some f ↦ some f
+      | none ↦ if id < items.count then native (item items id) else none
+    ]
+}

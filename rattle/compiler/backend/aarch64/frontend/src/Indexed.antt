@@ -15,11 +15,11 @@ from RattleReference.Program.Definitions use define
 from RattleReference.Program.Linking use Compiled, link
 
 -- Like RattleStage0.owner_of, follow synthetic IDs back to the source item.
-abbrev owner : ℕ → ℕ → ℕ
+abbrev pub owner : ℕ → ℕ → ℕ
 owner zero id = id
 owner (suc n) id = if id < 2 ^ 32 then id else owner n (owner_id id)
 
-abbrev part : Items → ℕ → Program
+abbrev pub part : Items → ℕ → Program
 part items id =
     let root = owner 4 id in
     let definitions = if root < items.count then
@@ -43,6 +43,7 @@ abbrev pub extend : Items → Program → Program
 extend items app =
     let base = app.declarations in
     let decl : Declarations = record base {
+      thread_locals = fallback base.thread_locals items (λ p. p.declarations.thread_locals);
       types = fallback base.types items (λ p. p.declarations.types);
       impls = fallback base.impls items (λ p. p.declarations.impls);
     } in

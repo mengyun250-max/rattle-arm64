@@ -67,7 +67,7 @@ if args.core_index:
     examples = ["layout.rt", "options.rt"]
     if "alloc" in crates:
         sources.append("bump")
-        examples.extend(["libraries.rt", "vector.rt"])
+        examples.extend(["libraries.rt", "vector.rt", "objects.rt"])
         optional.append("  ./bin/rattle-aarch64 --unproved --core-index ./core-index --extern alloc "
                         "--crate bump=rattle/library/bump/src/lib.rt examples/indexed/vector.rt -o ./vector")
         optional.append('  ./vector; echo "$?"  # 56')

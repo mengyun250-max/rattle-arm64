@@ -25,23 +25,27 @@ mod _ (decl : Declarations) (env : Environment) where
       bind (traverse (known_arg env) args) (method_of decl witness trait index)
   resolve _ = none
 
-abbrev mutual
-  references : M.Body → List M.FunctionRef
-  references M.skip = []
-  references (M.seq s rest) = called s ++ references rest
+-- All statically reachable references, including inside nested switches.
+mod _ {A : Type 0} (visit : M.Statement → List A) where
+  abbrev mutual
+    pub in_body : M.Body → List A
+    in_body M.skip = []
+    in_body (M.seq s rest) = visit s ++ nested s ++ in_body rest
 
-  called : M.Statement → List M.FunctionRef
-  called (M.call _ f _) = [ f ]
-  called (M.with_storage _ _ b) = references b
-  called (M.cond _ left right) = references left ++ references right
-  called (M.block b) = references b
-  called (M.loop b) = references b
-  called (M.switch _ arms) = branches arms
-  called _ = []
+    nested : M.Statement → List A
+    nested (M.with_storage _ _ b) = in_body b
+    nested (M.cond _ left right) = in_body left ++ in_body right
+    nested (M.block b) = in_body b
+    nested (M.loop b) = in_body b
+    nested (M.switch _ arms) = branches arms
+    nested _ = []
 
-  branches : M.Arms → List M.FunctionRef
-  branches (M.otherwise b) = references b
-  branches (M.arm _ b rest) = references b ++ branches rest
+    branches : M.Arms → List A
+    branches (M.otherwise b) = in_body b
+    branches (M.arm _ b rest) = in_body b ++ branches rest
+
+abbrev references : M.Body → List M.FunctionRef
+references = in_body (elim [ M.call _ f _ ↦ [ f ] | _ ↦ [] ])
 
 abbrev pub instance : Program → Callee → Option (M.Function × Environment)
 instance program target =
@@ -49,18 +53,26 @@ instance program target =
     bind (instantiate program.declarations f.generics target.generic_args)
         λ env. some (f, env)
 
+pub data Search : Type 0 where
+  found : List Callee → Search
+  unavailable : ℕ → Search
+  out_of_fuel : Search
+
 -- Only newly discovered instances are visited. Recursive edges and duplicate
 -- calls resolve to an existing index. Refuse runaway polymorphic recursion.
-abbrev discover : Program → ℕ → List Callee → List Callee → Option (List Callee)
-discover _ _ seen [] = some seen
-discover _ zero _ (_ ∷ _) = none
+abbrev discover : Program → ℕ → List Callee → List Callee → Search
+discover _ _ seen [] = found seen
+discover _ zero _ (_ ∷ _) = out_of_fuel
 discover program (suc fuel) seen (target ∷ rest) =
-    bind (instance program target) λ (f, env).
-    let uses = filter_map (resolve program.declarations env) (references f.body) in
-    let fresh = filter (λ item. not (any (same_callee item) seen)) (distinct same_callee uses) in
-    discover program fuel (seen ++ fresh) (rest ++ fresh)
+    elim (instance program target) [
+      | none ↦ unavailable target.id
+      | some (f, env) ↦
+        let uses = filter_map (resolve program.declarations env) (references f.body) in
+        let fresh = filter (λ item. not (any (same_callee item) seen)) (distinct same_callee uses) in
+        discover program fuel (seen ++ fresh) (rest ++ fresh)
+    ]
 
-abbrev pub reachable : Program → ℕ → Option (List Callee)
+abbrev pub reachable : Program → ℕ → Search
 reachable program main =
     let start : Callee = record { id = main; generic_args = [] } in
     discover program 2048 [ start ] [ start ]

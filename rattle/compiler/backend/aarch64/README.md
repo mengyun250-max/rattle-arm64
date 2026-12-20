@@ -69,6 +69,10 @@ If you move the binary, set `RATTLE_A64_ROOT` to this directory.
   See [bulk.rt](examples/bulk.rt) for the freestanding runtime intrinsics.
 - The minimal core declares Linux read and write intrinsics. See
   [echo.rt](examples/echo.rt) for an example using both and early return.
+  [iov.rt](examples/iov.rt) uses readv, writev, close, getpid and exit_group.
+  For three calls outside Encoding.Lang, Linux.antt supplies typed MIR
+  bodies for the exact external system call names. No general syscall
+  passthrough or dynamic linker is involved.
 - `--emit-wire` prints the versioned MIR word stream instead of generating
   an ELF file. Unsupported constructs fail at the bridge or during lowering.
 - No full standard library, ownership or contract verification, optimizing
@@ -166,8 +170,10 @@ An index contains AnTT source, so only use one you built or trust. Its
 mounts refer to the matching checkout. Indexed mode replaces the tiny
 built-in core declarations. The driver requests library definitions by ID
 from the reference compiler on demand. Unsupported or unavailable
-definitions can still prevent code generation. Library static objects and
-external definitions are unsupported. The full standard library and
+definitions can still prevent code generation. The linker follows references from
+reachable code to static objects and their initializers. Missing targets
+are errors. Thread-local data belongs to the initial thread only. General
+external definitions remain unsupported. The full standard library and
 compiler bootstrap remain open work.
 
 ### Multiple indexed libraries
@@ -194,6 +200,15 @@ and capacity, removes the last byte and returns it.
         tests/indexed/vector.rt -o /tmp/vector
     /tmp/vector
     echo "$?"  # expected 56
+
+A second sample checks stable, distinct addresses for the static behind
+Waker::noop and the heap's thread-local ENDING object. Opaque storage
+such as MaybeUninit keeps the size and alignment of its inner type.
+
+    target/release/rattle-aarch64 --unproved --core-index /tmp/arm-libs \
+        --extern heap tests/indexed/objects.rt -o /tmp/objects
+    /tmp/objects
+    echo "$?"  # expected 63
 
 The experimental --std indexing mode also requests std. Naming a library
 does not establish that all its functions can be compiled for this target.

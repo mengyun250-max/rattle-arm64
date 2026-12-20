@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: Apache-2.0
+use core::linux::{Buffer, BufferMut, close, exit_group, getpid, readv, writev};
+
+fn main() -> u8 {
+    let mut a = [0u8; 3];
+    let mut b = [0u8; 5];
+    unsafe {
+        if getpid() <= 0 { return 1; }
+        let input = [
+            BufferMut { start: &raw mut a as *mut u8, size: 3 },
+            BufferMut { start: &raw mut b as *mut u8, size: 5 },
+        ];
+        if readv(0, &input as *const [BufferMut; 2] as *const BufferMut, 2) != 8 { return 2; }
+        if close(0) != 0 || close(0) >= 0 { return 3; }
+        let output = [
+            Buffer { start: &raw const b as *const u8, size: 5 },
+            Buffer { start: &raw const a as *const u8, size: 3 },
+        ];
+        if writev(1, &output as *const [Buffer; 2] as *const Buffer, 2) != 8 { return 4; }
+        exit_group(65);
+    }
+    5
+}

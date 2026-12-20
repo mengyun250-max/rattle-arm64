@@ -7,12 +7,15 @@ from Rattle.base.specs.Item use input_bounds_id
 from RattleIeee.Arithmetic use Rounding
 use RattleLanguage.Syntax as M
 from RattleA64.Layout use Words, describe
-from RattleA64.Specialize use instance, index_of, reachable
+from RattleA64.Globals use complete
+from RattleReference.Names.Items use Items, item
+from RattleA64.Indexed use owner
+from RattleA64.Specialize use instance, index_of, reachable, found, unavailable, out_of_fuel
 from RattleDenotation.Program use Program
 from RattleLanguage.Types use Environment, a_const, instantiate, lookup
 from RattleLanguage.Value use Callee
 from RattleReference.Prelude use
-    List, Option, [], flat_map, length, none, numbered, position, some, ℕ, if◌then◌else◌, ◌++◌, ◌+◌, ◌==◌, ◌∷◌
+    List, Option, [], flat_map, length, none, numbered, position, some, ℕ, if◌then◌else◌, ◌<◌, ◌%◌, ◌++◌, ◌+◌, ◌==◌, ◌∷◌
 
 abbrev static_index : Program → ℕ → Option ℕ
 static_index program id = position (λ (s : M.Static). s.id == id) program.statics
@@ -112,7 +115,22 @@ mod _ (ty : M.Ty → Words) (env : Environment) (callee : M.FunctionRef → Opti
   abbrev system_tag : String → ℕ
   system_tag name = elim (compare "write" name) [
     | Ordering.eq ↦ 1
-    | _ ↦ elim (compare "read" name) [ Ordering.eq ↦ 2 | _ ↦ 999 ]
+    | _ ↦ elim (compare "read" name) [
+      | Ordering.eq ↦ 2
+      | _ ↦ elim (compare "writev" name) [
+        | Ordering.eq ↦ 3
+        | _ ↦ elim (compare "readv" name) [
+          | Ordering.eq ↦ 4
+          | _ ↦ elim (compare "getpid" name) [
+            | Ordering.eq ↦ 5
+            | _ ↦ elim (compare "exit_group" name) [
+              | Ordering.eq ↦ 6
+              | _ ↦ elim (compare "close" name) [ Ordering.eq ↦ 7 | _ ↦ 999 ]
+            ]
+          ]
+        ]
+      ]
+    ]
   ]
 
   abbrev bulk_op : M.BulkOp → ℕ
@@ -146,6 +164,8 @@ mod _ (ty : M.Ty → Words) (env : Environment) (callee : M.FunctionRef → Opti
   expr (M.address_of p) = 11 ∷ place p
   expr (M.intrinsic (M.system_call name) [ file, p, n ]) =
       12 ∷ system_tag name ∷ (arg file ++ arg p ++ arg n)
+  expr (M.intrinsic (M.system_call name) []) = [ 55, system_tag name ]
+  expr (M.intrinsic (M.system_call name) [ value ]) = 56 ∷ system_tag name ∷ arg value
   expr (M.unary (M.abs M.strict) t a) = 13 ∷ (ty t ++ arg a)
   expr (M.unary (M.sqrt M.strict) t a) = 14 ∷ (ty t ++ arg a)
   expr (M.rounding_cast M.strict s t a) = 15 ∷ (ty s ++ ty t ++ arg a)
@@ -246,10 +266,18 @@ definition program locals seen (i, target) = elim (instance program target) [
   | _ ↦ [ 999 ]
 ]
 
-abbrev pub encode : Program → ℕ → List ℕ → Words
-encode program main locals = elim (reachable program main) [
-  | some seen ↦ 4 ∷ 0 ∷ (length program.statics + length locals) ∷
-      (flat_map (data_item program) program.statics ++ flat_map (tls_item program) locals ++
-       (length seen ∷ flat_map (definition program locals seen) (numbered seen)))
-  | _ ↦ [ 4, 0, 0, 1, 999 ]
+abbrev pub encode : Items → Option Items → Program → ℕ → List ℕ → Words
+encode items index base main declared = elim (reachable base main) [
+  | found seen ↦ elim (complete index base seen declared) [
+    | some (program, locals) ↦
+        4 ∷ 0 ∷ (length program.statics + length locals) ∷
+          (flat_map (data_item program) program.statics ++ flat_map (tls_item program) locals ++
+           (length seen ∷ flat_map (definition program locals seen) (numbered seen)))
+    | _ ↦ [ 4, 0, 0, 1, 997 ]
+  ]
+  | out_of_fuel ↦ [ 4, 0, 0, 1, 998 ]
+  | unavailable id ↦
+    let root = owner 4 id % 4294967296 in
+    let name = if root < items.count then (item items root).name else [] in
+    4 ∷ 0 ∷ 0 ∷ 1 ∷ 996 ∷ root ∷ length name ∷ name
 ]

@@ -58,6 +58,7 @@ mod _ (decl : T.Declarations) where
   abbrev pub layout : ℕ → T.Concrete → Words
   layout zero _ = [ 999 ]
   layout (suc _) (T.scalar t) = [ scalar_tag t ]
+  layout (suc depth) (T.maybe_uninit_of inner) = 504 ∷ layout depth inner
   layout (suc depth) (T.array_of element count) = 502 ∷ count ∷ layout depth element
   layout (suc depth) (T.instance_of id args) =
       if id == never_type then [ 500 ] else

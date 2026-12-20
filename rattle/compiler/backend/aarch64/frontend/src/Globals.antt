@@ -1,0 +1,58 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Include static objects only if a compiled body or initializer needs them.
+-- Discover each object before following its relocations, including cycles.
+from Rattle.base.specs.Item use input_bounds_id
+from RattleA64.Indexed use part
+from RattleA64.Specialize use in_body
+from RattleDenotation.Program use Program
+use RattleLanguage.Syntax as M
+from RattleLanguage.Value use Callee
+from RattleReference.Names.Items use Items
+from RattleReference.Prelude use
+    List, Option, [], any, distinct, find, flat_map, none, some, suc, zero, ℕ,
+    if◌then◌else◌, ◌++◌, ◌==◌, ◌∷◌
+
+abbrev mutual
+  relocations : M.Constant → List ℕ
+  relocations (M.static_constant id _) = [ id ]
+  relocations (M.aggregate_constant _ _ fields) = each fields
+  relocations (M.repeat_constant _ _ value) = relocations value
+  relocations _ = []
+
+  each : M.Constants → List ℕ
+  each M.no_constants = []
+  each (M.next_constant v rest) = relocations v ++ each rest
+
+abbrev fetch : Items → ℕ → List M.Static → List ℕ → Option (List M.Static)
+fetch _ _ seen [] = some seen
+fetch _ zero _ (_ ∷ _) = none
+fetch items (suc fuel) seen (id ∷ more) =
+    let test = λ (s : M.Static). s.id == id in
+    if any test seen then fetch items fuel seen more else
+    elim (find test (part items id).statics) [
+      | some s ↦ fetch items fuel (s ∷ seen) (relocations s.initial ++ more)
+      | _ ↦ none
+    ]
+
+abbrev statics : M.Statement → List ℕ
+statics (M.assign _ (M.static_pointer id)) = if id == input_bounds_id then [] else [ id ]
+statics _ = []
+
+abbrev thread : M.Statement → List ℕ
+thread (M.assign _ (M.thread_local_pointer id)) = [ id ]
+thread _ = []
+
+abbrev pub complete : Option Items → Program → List Callee → List ℕ → Option (Program × List ℕ)
+complete none program _ locals = some (program, locals)
+complete (some items) program seen locals =
+    let bodies = flat_map (λ (target : Callee). elim (program.functions target.id) [
+      | some f ↦ [ f.body ]
+      | _ ↦ []
+    ]) seen in
+    let roots = flat_map (λ (s : M.Static). relocations s.initial) program.statics in
+    let ids = distinct ◌==◌ (roots ++ flat_map (in_body statics) bodies) in
+    elim (fetch items 8192 program.statics ids) [
+      | some found ↦ some (record program { statics = found },
+                           distinct ◌==◌ (locals ++ flat_map (in_body thread) bodies))
+      | _ ↦ none
+    ]

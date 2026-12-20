@@ -77,6 +77,7 @@ pub enum Expr {
     WithAddr(Arg, Arg),
     Repeat(Ty, Arg),
     Io(u64, Arg, Arg, Arg),
+    System(u64, Option<Arg>),
     Map(Arg),
     Unmap(Arg, Arg),
     Remap(Arg, Arg, Arg),
@@ -158,6 +159,14 @@ impl Reader<'_> {
             return Err("aggregate nesting exceeds 32".into());
         }
         match self.n()? {
+            504 => {
+                let inner = self.nested_ty(depth + 1)?.value()?;
+                self.1.add(Shape {
+                    kind: Kind::Uninit(inner),
+                    size: self.1.size(inner),
+                    align: self.1.align(inner),
+                })
+            }
             501 => {
                 let id = self.n()?;
                 let size = self.word32()?;
@@ -318,6 +327,8 @@ impl Reader<'_> {
             43 => Expr::Select(self.ty()?, self.arg()?, self.arg()?, self.arg()?),
             46 => Expr::Prefetch(self.arg()?),
             54 => Expr::Exposed(self.arg()?),
+            55 => Expr::System(self.n()?, None),
+            56 => Expr::System(self.n()?, Some(self.arg()?)),
             901 => return Err("missing static initializer".into()),
             902 => return Err("missing thread-local object".into()),
             903 => return Err("unsupported wide integer operation".into()),
@@ -406,8 +417,22 @@ pub fn decode(words: &[u64]) -> Res<Program> {
     }
     let mut functions = BTreeMap::new();
     for _ in 0..s.count()? {
-        if s.n()? != 1 {
-            return Err("unsupported MIR definition".into());
+        match s.n()? {
+            1 => {}
+            996 => {
+                let id = s.n()?;
+                let count = s.count()?;
+                let bytes = (0..count)
+                    .map(|_| u8::try_from(s.n()?).map_err(|_| "invalid name".to_string()))
+                    .collect::<Res<Vec<_>>>()?;
+                let name = String::from_utf8_lossy(&bytes);
+                return Err(format!(
+                    "missing or unspecializable function from item {id} ({name:?})"
+                ));
+            }
+            998 => return Err("reachability limit of 2048 function instances exceeded".into()),
+            997 => return Err("could not resolve static initializers in the library index".into()),
+            _ => return Err("unsupported MIR definition".into()),
         }
         let id = s.n()?;
         if s.n()? != 0 {
@@ -455,6 +480,13 @@ pub fn decode(words: &[u64]) -> Res<Program> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reports_unavailable_items() {
+        let missing = decode(&[4, 0, 0, 1, 996, 31, 3, 102, 111, 111]).unwrap_err();
+        assert!(missing.contains("item 31") && missing.contains("foo"));
+        assert!(decode(&[4, 0, 0, 1, 996, 31, 3, 102]).is_err());
+        assert!(decode(&[4, 0, 0, 1, 998]).unwrap_err().contains("2048"));
+    }
     #[test]
     fn checks_header_and_truncation() {
         let sample = [4, 5, 0, 1, 1, 5, 0, 8, 0, 0, 2, 1, 8, 42, 0];

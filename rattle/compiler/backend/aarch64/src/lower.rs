@@ -417,11 +417,31 @@ impl Lower<'_> {
                 let nr = match call {
                     1 => 64,
                     2 => 63,
+                    3 => 66, // writev
+                    4 => 65, // readv
                     _ => return Err("unsupported Linux syscall".into()),
                 };
                 self.a.imm(8, nr);
                 self.a.emit(0xd4000001); // svc #0
                 self.a.emit(0xaa0003e9); // mov x9, x0
+            }
+            Expr::System(call, arg) => {
+                Self::require(dst, Ty(164))?;
+                let nr = match (call, arg) {
+                    (5, None) => 172, // getpid
+                    (6, Some(code)) => {
+                        Self::require(self.arg(code, 0)?, Ty(8))?;
+                        94 // exit_group
+                    }
+                    (7, Some(fd)) => {
+                        Self::require(self.arg(fd, 0)?, Ty(32))?;
+                        57 // close
+                    }
+                    _ => return Err("unsupported Linux syscall signature".into()),
+                };
+                self.a.imm(8, nr);
+                self.a.emit(0xd4000001);
+                self.a.emit(0xaa0003e9);
             }
             Expr::Address(ref p) => {
                 if !dst.pointer() {

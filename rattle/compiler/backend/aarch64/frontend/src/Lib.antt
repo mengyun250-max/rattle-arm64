@@ -17,8 +17,10 @@ from RattleReference.Prelude.Failures use Failure
 from RattleReference.Program.Crates use compile_crate
 from RattleReference.Program.Linking use Compiled, link, no_crates
 
+pub mod Globals
 pub mod Indexed
 pub mod Layout
+pub mod Linux
 pub mod Specialize
 pub mod Wire
 
@@ -92,7 +94,8 @@ words index crates = do
   let decl : Declarations = record original { target = Layout.arm64 }
   check_layouts decl app.definitions
   let locals = filter_map (elim [ of_thread_local id _ ↦ some id | _ ↦ none ]) app.definitions
-  pure (Wire.encode (record base { declarations = decl }) main locals)
+  let native = Linux.supply app.items base
+  pure (Wire.encode app.items index (record native { declarations = decl }) main locals)
 
 abbrev driver : Option Items → List Crate → Output
 driver index crates = elim (words index crates tt) [

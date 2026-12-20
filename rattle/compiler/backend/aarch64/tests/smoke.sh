@@ -74,3 +74,6 @@ check pages 49
 check atomics 55
 check bitops 59
 check saturated 61
+printf 'ABCdefgh' > "$work/scatter"
+check iov 65 < "$work/scatter"
+printf 'defghABC' | cmp - "$work/iov.out"

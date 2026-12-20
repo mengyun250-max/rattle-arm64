@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: Apache-2.0
+use core::operations::addr;
+use core::task::Waker;
+
+// An immutable static in core and a thread-local in a different library.
+fn main() -> u8 {
+    let a = unsafe { addr(Waker::noop()) };
+    let b = unsafe { addr(Waker::noop()) };
+    let tls = unsafe { addr(&raw const heap::ENDING) };
+    if a == 0 || a != b || tls == 0 || tls == a { return 1; }
+    if tls != unsafe { addr(&raw const heap::ENDING) } { return 2; }
+    63
+}
