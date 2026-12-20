@@ -303,7 +303,7 @@ python3 tests/arm64_elf/machine.py --case boot --elf "$APP" --report boot.json
 核对重定位表，并按 [Script](../compiler/backend/arm64/proofs/src/Script.antt) 的单参数、
 固定加载地址和六次约定系统调用应答，证明入口到该目标的执行。裸地址可由 `--main-offset` 指定。
 
-第三版证明 `aarch64-v0.19.2-proofs.3` 继续使用同一份 SDK。
+第四版证明 `aarch64-v0.19.2-proofs.4` 继续使用同一份 SDK。
 在 `rattle/` 中运行下列命令即可重建并检查带全部系统调用入口的增量链接程序。
 两次构建采用同一个合约样例。复验包已提供 `elf/syscalls`，可用 `--elf elf/syscalls` 代替 `--sdk "$SDK"`。
 
@@ -314,10 +314,12 @@ python3 tests/arm64_elf/machine.py --case adapters --sdk "$SDK" --report adapter
 
 ### 本次开发环境验证
 
-- 系统调用工程 13 个模块共 102 项声明，适配器内部路径工程 7 个模块共 77 项声明。
+- 系统调用工程 13 个模块共 102 项声明，适配器内部路径工程 13 个模块共 293 项声明。
   经 Android 版 AnTT 检查，全部 301 个入口共 3,166 个指令位置。248 个直接入口检查到内核请求与条件返回。
-  53 个兼容入口检查参数、栈帧、真实跳转和条件返回，其中 16 条还检查适配器内部的请求和返回。
-  其他 37 条适配器内部路径尚未证明。7 个定向变异均被拒绝。
+  53 个兼容入口核对参数、栈帧和条件返回，也检查 37 个模型号在适配器内的分派。
+  其中 18 个入口及遵守上游命令约束的 15 个 `fcntl` 入口还检查到内核请求与条件返回。
+  包括 `open`、`openat` 的文件标志互换和 `F_GETFL` 的负数错误码返回。
+  其他 20 个入口的分支内部逻辑尚未证明。两个工程的 10 个定向变异均被拒绝。
   详见[入口定理与前提](../compiler/backend/arm64/proofs/README.md#从运行时符号检查系统调用)。
 - Sculta-Rattle 的 `write` 和 `exit_group` 入口共 13 条指令另行通过检查。
 

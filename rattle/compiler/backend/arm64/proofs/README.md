@@ -114,7 +114,7 @@
 python3 tests/arm64_elf/machine.py --case all --sdk "$SDK" --report arm64.json
 ```
 
-第三版复验包内提供三份固定程序、一个字节返回程序、两个取小再选择的程序、九组常量的程序、全运行时入口样例及各证明所需的 MIR 输入。
+第四版复验包内提供三份固定程序、一个字节返回程序、两个取小再选择的程序、九组常量的程序、全运行时入口样例及各证明所需的 MIR 输入。
 以下命令只读取程序文件。检查器使用解包后 SDK 中的 `bin/antt`。
 
 ```sh
@@ -180,8 +180,8 @@ done
 
 ## 从运行时符号检查系统调用
 
-第三版证明使用 0.19.2 SDK。`--case syscalls` 检查 [Rattle 运行时](../../runtime/src/arm64_linux.rt) 生成的入口。
-`--case adapters` 还深入 [兼容适配器](../../runtime/arm64_linux/compat.c) 的 16 条路径。
+第四版证明使用 0.19.2 SDK。`--case syscalls` 检查 [Rattle 运行时](../../runtime/src/arm64_linux.rt) 生成的入口。
+`--case adapters` 检查 [兼容适配器](../../runtime/arm64_linux/compat.c) 的全部 53 个分派，其中 33 个入口继续检查到请求和条件返回。
 二者都只读取目标 ELF。用 `--sdk "$SDK"` 替换 `--elf elf/syscalls` 时会先调用 SDK，
 以 `--incremental` 链接原有合约样例。这个链接模式保留全部运行时入口，无需让程序实际发出每种系统调用。
 
@@ -225,7 +225,15 @@ AnTT 复核每个入口的所有机器字、对齐、长度和可执行段范围
 [Restore](syscalls/src/Restore.antt) 证明返回值到达 `x6`，恢复原 SP、返回地址、
 `x29`、`x30`、缩窄后的 `x0`、`x1`、`x2`、`x4`、`x5` 和 `Q0` 至 `Q7`。不要求恢复 `x3`。
 
-### 深入适配器的 16 条路径
+### 53 个入口与 37 个模型号
+
+[Switch](adapters/src/Switch.antt) 执行从适配器开头到每个分支目标的 17 至 22 条指令。
+每个模型号都核对目标地址、首个机器码字、最后一次比较的标志、参数寄存器和栈状态。
+不同模型号有时共用一段代码，故 37 个模型号可以对应相同的分支地址。
+[Labels](adapters/src/Labels.antt) 再将全部 53 个符号各自的参数宽度、跳转指令、模型号与这些路径连接。
+首个指令字只核对取值，进入分支后的行为需单独证明。
+
+### 18 个参数转换与直接返回的入口
 
 [Link](adapters/src/Link.antt) 连接同一 ELF 内的入口和 `__a64_compat`。
 [Motion](adapters/src/Motion.antt) 限定每步取指在实际函数体内，另支持两种用来移位标志的 `UBFIZ`。
@@ -239,20 +247,48 @@ AnTT 复核每个入口的所有机器字、对齐、长度和可执行段范围
 | `mknod`、`chmod` | 33、53 |
 | `unlink`、`rmdir` | 35，第三个参数分别为 0 和 512 |
 | `chown`、`lchown` | 54，第五个参数分别为 0 和 256 |
+| `open`、`openat` | 56，前者补 `AT_FDCWD`，二者转换文件标志 |
 
-本版适配器长 3,192 字节。进入适配器至发出请求共 25 至 29 步。证明采用加载偏移 `0x4000`，
+[FileBits](adapters/src/FileBits.antt) 分别定义了对照 C 源码手写的掩码表达式、指令实现和算术规格。
+三者相等。对任意 64 位字，第 14 至 15 位与第 16 至 17 位互换，其余位保留，转换两次得到原值。
+[Motion](adapters/src/Motion.antt) 只解码这些路径所需的移位、插入和按位运算形式。
+
+### 15 个带命令条件的 fcntl 入口
+
+[Commands](adapters/src/Commands.antt) 直接读取 [上游命令表](../../../../logic/linux/signatures/src/Commands.antt)，
+核对 15 个 `fcntl` 名称的参数位置和命令值，也核对 3 个 `epoll_ctl` 条目。后者仅验证到分派。
+[FileCalls](adapters/src/FileCalls.antt) 以入口的第二个参数经缩窄后等于指定命令为前提，
+检查 27 步后发出调用 25 及参数 `(fd, cmd, arg, 0, 0, 0)`，再将返回路径接回原帧。
+[Fcntl](adapters/src/Fcntl.antt) 对任意 64 位内核返回值证明以下三种行为。
+
+| 命令与条件 | 内核应答后适配器的指令数 | 交给调用者的 `x6` |
+| --- | ---: | --- |
+| 其余 14 个命令 | 6 | 内核返回值 |
+| `F_GETFL`，符号位为 1 | 7 | 原错误码 |
+| `F_GETFL`，符号位为 0 | 15 | 按上述规格转换的文件标志 |
+
+上游表的 15 个入口不含 `F_SETFL`，未证明任意来源的命令值、命令 4 或调用者遵守命令约束。
+
+### 适用条件
+
+本版适配器长 3,192 字节。上述 33 个入口从进入适配器至发出请求共 25 至 32 步。证明采用加载偏移 `0x4000`，
 在外层 192 字节之外另需 32 字节栈空间。若内核应答，PC 前进四字节，`x0`、内存和标志可变，
-其余寄存器、SP 和帧中有效单元保持。剩余 37 个兼容入口只验证到适配器调用和条件返回。
+其余寄存器、SP 和帧中有效单元保持。其余 20 个兼容入口已验证分派和外层条件返回，分支内部的结构体读写等操作尚未证明。
 没有执行或证明内核，也没有证明应用一定调用这些入口。
 
 `--negative` 在整表检查中改变参数宽度、调用号、恢复来源、适配器分支及向量目标。
 在适配器检查中，改 `pipe` 调用号应只使 `pipe` 失败，把共用的移位量 9 改成 8 应只使 `rmdir` 失败。
+另分别改动 `open` 的插入源寄存器、`F_GETFL` 的返回寄存器和模型 72 的跳转目标，应各自拒绝对应定理。
 报告保存在 `arm64_syscalls` 和 `arm64_adapters` 下。两类输入的整文件 SHA-256 应一致。
 复验依赖同一编译器版本和元数据。寄存器对与位域指令参考
 [STP SIMD](https://www.scs.stanford.edu/~zyedidia/arm64/stp_fpsimd.html)、
 [LDP SIMD](https://www.scs.stanford.edu/~zyedidia/arm64/ldp_fpsimd.html)、
-[LDP](https://www.scs.stanford.edu/~zyedidia/arm64/ldp_gen.html) 和
-[UBFIZ](https://www.scs.stanford.edu/~zyedidia/arm64/ubfiz_ubfm.html)。
+[LDP](https://www.scs.stanford.edu/~zyedidia/arm64/ldp_gen.html)、
+[UBFIZ](https://www.scs.stanford.edu/~zyedidia/arm64/ubfiz_ubfm.html)、
+[BFI](https://www.scs.stanford.edu/~zyedidia/arm64/bfi_bfm.html)、
+[LSR](https://www.scs.stanford.edu/~zyedidia/arm64/lsr_ubfm.html)、
+[AND](https://www.scs.stanford.edu/~zyedidia/arm64/and_log_imm.html) 和
+[ORR](https://www.scs.stanford.edu/~zyedidia/arm64/orr_log_shift.html)。
 
 ## 复验其他应用从入口到 main 的路径
 
@@ -315,7 +351,8 @@ ANTT="$SDK/bin/antt" python3 tests/arm64_elf/machine.py --case startup \
 2. [Machine](src/Machine.antt) 和 [Sdk](src/Sdk.antt) 是手写的 A64 用户态指令子集。异常、未知指令和没有权限的访问均不能悄悄继续。
    模型正确性、读取器、AnTT 内核及原生自然数扩展 `nat` 在可信边界内。报告的 `trust.assumed` 为空，
    `trust.clean` 因启用原生计算而为 `false`。机器码层 1,145 项、MIR 层 123 项声明包括定义和定理，检查时禁用缓存。
-   第二层还使用原生 `char` 和 `string` 扩展、上游 MIR 语法与类型声明适配。
+   MIR 层和适配器层还使用原生 `char` 和 `string` 扩展，分别读取上游 MIR 语法及类型声明适配和 Linux 命令表。
+   独立的系统调用层有 102 项声明，适配器层有 293 项声明。
 3. 原版程序证明使用 Linux x86-64 语义。这里建立了特定函数、指令模板与目标字节之间的联系。
    仍缺从任意已验证 MIR 到机器码的语义保持定理，`rattle build` 仍要求 `--unproved`。
    没有证明 Android 加载器、内核实现、所有系统调用、并发内存模型或任意 ELF 的行为。
