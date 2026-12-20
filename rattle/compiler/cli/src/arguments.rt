@@ -94,17 +94,18 @@ options:
   --threads COUNT           how many threads to use (default: 1, or for build, up to one per processor)
   --seed NUMBER             what decides the interpret step's choices, such as its schedule (default: 0)
 
-options of build, object and verdict, which by default make a dev build. That specializes generic
-code, inlines small functions and allocates registers, and compiles quickly:
+options of build, object and verdict
+  ARM64 ELF uses the baseline generator. A link with C imports or exports writes a relocatable
+  ELF object for the platform linker. Proved ARM64 machine code is not available. Pass --mir to
+  verdict for checked MIR. On x86-64 the default dev build specializes generic code, inlines
+  small functions and allocates registers.
   --fuel COUNT     how many times its size a dev build's function may have specialized (default: 1024)
   --notes          name each function that a pass gave up on, as -O3 does but for a library crate
   -O3              run every pass, for a release
   --profile FILE   with -O3, what ran when the program was last measured
   --whole-program  with -O3, optimize all the crates as one; object then takes every crate's bodies
   --no-fallback    with -O3, or for a verdict, fail if the first try fails, and don't try with less
-  --baseline       use only the baseline generator (the default for ARM64 ELF);
-                   ARM64 ELF links with C imports or exports write a relocatable .o for cc;
-                   object then takes the crate's ROOT
+  --baseline       use the baseline generator and pass the crate's ROOT to object
 
 the limit, which has to be the same in every step for one program:
   --max-type-depth COUNT          how deeply types can nest by value, and how long a chain of
@@ -519,6 +520,13 @@ impl<'a> Arguments<'a> {
 
     /// Only a step that writes code needs the assembler. The others serve any target.
     fn check_target(&self) -> Result<(), String> {
+        // The machine-code theorem is about x86. Reaching its generator
+        // through the ARM64 assembler would invalidate that guarantee.
+        if self.target.is_arm64_elf() && matches!(self.step, Step::Verdict) && !self.writes_mir {
+            return Err(String::from(
+                "error: no ARM64 machine-code theorem. Use `verdict --mir` for verified MIR",
+            ));
+        }
         if writes_code(self.step, self.writes_mir) && !Session::can_encode(self.target) {
             return Err(format!(
                 "error: this compiler's assembler can't write code for `{}`",

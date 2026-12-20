@@ -29,8 +29,8 @@ root() {
   ls "${1%:*}"/src/{lib,main}.rt "build/${1%:*}/src/lib.rt" 2> /dev/null || true
 }
 
-# RATTLE_TARGET is the target that the compilers built here write code for: x86_64-linux (the default) or
-# aarch64-macos, whose A64 assembler, with the same crate name and API, takes the x86 one's place.
+# RATTLE_TARGET selects the assembler crate at compiler build time. The A64
+# assembler is shared by Mach-O and the Android and Linux ELF targets.
 assembler() {
   case ${RATTLE_TARGET:-x86_64-linux} in
     x86_64-linux) echo compiler/backend/x86/assembler ;;
