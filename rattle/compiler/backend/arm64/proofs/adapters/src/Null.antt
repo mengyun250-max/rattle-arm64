@@ -1,0 +1,94 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- In the null-pointer cases no data access or scratch copy occurs.
+-- For openat2 the kernel receives the original pointer and length.
+from Prim.Native.Nat use ℕ
+from std.Bool use Bool
+from std.Path use refl, subst, ◌≡◌
+from native.Bool use eqb
+from A64.Machine use State, Bank
+from A64Adapters.Routes use Args, cwd
+from A64Adapters.Branch use Plan, Kernel, Follows, Runs
+from A64Adapters.Motion use entry
+from A64Adapters.Connect use Linked, join
+from A64Adapters.Control use fixed
+use A64Adapters.Slots as S
+
+abbrev pub utime_null : Args → Bool
+utime_null args = eqb args.1 0
+
+abbrev pub utime_call : Bank → Plan
+utime_call r = Kernel 30 0x694 88 (cwd, r 0, 0, 0, 0, 0) 5 (λ raw. raw)
+
+pub utime : Follows 132 utime_null utime_call
+utime s lr pre =
+    let null : s.r 1 ≡ 0 = grind_qf in
+    subst (λ z. Runs (entry z 132 lr) (utime_call z.r)) (fixed s 1 0 null)
+        (refl, refl, refl, refl, refl, refl, refl, refl,
+            λ raw mem f ok. (refl, refl, refl, refl, refl, refl))
+
+pub linked_utime : Linked S.slot25 utime_null utime_call
+linked_utime = join S.slot25 utime_null utime_call (omega, omega, omega) refl refl utime
+
+abbrev pub utimes_null : Args → Bool
+utimes_null args = eqb args.1 0
+
+abbrev pub utimes_call : Bank → Plan
+utimes_call r = Kernel 32 0x694 88 (cwd, r 0, 0, 0, 0, 0) 5 (λ raw. raw)
+
+pub utimes : Follows 235 utimes_null utimes_call
+utimes s lr pre =
+    let null : s.r 1 ≡ 0 = grind_qf in
+    subst (λ z. Runs (entry z 235 lr) (utimes_call z.r)) (fixed s 1 0 null)
+        (refl, refl, refl, refl, refl, refl, refl, refl,
+            λ raw mem f ok. (refl, refl, refl, refl, refl, refl))
+
+pub linked_utimes : Linked S.slot26 utimes_null utimes_call
+linked_utimes = join S.slot26 utimes_null utimes_call (omega, omega, omega) refl refl utimes
+
+abbrev pub futimesat_null : Args → Bool
+futimesat_null args = eqb args.2 0
+
+abbrev pub futimesat_call : Bank → Plan
+futimesat_call r = Kernel 34 0x694 88 (r 0, r 1, 0, 0, 0, 0) 5 (λ raw. raw)
+
+pub futimesat : Follows 261 futimesat_null futimesat_call
+futimesat s lr pre =
+    let null : s.r 2 ≡ 0 = grind_qf in
+    subst (λ z. Runs (entry z 261 lr) (futimesat_call z.r)) (fixed s 2 0 null)
+        (refl, refl, refl, refl, refl, refl, refl, refl,
+            λ raw mem f ok. (refl, refl, refl, refl, refl, refl))
+
+pub linked_futimesat : Linked S.slot27 futimesat_null futimesat_call
+linked_futimesat = join S.slot27 futimesat_null futimesat_call (omega, omega, omega) refl refl futimesat
+
+abbrev pub select_null : Args → Bool
+select_null args = eqb args.4 0
+
+abbrev pub select_call : Bank → Plan
+select_call r = Kernel 28 0xba0 72 (r 0, r 1, r 2, r 3, 0, 0) 4 (λ raw. raw)
+
+pub select : Follows 23 select_null select_call
+select s lr pre =
+    let null : s.r 4 ≡ 0 = grind_qf in
+    subst (λ z. Runs (entry z 23 lr) (select_call z.r)) (fixed s 4 0 null)
+        (refl, refl, refl, refl, refl, refl, refl, refl,
+            λ raw mem f ok. (refl, refl, refl, refl, refl, refl))
+
+pub linked_select : Linked S.slot50 select_null select_call
+linked_select = join S.slot50 select_null select_call (omega, omega, omega) refl refl select
+
+abbrev pub openat2_null : Args → Bool
+openat2_null args = eqb args.2 0
+
+abbrev pub openat2_call : Bank → Plan
+openat2_call r = Kernel 29 0xb58 437 (r 0, r 1, 0, r 3, 0, 0) 3 (λ raw. raw)
+
+pub openat2 : Follows 437 openat2_null openat2_call
+openat2 s lr pre =
+    let null : s.r 2 ≡ 0 = grind_qf in
+    subst (λ z. Runs (entry z 437 lr) (openat2_call z.r)) (fixed s 2 0 null)
+        (refl, refl, refl, refl, refl, refl, refl, refl,
+            λ raw mem f ok. (refl, refl, refl, refl, refl, refl))
+
+pub linked_openat2 : Linked S.slot18 openat2_null openat2_call
+linked_openat2 = join S.slot18 openat2_null openat2_call (omega, omega, omega) refl refl openat2

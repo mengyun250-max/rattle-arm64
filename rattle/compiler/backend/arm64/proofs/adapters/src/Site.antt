@@ -19,6 +19,7 @@ from A64Adapters.Motion use base
 from A64Adapters.Bridge use mapped
 from A64Calls.Dispatch use Deliver
 from A64Adapters.Link use InText
+from A64Adapters.Packed use Apart
 from A64Adapters.Connect use six, equal
 
 abbrev pub Contract : Type 1
@@ -48,7 +49,8 @@ Linked q check =
      (run env 2 w ≡ Next t) × (t.pc ≡ base) × (t.r 6 ≡ q.model) ×
      (t.r 30 ≡ bias + caller q.offset q.mask + 4) × (t.sp ≡ b) ×
      (t.r 18 ≡ s.r 18) × ((i : ℕ) → i < 6 → t.r i ≡ arg q.mask 6 s.r i) ×
-     (six w.r ≡ six (arg q.mask 6 s.r)) × check env b z v t))
+     (six w.r ≡ six (arg q.mask 6 s.r)) ×
+     ((a : ℕ) → Apart b a → t.mem a ≡ s.mem a) × check env b z v t))
 
 pub join : (q : Site) (check : Contract) →
     InText q → checked image target q ≡ true → q.number ≡ 65535 →
@@ -67,4 +69,4 @@ join q check text ok special follows =
         let post = follows m b z v room spare call.5 call.11 in
         (dispatch.0, dispatch.1, dispatch.2, dispatch.3, dispatch.4, dispatch.5,
          dispatch.6, dispatch.7, dispatch.8,
-         (call.0, call.1, call.2, call.3, call.5, call.6, call.7, same, post)))
+         (call.0, call.1, call.2, call.3, call.5, call.6, call.7, same, call.10, post)))

@@ -1,0 +1,57 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌
+from native.Bool use eqb
+from std.Bool use true, false, beq, cond
+from std.Path use refl, ap, ◌≡◌
+from A64.Word use W, wrap
+from A64.Machine use State, Bank, Svc, Next
+from A64.Flags use Flags
+from A64Adapters.Motion use entry, trap, run, base, response
+from A64Adapters.Branch use state, Finish
+from A64Adapters.Event use scratch, address
+from A64Adapters.Cells use result, Log
+from A64Adapters.Routes use registers, cwd, Args
+from A64Adapters.Times use second, initial
+
+-- First execute the CSEL and CBZ at the shared dispatch target.
+abbrev pub start : State → ℕ → State
+start t n = record (state t (run n t)) { pc = base + 0x4bc }
+
+abbrev pub First : State → ℕ → Type 0
+First t n = run (n + 1) t ≡ Next (start t n)
+
+pub taken : (s : State) (p : ℕ) → 0 < p →
+    Next (record s { pc = cond (beq true (eqb p 0)) (base + 0x670) (base + 0x4bc) }) ≡
+    Next (record s { pc = base + 0x4bc })
+taken s p positive =
+    let skip : beq true (eqb p 0) ≡ false = grind_qf in
+    ap (λ b. Next (record s { pc = cond b (base + 0x670) (base + 0x4bc) })) skip
+
+abbrev pub request : State → ℕ → State
+request s n = trap s (result s n).0
+
+abbrev pub Target : State → State → ℕ → ℕ → ℕ → Log → Bank → Type 0
+Target t s n fd path log mem =
+    let k = request s n in
+    let d = scratch t in
+    (result s n ≡ (Svc 0 k, log)) × (k.pc ≡ base + 0x694) × (k.r 8 ≡ 88) ×
+    (registers k ≡ (fd, path, d, 0, 0, 0)) × (k.sp ≡ d) × (k.mem ≡ mem) ×
+    (k.r 18 ≡ t.r 18) × (k.r 30 ≡ t.r 30) ×
+    ((raw : ℕ) (after : Bank) (f : Flags) → Finish t (response k raw after f) 5 raw after)
+
+pub args : (fd path sp : ℕ) →
+    ◌≡◌ {A = Args} (fd, path, wrap (wrap sp + 0), 0, 0, 0) (fd, path, wrap sp, 0, 0, 0)
+args fd path sp = ap (λ a. (fd, path, a, 0, 0, 0)) (address sp)
+
+abbrev pub Plain : State → Type 0
+Plain t =
+    let d = scratch t in
+    let p = t.r 1 in
+    First t 19 × Target t (start t 19) 17 cwd (t.r 0) (initial d p) (second t.mem d p)
+
+pub utime : (s : State) (lr : ℕ) → 0 < s.r 1 → Plain (entry s 132 lr)
+utime s lr ptr =
+    let t = entry s 132 lr in
+    (taken (state t (run 19 t)) (s.r 1) ptr,
+        (refl, refl, refl, args cwd (s.r 0) (s.sp + W - 32), refl, refl, refl, refl,
+         λ raw mem f. (refl, refl, refl, refl, refl, refl)))

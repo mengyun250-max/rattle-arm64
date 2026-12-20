@@ -1,0 +1,100 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The two timeval adapters share a pair of short-circuit comparisons.
+-- A bad first fraction must return before even reading the second one.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from std.Bool use Bool, true, false, cond
+from std.Path use refl, ap, ◌≡◌
+from A64.Word use W
+from A64.Flags use holds, cmp
+from A64.Machine use State, Bank, Next
+from A64Adapters.Motion use entry, base, run
+from A64Adapters.Branch use state, Finish
+from A64Adapters.Cells use Log, Seq, result, Empty, Access
+from A64Adapters.Routes use cwd
+from A64Adapters.Times use first, second, scaled, initial, final
+from A64Adapters.Stamp use start, First, taken, Target, args
+from A64Adapters.Event use scratch
+
+abbrev pub jump : State → ℕ → ℕ → State
+jump s n pc = record (state s (result s n).0) { pc = base + pc }
+
+abbrev pub Goes : State → ℕ → ℕ → Log → Type 0
+Goes s n target trace = result s (n + 1) ≡ (Next (jump s n target), trace)
+
+abbrev pub Reject : State → State → Bank → Type 0
+Reject t u after = Finish t u 5 (W - 22) after
+
+abbrev pub Micro : State → ℕ → ℕ → ℕ → ℕ → Type 0
+Micro t n p fd path =
+    let d = scratch t in
+    let a = start t n in
+    let b = jump a 9 0xafc in
+    let c = jump b 2 0xbf0 in
+    let m = second t.mem d p in
+    let x = first t.mem d p (p + 8) in
+    let y = m (p + 24) in
+    let last = Access true (p + 24) Empty in
+    First t n ×
+    (x < W → 1000000 ≤ x →
+        Goes a 9 0xb08 (initial d p) × Reject t (jump a 9 0xb08) m) ×
+    (x < 1000000 →
+        Goes a 9 0xafc (initial d p) ×
+        (y < W → 1000000 ≤ y → Goes b 2 0xb08 last × Reject t (jump b 2 0xb08) m) ×
+        (y < 1000000 → Goes b 2 0xbf0 last ×
+            Target t c 17 fd path (final d p) (scaled t.mem d p)))
+
+pub high : (x : ℕ) → x < W → 1000000 ≤ x → holds (cmp x 999999) 8 ≡ true
+high x word bad = grind_qf
+
+pub lower : (x : ℕ) → x < 1000000 → holds (cmp x 999999) 8 ≡ false
+lower x ok = grind_qf
+
+pub above : (x : ℕ) → x < W → 1000000 ≤ x → holds (cmp x 999999) 9 ≡ false
+above x word bad = grind_qf
+
+pub within : (x : ℕ) → x < 1000000 → holds (cmp x 999999) 9 ≡ true
+within x ok = grind_qf
+
+abbrev pub choose : State → ℕ → ℕ → ℕ → Log → Bool → Seq
+choose s n target other trace bit =
+    (Next (record (state s (result s n).0) { pc = cond bit (base + target) (base + other) }), trace)
+
+pub utimes : (s : State) (lr : ℕ) → 0 < s.r 1 →
+    Micro (entry s 235 lr) 21 (s.r 1) cwd (s.r 0)
+utimes s lr ptr =
+    let t = entry s 235 lr in
+    let p = s.r 1 in
+    let d = scratch t in
+    let a = start t 21 in
+    let b = jump a 9 0xafc in
+    let x = first t.mem d p (p + 8) in
+    let y = second t.mem d p (p + 24) in
+    let one = choose a 9 0xb08 0xafc (initial d p) in
+    let two = choose b 2 0xbf0 0xb08 (Access true (p + 24) Empty) in
+    (taken (state t (run 21 t)) p ptr,
+     (λ word bad. (ap one (high x word bad), (refl, refl, refl, refl, refl, refl))),
+     λ ok. (ap one (lower x ok),
+        (λ word bad. (ap two (above y word bad), (refl, refl, refl, refl, refl, refl))),
+        λ valid. (ap two (within y valid),
+            (refl, refl, refl, args cwd (s.r 0) (s.sp + W - 32),
+                refl, refl, refl, refl, λ raw mem f. (refl, refl, refl, refl, refl, refl)))))
+
+pub futimesat : (s : State) (lr : ℕ) → 0 < s.r 2 →
+    Micro (entry s 261 lr) 23 (s.r 2) (s.r 0) (s.r 1)
+futimesat s lr ptr =
+    let t = entry s 261 lr in
+    let p = s.r 2 in
+    let d = scratch t in
+    let a = start t 23 in
+    let b = jump a 9 0xafc in
+    let x = first t.mem d p (p + 8) in
+    let y = second t.mem d p (p + 24) in
+    let one = choose a 9 0xb08 0xafc (initial d p) in
+    let two = choose b 2 0xbf0 0xb08 (Access true (p + 24) Empty) in
+    (taken (state t (run 23 t)) p ptr,
+     (λ word bad. (ap one (high x word bad), (refl, refl, refl, refl, refl, refl))),
+     λ ok. (ap one (lower x ok),
+        (λ word bad. (ap two (above y word bad), (refl, refl, refl, refl, refl, refl))),
+        λ valid. (ap two (within y valid),
+            (refl, refl, refl, args (s.r 0) (s.r 1) (s.sp + W - 32),
+                refl, refl, refl, refl, λ raw mem f. (refl, refl, refl, refl, refl, refl)))))

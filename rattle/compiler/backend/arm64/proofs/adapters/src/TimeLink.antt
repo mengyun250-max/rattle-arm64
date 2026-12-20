@@ -1,0 +1,66 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌
+from std.Bool use true
+from std.Path use refl, sym, subst, ◌≡◌
+from A64.Word use W
+from A64.Flags use Flags
+from A64.Machine use Bank, State, Map
+from A64Calls.Stack use Intact, unaltered
+from A64Calls.Spill use entered, saved
+from A64Calls.Compat use jumped
+from A64Calls.Dispatch use Deliver
+from A64Adapters.Bridge use mapped
+from A64Adapters.Image use target
+from A64Adapters.Motion use response
+from A64Adapters.Closure use Return, close
+from A64Adapters.Event use scratch
+from A64Adapters.Cells use Valid, Log
+from A64Adapters.Site use Contract, Body, Linked, join
+from A64Adapters.Routes use cwd
+from A64Adapters.Stamp use Target, start, request, Plain, utime
+from A64Adapters.Times use second, scaled, initial, final, Input, seconds, keep, start_ok, separate
+use A64Adapters.Slots as S
+
+abbrev pub Resume : Map → ℕ → State → Bank → State → State → Type 0
+Resume m b z v t s =
+    let k = request s 17 in
+    ((raw : ℕ) (mem : Bank) (f : Flags) → Intact b (saved b z v).cells mem →
+        Return m b z v t (response k raw mem f) 5 raw mem)
+
+pub resume : (m : Map) (b : ℕ) (z : State) (v : Bank) (t s : State)
+    (fd path : ℕ) (log : Log) (after : Bank) → 32 ≤ t.sp → t.sp < W →
+    Deliver m b z v t → Target t s 17 fd path log after → Resume m b z v t s
+resume m b z v t s fd path log after low high deliver svc raw mem f live =
+    close m b z v t (response (request s 17) raw mem f) 5 raw mem low high
+        deliver live (svc.8 raw mem f)
+
+abbrev pub PlainCheck : Contract
+PlainCheck m b z v t =
+    let p = t.r 1 in
+    let d = b - 32 in
+    let out = second t.mem d p in
+    Input m b t.mem p 2 →
+    Plain t × (scratch t ≡ d) × Valid m (initial d p) ×
+    (out d ≡ t.mem p) × (out (d + 8) ≡ 0) ×
+    (out (d + 16) ≡ t.mem (p + 8)) × (out (d + 24) ≡ 0) ×
+    Intact b (saved b z v).cells out × Resume m b z v t (start t 19)
+
+pub plain : Body 132 PlainCheck
+plain raw b z v room spare bottom deliver input =
+    let m = mapped raw in
+    let w = entered b z v in
+    let t = jumped m w 132 target in
+    let p = t.r 1 in
+    let d = scratch t in
+    let route = utime w (t.r 30) input.0 in
+    let source = separate m b t.mem p 2 1 (omega) input (omega) in
+    let fields = seconds t.mem (b - 32) p source in
+    let frame = (saved b z v).cells in
+    let intact = keep b t.mem frame p (omega) (unaltered b z.mem frame) in
+    (route, omega room.3, start_ok m b t.mem p 2 room spare input (omega),
+     fields.0, fields.1, fields.2, fields.3, intact.0,
+     resume m b z v t (start t 19) cwd (t.r 0) (initial d p) (second t.mem d p)
+        (omega) (omega room.3) deliver route.1)
+
+pub linked_utime : Linked S.slot25 PlainCheck
+linked_utime = join S.slot25 PlainCheck (omega, omega, omega) refl refl plain

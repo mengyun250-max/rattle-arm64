@@ -1,0 +1,99 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Two seconds or two (seconds, microseconds) pairs are placed in
+-- the adapter's four-cell scratch area as two (seconds, nanoseconds).
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌
+from std.Bool use true, false
+from std.Logic use ◌⊎◌, inl, inr
+from std.Path use refl, ◌≡◌, ◌∙◌
+from A64.Word use W, wrap
+from A64.Machine use Map, Bank, put, allowed
+from A64Calls.Stack use Room, Intact
+from A64Adapters.Cells use Log, Empty, Pair, Access, Save, Valid
+
+abbrev pub initial : ℕ → ℕ → Log
+initial d p = Pair d (d + 16) (Access true (p + 8) (Pair d (d + 0) (Access true (p + 0) Empty)))
+
+abbrev pub final : ℕ → ℕ → Log
+final d p = Save d (d + 24) (Pair d (d + 8) (Access true (p + 16) Empty))
+
+abbrev pub store : Bank → ℕ → ℕ → ℕ → Bank
+store m a x y = put (put m a x) (a + 8) y
+
+abbrev pub first : Bank → ℕ → ℕ → Bank
+first m d p = store m (d + 0) (m (p + 0)) 0
+
+abbrev pub second : Bank → ℕ → ℕ → Bank
+second m d p =
+    let a = first m d p in
+    store a (d + 16) (a (p + 8)) 0
+
+abbrev pub scaled : Bank → ℕ → ℕ → Bank
+scaled m d p =
+    let a = second m d p in
+    let b = store a (d + 8) (wrap (first m d p (p + 8) * 1000)) (a (p + 16)) in
+    put b (d + 24) (wrap (a (p + 24) * 1000))
+
+-- Non-null user inputs are aligned, readable and separate from both
+-- stack frames. n is the number of 64-bit input words, either 2 or 4.
+abbrev pub Input : Map → ℕ → Bank → ℕ → ℕ → Type 0
+Input env b m p n = (0 < p) × (p + 8 * n ≤ W) ×
+    ((p + 8 * n ≤ b - 32) ⊎ (b + 192 ≤ p)) ×
+    ((i : ℕ) → i < n → allowed env true (p + 8 * i) ≡ true) ×
+    ((i : ℕ) → i < n → m (p + 8 * i) < W)
+
+abbrev pub Outside : ℕ → ℕ → Type 0
+Outside d x = (x < d) ⊎ (d + 32 ≤ x)
+
+pub separate : (env : Map) (b : ℕ) (m : Bank) (p n i : ℕ) →
+    32 ≤ b → Input env b m p n → i < n → Outside (b - 32) (p + 8 * i)
+separate env b m p n i lo input ok = either input.2
+  where
+    either : (p + 8 * n ≤ b - 32) ⊎ (b + 192 ≤ p) → Outside (b - 32) (p + 8 * i)
+    either (inl small) = inl (omega)
+    either (inr big) = inr (omega)
+
+pub unchanged : (m : Bank) (d p x : ℕ) → Outside d x →
+    (first m d p x ≡ m x) × (second m d p x ≡ m x) × (scaled m d p x ≡ m x)
+unchanged m d p x (inl before) = (grind_qf, grind_qf, grind_qf)
+unchanged m d p x (inr after) = (grind_qf, grind_qf, grind_qf)
+
+pub keep : (b : ℕ) (m frame : Bank) (p : ℕ) → 32 ≤ b → Intact b frame m →
+    Intact b frame (second m (b - 32) p) × Intact b frame (scaled m (b - 32) p)
+keep b m frame p low live =
+    ((λ i hi used. (unchanged m (b - 32) p (b + 8 * i) (inr (omega))).1 ∙ live i hi used),
+     λ i hi used. (unchanged m (b - 32) p (b + 8 * i) (inr (omega))).2 ∙ live i hi used)
+
+pub seconds : (m : Bank) (d p : ℕ) → Outside d (p + 8) →
+    let out = second m d p in
+    (out d ≡ m p) × (out (d + 8) ≡ 0) × (out (d + 16) ≡ m (p + 8)) × (out (d + 24) ≡ 0)
+seconds m d p apart =
+    let source = (unchanged m d p (p + 8) apart).0 in
+    (grind_qf, grind_qf, grind_qf, grind_qf)
+
+pub nanos : (m : Bank) (d p : ℕ) →
+    Outside d (p + 8) → Outside d (p + 16) → Outside d (p + 24) →
+    m (p + 8) < 1000000 → m (p + 24) < 1000000 →
+    let out = scaled m d p in
+    (out d ≡ m p) × (out (d + 8) ≡ m (p + 8) * 1000) ×
+    (out (d + 16) ≡ m (p + 16)) × (out (d + 24) ≡ m (p + 24) * 1000) ×
+    (out (d + 8) < 1000000000) × (out (d + 24) < 1000000000)
+nanos m d p a b c small1 small2 =
+    let u1 = (unchanged m d p (p + 8) a).0 in
+    let s2 = (unchanged m d p (p + 16) b).1 in
+    let u2 = (unchanged m d p (p + 24) c).1 in
+    (grind_qf, grind_qf, grind_qf, grind_qf, grind_qf, grind_qf)
+
+pub start_ok : (env : Map) (b : ℕ) (m : Bank) (p n : ℕ) →
+    Room env b → env.low + 32 ≤ b → Input env b m p n → 2 ≤ n →
+    Valid env (initial (b - 32) p)
+start_ok env b m p n room extra good hi =
+    (omega room.0, grind_qf (room.0, room.2, room.3), grind_qf (room.0, room.2, room.3),
+     (good.3 1 (omega), (omega room.0, grind_qf (room.0, room.2, room.3),
+        grind_qf (room.0, room.2, room.3), (good.3 0 (omega), refl))))
+
+pub end_ok : (env : Map) (b : ℕ) (m : Bank) (p : ℕ) →
+    Room env b → env.low + 32 ≤ b → Input env b m p 4 → Valid env (final (b - 32) p)
+end_ok env b m p room extra good =
+    (omega room.0, grind_qf (room.0, room.2, room.3), (omega room.0,
+        grind_qf (room.0, room.2, room.3), grind_qf (room.0, room.2, room.3),
+        (good.3 2 (omega), refl)))
