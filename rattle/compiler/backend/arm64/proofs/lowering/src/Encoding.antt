@@ -1,0 +1,102 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Bitwise formulas from arm64/encode/src/memory.rt with Access::Load
+-- or Store, Bytes::Eight. For the register form, Index::Lsl and S=0.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, bit_and, bit_or
+from native.Bits use bit_laws
+from std.Bool use Bool, true, false, cond
+from std.Path use refl, ◌≡◌
+from A64.Word use little
+from A64.Decode use decode, matches, set, rd, rn, Unscaled, Scaled, RegOffset
+from A64Lower.Transfer use family
+
+abbrev pub unscaled : Bool → ℕ → ℕ → ℕ → ℕ
+unscaled load d n i = 0xf8000000 + cond load 4194304 0 + i * 4096 + n * 32 + d
+
+pub encode_unscaled : (load : Bool) (d n i : ℕ) → d < 32 → n < 32 → i < 512 →
+    bit_or (bit_or (bit_or (bit_or 0xf8000000 (cond load 4194304 0))
+        (bit_and i 511 * 4096)) (bit_and n 31 * 32)) (bit_and d 31) ≡ unscaled load d n i
+encode_unscaled true d n i a b c = grind bit_laws
+encode_unscaled false d n i a b c = grind bit_laws
+
+pub recover_unscaled : (load : Bool) (d n i : ℕ) → d < 32 → n < 32 → i < 512 →
+    decode (little (unscaled load d n i)) ≡ Unscaled load d n i
+recover_unscaled true d n i a b c =
+    let w = unscaled true d n i in
+    let f0 : matches w 0xffa00c00 0xf8000000 ≡ true = grind bit_laws in
+    let to : rd w ≡ d = omega in
+    let from_reg : rn w ≡ n = omega in
+    let field : w / 4096 % 512 ≡ i = omega in
+    let op : set w 22 ≡ true = grind_qf in
+    rw (family w (omega), f0, op, to, from_reg, field) refl
+recover_unscaled false d n i a b c =
+    let w = unscaled false d n i in
+    let f0 : matches w 0xffa00c00 0xf8000000 ≡ true = grind bit_laws in
+    let to : rd w ≡ d = omega in
+    let from_reg : rn w ≡ n = omega in
+    let field : w / 4096 % 512 ≡ i = omega in
+    let op : set w 22 ≡ false = grind_qf in
+    rw (family w (omega), f0, op, to, from_reg, field) refl
+
+abbrev pub scaled : Bool → ℕ → ℕ → ℕ → ℕ
+scaled load d n i = 0xf9000000 + cond load 4194304 0 + i * 1024 + n * 32 + d
+
+pub encode_scaled : (load : Bool) (d n i : ℕ) → d < 32 → n < 32 → i < 4096 →
+    bit_or (bit_or (bit_or (bit_or 0xf9000000 (cond load 4194304 0))
+        (bit_and i 4095 * 1024)) (bit_and n 31 * 32)) (bit_and d 31) ≡ scaled load d n i
+encode_scaled true d n i a b c = grind bit_laws
+encode_scaled false d n i a b c = grind bit_laws
+
+pub recover_scaled : (load : Bool) (d n i : ℕ) → d < 32 → n < 32 → i < 4096 →
+    decode (little (scaled load d n i)) ≡ Scaled load d n i
+recover_scaled true d n i a b c =
+    let w = scaled true d n i in
+    let f0 : matches w 0xffa00c00 0xf8000000 ≡ false = grind bit_laws in
+    let f1 : matches w 0xff800000 0xf9000000 ≡ true = grind bit_laws in
+    let to : rd w ≡ d = omega in
+    let from_reg : rn w ≡ n = omega in
+    let field : w / 1024 % 4096 ≡ i = omega in
+    let op : set w 22 ≡ true = grind_qf in
+    rw (family w (omega), f0, f1, op, to, from_reg, field) refl
+recover_scaled false d n i a b c =
+    let w = scaled false d n i in
+    let f0 : matches w 0xffa00c00 0xf8000000 ≡ false = grind bit_laws in
+    let f1 : matches w 0xff800000 0xf9000000 ≡ true = grind bit_laws in
+    let to : rd w ≡ d = omega in
+    let from_reg : rn w ≡ n = omega in
+    let field : w / 1024 % 4096 ≡ i = omega in
+    let op : set w 22 ≡ false = grind_qf in
+    rw (family w (omega), f0, f1, op, to, from_reg, field) refl
+
+abbrev pub indexed : Bool → ℕ → ℕ → ℕ → ℕ
+indexed load d n i = 0xf8206800 + cond load 4194304 0 + i * 65536 + n * 32 + d
+
+pub encode_indexed : (load : Bool) (d n i : ℕ) → d < 32 → n < 32 → i < 32 →
+    bit_or (bit_or (bit_or (bit_or 0xf8206800 (cond load 4194304 0))
+        (bit_and i 31 * 65536)) (bit_and n 31 * 32)) (bit_and d 31) ≡ indexed load d n i
+encode_indexed true d n i a b c = grind bit_laws
+encode_indexed false d n i a b c = grind bit_laws
+
+pub recover_indexed : (load : Bool) (d n i : ℕ) → d < 32 → n < 32 → i < 32 →
+    decode (little (indexed load d n i)) ≡ RegOffset load d n i
+recover_indexed true d n i a b c =
+    let w = indexed true d n i in
+    let f0 : matches w 0xffa00c00 0xf8000000 ≡ false = grind bit_laws in
+    let f1 : matches w 0xff800000 0xf9000000 ≡ false = grind bit_laws in
+    let f2 : matches w 0xff800000 0x92800000 ≡ false = grind bit_laws in
+    let f3 : matches w 0xffa0fc00 0xf8206800 ≡ true = grind bit_laws in
+    let to : rd w ≡ d = omega in
+    let from_reg : rn w ≡ n = omega in
+    let field : w / 65536 % 32 ≡ i = omega in
+    let op : set w 22 ≡ true = grind_qf in
+    rw (family w (omega), f0, f1, f2, f3, op, to, from_reg, field) refl
+recover_indexed false d n i a b c =
+    let w = indexed false d n i in
+    let f0 : matches w 0xffa00c00 0xf8000000 ≡ false = grind bit_laws in
+    let f1 : matches w 0xff800000 0xf9000000 ≡ false = grind bit_laws in
+    let f2 : matches w 0xff800000 0x92800000 ≡ false = grind bit_laws in
+    let f3 : matches w 0xffa0fc00 0xf8206800 ≡ true = grind bit_laws in
+    let to : rd w ≡ d = omega in
+    let from_reg : rn w ≡ n = omega in
+    let field : w / 65536 % 32 ≡ i = omega in
+    let op : set w 22 ≡ false = grind_qf in
+    rw (family w (omega), f0, f1, f2, f3, op, to, from_reg, field) refl

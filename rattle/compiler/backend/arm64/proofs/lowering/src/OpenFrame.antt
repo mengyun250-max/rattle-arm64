@@ -1,0 +1,66 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌%◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb, leb
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.Logic use ◌≢◌, ◌⊎◌, inl, inr
+from std.Path use refl, ap, sym, ◌≡◌, ◌∙◌
+from A64.Word use H, W, wrap, little, signed_add
+from A64.Flags use cmp, holds, guard_pass, guard_fail
+from A64.Decode use Inst, decode, PairSP, Offset, Return, RegOp, Conditional, Direct, Breakpoint
+from A64.Machine use Map, State, Bank, Result, Next, step, execute, run, compose,
+    chain, forward, assign, read, put, cell
+from A64.MovePlan use At, fetch_at, Placed, count
+from A64.Materialize use Mask
+from A64Lower.FramePair use fetch, Header, Saved, framed, establish, saved
+from A64Lower.AddOffset use extended, add_offset, offset
+from A64Lower.ArithStep use adjust
+from A64Lower.Displace use there
+from A64Lower.Limit use candidate, check, checked, lowered, commit
+from A64Lower.Homes use Kind, footprint, maximum
+from A64Lower.Slots use Room
+from A64Lower.Spill use In
+from std.List use List
+from A64Lower.Prepare use Prefix, steps, Unchanged, prepare
+
+abbrev pub after : ℕ → ℕ → ℕ → ℕ
+after pc n f = wrap (pc + 4 * steps n f)
+
+abbrev pub Gate : Map → ℕ → Type 0
+Gate m pc = At m pc 0xeb1b00df × At m (wrap (pc + 4)) 0x5400004a
+
+abbrev pub entry : ℕ → ℕ → ℕ
+entry n f = steps n f + 3
+
+pub enter : (m : Map) (s : State) (fp n f : ℕ) (xs : List Kind) →
+    Header m fp → s.sp ≡ fp + 16 → Room m fp n xs → s.r 27 + n ≤ fp →
+    Mask f (extended true n) → Prefix m s.pc n f →
+    let pc = after s.pc n f in Gate m pc → At m (wrap (pc + 12)) 0x910000df →
+    (u : State) × (run m (entry n f) s ≡ Next u) ×
+        In m u fp n xs × Saved s u fp × Unchanged s u × (u.mem ≡ saved s fp) ×
+        (u.pc ≡ wrap (s.pc + 4 * (entry n f + 1))) × (u.sp % 16 ≡ 0) × (u.r 6 ≡ fp - n)
+enter m s fp n f xs h sp room limit mask at gate mov =
+    let a = prepare m s fp n f h sp room.3 mask at in
+    let t = a.0 in
+    let u = lowered t (fp - n) in
+    let ok : t.r 27 + n ≤ fp = omega (a.6 27 (omega) (omega) (omega)) in
+    let g : Gate m t.pc = rw a.2 gate in
+    let b = commit m t fp n (omega h.3) (omega room.3) ok a.3 g.0 g.1 (rw a.2 mov) in
+    (u, chain m (steps n f) 3 s t _ a.1 b, (room, a.4, refl), a.8, a.6, a.7,
+        omega a.2, omega (room.0, room.1, room.2, room.4), omega (a.3, h.3, room.3))
+
+pub denied : (m : Map) (s : State) (fp n f : ℕ) →
+    Header m fp → s.sp ≡ fp + 16 → n ≤ maximum → s.r 27 < H → fp < s.r 27 + n →
+    Mask f (extended true n) → Prefix m s.pc n f → Gate m (after s.pc n f) →
+    (u : State) × (run m (steps n f + 2) s ≡ Next u) ×
+        (u.pc ≡ wrap (after s.pc n f + 8)) × (u.sp ≡ fp) × Saved s u fp ×
+        Unchanged s u × (u.mem ≡ saved s fp)
+denied m s fp n f h sp bound lo tight mask at gate =
+    let a = prepare m s fp n f h sp bound mask at in
+    let t = a.0 in
+    let same = a.6 27 (omega) (omega) (omega) in
+    let no : leb (t.r 27 + n) fp ≡ false = grind_qf in
+    let g : Gate m t.pc = rw a.2 gate in
+    let b = check m t fp n (omega h.3) (omega) (omega) a.3 g.0 g.1 in
+    let fail = b ∙ ap (λ ok. Next (checked t ok)) no in
+    (checked t false, chain m (steps n f) 2 s t _ a.1 fail, rw a.2 refl,
+        a.5, a.8, a.6, a.7)

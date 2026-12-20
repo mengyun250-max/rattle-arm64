@@ -1,0 +1,63 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌%◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb, leb
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.Logic use ◌≢◌, ◌⊎◌, inl, inr
+from std.Path use refl, ap, sym, ◌≡◌, ◌∙◌
+from A64.Word use H, W, wrap, little, signed_add
+from A64.Flags use cmp, holds, guard_pass, guard_fail
+from A64.Decode use Inst, decode, PairSP, Offset, Return, RegOp, Conditional, Direct, Breakpoint
+from A64.Machine use Map, State, Bank, Result, Next, step, execute, run, compose,
+    chain, forward, assign, read, put, cell
+from A64.MovePlan use At, fetch_at, Placed, count
+from A64.Materialize use Mask
+from A64Lower.FramePair use fetch, Header, Saved, framed, establish, saved
+from A64Lower.AddOffset use extended, add_offset, offset
+from A64Lower.ArithStep use adjust
+from A64Lower.Displace use there
+from A64Lower.Limit use candidate, check, checked, lowered, commit
+from A64Lower.Homes use Kind, footprint, maximum
+from A64Lower.Slots use Room
+from A64Lower.Spill use In
+from std.List use List
+from A64Lower.Prepare use Prefix, steps, Unchanged, prepare
+from A64Lower.OpenFrame use Gate, after, entry, enter
+from A64Lower.CloseFrame use Tail, returned, leave
+from A64Lower.Registers use Reg, number, free, view, Rax
+from A64Lower.Abstract use File, Related, interpret
+from A64Lower.Interleave use Op, length
+from A64Lower.Allocation use PlacedOps, simulate
+from A64Lower.StoreFile use header
+from A64Lower.Slots use addr, permission
+from A64.Machine use base_reg
+
+abbrev pub start : State → ℕ → ℕ → List Kind → File
+start s fp n xs = record {
+    reg = λ r. let q = number r in
+        cond (eqb q 31) (fp - n) (cond (eqb q 29) fp (cond (eqb q 6) (fp - n) (s.r q)));
+    loc = λ i j. s.mem (addr fp xs i j);
+}
+
+pub registers : (s t : State) (fp n : ℕ) (xs : List Kind) →
+    Unchanged s t → t.sp ≡ fp - n → t.r 29 ≡ fp → t.r 6 ≡ fp - n →
+    (r : Reg) → view t r ≡ (start s fp n xs).reg r
+registers s t fp n xs stable sp frame tmp r =
+    let q = number r in
+    let cases : (q ≡ 29) ⊎ ((q ≡ 6) ⊎ ((q ≢ 6) × (q ≢ 29))) = omega in
+    elim cases [
+        inl bp ↦ rw (bp, frame) refl
+      | inr (inl scratch) ↦ rw (scratch, tmp) refl
+      | inr (inr other) ↦
+            let live = stable q other.0 (free r).1 other.1 in
+            grind_qf (other.0, other.1)
+    ]
+
+pub begin : (m : Map) (s t : State) (fp n : ℕ) (xs : List Kind) →
+    In m t fp n xs → Unchanged s t → t.r 6 ≡ fp - n → t.mem ≡ saved s fp →
+    Related xs fp t (start s fp n xs)
+begin m s t fp n xs frame stable tmp mem =
+    (registers s t fp n xs stable frame.2 frame.1 tmp, λ i j at.
+        let ends = (permission m fp n xs i j frame.0 at).2 in
+        let left : eqb fp (addr fp xs i j) ≡ false = grind_qf in
+        let right : eqb (fp + 8) (addr fp xs i j) ≡ false = grind_qf in
+        rw (mem, right, left) refl)

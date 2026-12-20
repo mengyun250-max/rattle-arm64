@@ -1,0 +1,69 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌%◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb, leb
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.Logic use ◌≢◌, ◌⊎◌, inl, inr
+from std.Path use refl, ap, sym, ◌≡◌, ◌∙◌
+from A64.Word use H, W, wrap, little, signed_add
+from A64.Flags use cmp, holds, guard_pass, guard_fail
+from A64.Decode use Inst, decode, PairSP, Offset, Return, RegOp, Conditional, Direct, Breakpoint
+from A64.Machine use Map, State, Bank, Result, Next, step, execute, run, compose,
+    chain, forward, assign, read, put, cell
+from A64.MovePlan use At, fetch_at, Placed, count
+from A64.Materialize use Mask
+from A64Lower.FramePair use fetch, Header, Saved, framed, establish, saved
+from A64Lower.AddOffset use extended, add_offset, offset
+from A64Lower.ArithStep use adjust
+from A64Lower.Displace use there
+from A64Lower.Limit use candidate, check, checked, lowered, commit
+from A64Lower.Homes use Kind, footprint, maximum
+from A64Lower.Slots use Room
+from A64Lower.Spill use In
+from std.List use List
+from A64Lower.Prepare use Prefix, steps, Unchanged, prepare
+from A64Lower.OpenFrame use Gate, after, entry, enter
+from A64Lower.CloseFrame use Tail, returned, leave
+from A64Lower.Registers use Reg, number, free, view, Rax
+from A64Lower.Abstract use File, Related, interpret
+from A64Lower.Interleave use Op, length
+from A64Lower.Allocation use PlacedOps, simulate
+from A64Lower.StoreFile use header
+from A64Lower.Slots use addr, permission
+from A64.Machine use base_reg
+from A64Lower.Callee use start, begin
+
+abbrev pub BodyPC : ℕ → ℕ → ℕ → ℕ
+BodyPC pc n f = wrap (pc + 4 * (entry n f + 1))
+
+-- Complete execution of the guarded frame, arbitrarily many stack
+-- operations, and return. No hypothesis on contents of the entry frame
+-- or the number of instructions used to synthesize any displacement.
+pub function : (m : Map) (s : State) (fp n f : ℕ) (xs : List Kind) (ops : List Op) →
+    Header m fp → s.sp ≡ fp + 16 → Room m fp n xs → s.r 27 + n ≤ fp →
+    Mask f (extended true n) → Prefix m s.pc n f →
+    let pc = after s.pc n f in Gate m pc → At m (wrap (pc + 12)) 0x910000df →
+    let body = BodyPC s.pc n f in
+    let steps = length xs ops in
+    PlacedOps m body xs ops → Tail m (wrap (body + 4 * steps)) →
+    let out = interpret (start s fp n xs) ops in
+    (u : State) × (run m (entry n f + steps + 3) s ≡ Next u) ×
+    (u.pc ≡ s.r 30) × (u.sp ≡ s.sp) × (u.r 29 ≡ s.r 29) × (u.r 30 ≡ s.r 30) ×
+    (u.r 18 ≡ s.r 18) × (u.r 6 ≡ out.reg Rax) ×
+    ((q : Reg) → number q ≢ 31 → number q ≢ 29 → view u q ≡ out.reg q)
+function m s fp n f xs ops h sp room limit mask prefix gate move placed tail =
+    let a = enter m s fp n f xs h sp room limit mask prefix gate move in
+    let related = begin m s a.0 fp n xs a.2 a.4 a.8 a.5 in
+    let b = simulate m a.0 fp n xs (start s fp n xs) ops a.2 related (rw a.6 placed) in
+    let t = b.0 in
+    let preserved = header fp s a.0 t a.3 b.1.4 in
+    let c = leave m s t fp h sp b.1.2.1 preserved (rw (b.1.1, a.6) tail) in
+    let u = returned s t fp in
+    let both = chain m (entry n f) (length xs ops) s a.0 _ a.1 b.1.0 in
+    let all = chain m (entry n f + length xs ops) 3 s t _ both c.0 in
+    let x18 = c.8 18 (omega) (omega) ∙ b.1.5.0 ∙ a.4 18 (omega) (omega) (omega) in
+    let stable : (q : Reg) → number q ≢ 31 → number q ≢ 29 → view u q ≡ view t q =
+        λ q real normal.
+            let gpr : eqb (number q) 31 ≡ false = grind_qf only (real) in
+            rw gpr (c.8 (number q) normal (free q).4) in
+    (u, all, c.1, c.2, c.3, c.4, x18, c.5 ∙ b.1.3.0 Rax,
+        λ q real normal. stable q real normal ∙ b.1.3.0 q)

@@ -1,0 +1,70 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌%◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb, leb
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.Logic use ◌≢◌, ◌⊎◌, inl, inr
+from std.Path use refl, ap, sym, ◌≡◌, ◌∙◌
+from A64.Word use W, wrap, little, signed_add
+from std.List use List, [], ◌∷◌
+from A64.Machine use Map, State, put, read, run, Next, assign, forward, base_reg, chain
+from A64.MovePlan use Placed, count, Code
+from A64.Materialize use Mask
+from A64Lower.Registers use Reg, Rbp, Rsp, number, ordinary, free, view, source, injective
+from A64Lower.Homes use Kind, depth, bound, footprint
+from A64Lower.Slots use Room, WordAt, addr, permission, store, hit, miss
+from A64Lower.Displace use negative, access
+from A64Lower.Spill use In, Safe, Follows, Fits, plan, spill
+from A64Lower.Reload use Dest, reload
+
+pub data Op : Type 0 where
+    Read : ℕ → ℕ → Reg → ℕ → Op
+    Save : ℕ → ℕ → Reg → ℕ → Op
+
+abbrev pub code : List Kind → Op → Code
+code xs (Read i j r f) = plan xs i j true r f
+code xs (Save i j r f) = plan xs i j false r f
+
+abbrev pub Other : List Kind → ℕ → ℕ → Op → Type 0
+Other xs i j (Read a b r f) = Fits xs a b f × Dest r
+Other xs i j (Save a b r f) = Fits xs a b f × (r ≢ Rsp) × ((a ≢ i) ⊎ (b ≢ j))
+
+pub untouched : (m : Map) (s : State) (fp n : ℕ) (xs : List Kind) (i j : ℕ) (op : Op) →
+    In m s fp n xs → WordAt xs i j → Other xs i j op →
+    Placed m s.pc (code xs op) →
+    (t : State) × Follows m s t (code xs op) × In m t fp n xs ×
+    (t.mem (addr fp xs i j) ≡ s.mem (addr fp xs i j))
+untouched m s fp n xs i j (Read a b r f) frame word legal at =
+    let h = reload m s fp n xs a b r f frame legal.0 legal.1 at in
+    (h.0, h.1, h.2, ap (λ mem. mem (addr fp xs i j)) h.3)
+untouched m s fp n xs i j (Save a b r f) frame word legal at =
+    let h = spill m s fp n xs a b r f frame legal.0 legal.1 at in
+    let room : footprint xs ≤ fp = omega (frame.0.2, frame.0.4) in
+    (h.0, h.1, h.2, ap (λ mem. mem (addr fp xs i j)) h.3 ∙
+        miss s.mem fp xs a i b j (view s r) room legal.0.0 word legal.2)
+
+abbrev pub length : List Kind → List Op → ℕ
+length xs [] = 0
+length xs (op ∷ rest) = count (code xs op) + length xs rest
+
+abbrev pub Sites : Map → ℕ → List Kind → ℕ → ℕ → List Op → Type 0
+Sites m pc xs i j [] = pc < W
+Sites m pc xs i j (op ∷ rest) =
+    Other xs i j op × Placed m pc (code xs op) ×
+    Sites m (wrap (pc + 4 * count (code xs op))) xs i j rest
+
+pub plus : (s t u : State) → Safe s t → Safe t u → Safe s u
+plus s t u a b = (b.0 ∙ a.0, b.1 ∙ a.1, b.2 ∙ a.2)
+
+pub through : (m : Map) (s : State) (fp n : ℕ) (xs : List Kind) (i j : ℕ) (ops : List Op) →
+    In m s fp n xs → WordAt xs i j → Sites m s.pc xs i j ops →
+    (t : State) × (run m (length xs ops) s ≡ Next t) × In m t fp n xs ×
+    (t.mem (addr fp xs i j) ≡ s.mem (addr fp xs i j)) ×
+    (t.pc ≡ wrap (s.pc + 4 * length xs ops)) × Safe s t
+through m s fp n xs i j [] frame word sites =
+    (s, refl, frame, refl, omega, (refl, refl, refl))
+through m s fp n xs i j (op ∷ rest) frame word sites =
+    let head = untouched m s fp n xs i j op frame word sites.0 sites.1 in
+    let at : Sites m head.0.pc xs i j rest = rw head.1.1 sites.2 in
+    let tail = through m head.0 fp n xs i j rest head.2 word at in
+    (tail.0, chain m (count (code xs op)) (length xs rest) s head.0 _ head.1.0 tail.1,
+        tail.2, tail.3 ∙ head.3, omega (head.1.1, tail.4), plus s head.0 tail.0 head.1.2 tail.5)

@@ -2,6 +2,32 @@
 
 [A64](antt-project.json) 是 Rattle ARM64 移植的独立 AnTT 工程。它把链接后的真实字节解释为 A64 指令，检查程序从何处取指、如何改变寄存器和内存，以及最终交给内核的参数。这里有两种结论，具体进程路径和带前提的全称定理。两者的输入范围不同。
 
+## 基线寄存器分配与栈帧
+
+在 `rattle/` 下用 `python3 tests/arm64_elf/machine.py --case lowering --negative --report /tmp/lowering.json`
+复查 [A64Lower](lowering/antt-project.json)。这里检查的是一族程序，命令不读取固定 ELF。
+验证器提取 [number](../assembler/src/encode.rt) 的全部 16 个寄存器分支以及 SP、FP、LR 和两个临时寄存器的编号。
+AnTT 检查这份表与 [Registers](lowering/src/Registers.antt) 逐项相等、分配单射且不占用 x18。
+负例把 Rax 的物理编号从 6 改到 18，必须恰好在 `Binding.numbers` 得到类型不匹配。
+表的文本提取和指令公式与编译器源程序之间的对应仍需信任。这里针对 Android 的基线后端，不包含其他后端的活跃区间分配器。
+
+* [Homes](lowering/src/Homes.antt) 和 [Slots](lowering/src/Slots.antt) 证明任意长度的局部变量及备用槽布局。
+  FP 下方先保留两个字。空类型没有可访问字节。固定大小对象占整数个字，间接对象保存指针。
+  唯一性只针对分配在本帧内的地址，不推断两个指针指向的对象一定分离。
+* [AddOffset](lowering/src/AddOffset.antt) 证明目标为通用寄存器的地址计算。覆盖直接、移位、拆分和
+  借用 x16 的长偏移。[Displace](lowering/src/Displace.antt) 覆盖以 FP 为基址的负偏移访存，
+  超过 256 字节时借用 x17。指令位域可参照 [Arm LDUR](https://support.arm.com/documentation/ddi0487/md/-Part-C-The-AArch64-Instruction-Set/-Chapter-C6-A64-Base-Instruction-Descriptions/-C6-2-Alphabetical-list-of-A64-base-instructions/-C6-2-259-LDUR)。
+* [Allocation.simulate](lowering/src/Allocation.antt) 对任意合法读写序列归纳。每步从映像取指并执行，
+  所有可访问的局部变量字以及每个逻辑寄存器的值均与 [抽象解释](lowering/src/Abstract.antt) 一致。
+  [RoundTrip](lowering/src/RoundTrip.antt) 允许在保存与恢复间反复复用寄存器，中间写入需避开被保存的字。
+* [StackFunction.function](lowering/src/StackFunction.antt) 把保存帧头、栈下界比较、分配、主体与返回连成一次
+  `A64.Machine.run`。主体可以是任意长度的上述操作。结论包括返回地址、栈顶、x18、FP、LR、返回值及其他普通寄存器。
+  [OpenFrame.denied](lowering/src/OpenFrame.antt) 证明空间不足时停在通往溢出处理代码的跳转处，尚未提交新栈顶。
+  [Limit.decision](lowering/src/Limit.antt) 也处理减法借位。
+
+前提包括头部可读写、地址位于下半空间、栈大小符合基线的范围与对齐、常量编码合法、指定机器字出现在对应取指地址。
+主体目前只含对齐的 64 位读写，不能据此宣称任意 MIR 已获证。
+
 ## 从 ELF 入口开始的三条路径
 
 | ELF 与入口 | 读入的指令位置 | 到退出请求的执行步数 | 关键结果 |

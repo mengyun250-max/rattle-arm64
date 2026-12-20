@@ -1,0 +1,61 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌%◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb, leb
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.Logic use ◌≢◌, ◌⊎◌, inl, inr
+from std.Path use refl, ap, sym, ◌≡◌, ◌∙◌
+from A64.Word use W, wrap, little, signed_add
+from std.List use List
+from A64.Machine use Map, State, put, read, run, Next, assign, forward, base_reg
+from A64.MovePlan use Placed, count, Code
+from A64.Materialize use Mask
+from A64Lower.Registers use Reg, Rbp, Rsp, number, ordinary, free, view, source, injective
+from A64Lower.Homes use Kind, depth, bound, footprint
+from A64Lower.Slots use Room, WordAt, addr, permission, store, hit, miss
+from A64Lower.Displace use negative, access
+
+abbrev pub off : List Kind → ℕ → ℕ → ℕ
+off xs i j = depth xs i - j
+
+abbrev pub plan : List Kind → ℕ → ℕ → Bool → Reg → ℕ → Code
+plan xs i j ld r f = access ld (number r) (off xs i j) f
+
+abbrev pub Fits : List Kind → ℕ → ℕ → ℕ → Type 0
+Fits xs i j f = WordAt xs i j × Mask f (W - off xs i j)
+
+abbrev pub In : Map → State → ℕ → ℕ → List Kind → Type 0
+In m s fp n xs = Room m fp n xs × (s.r 29 ≡ fp) × (s.sp ≡ fp - n)
+
+pub located : (m : Map) (s : State) (fp n : ℕ) (xs : List Kind) (i j : ℕ) →
+    In m s fp n xs → WordAt xs i j →
+    (0 < off xs i j) × (addr fp xs i j + off xs i j ≡ s.r 29) × (s.r 29 < W)
+located m s fp n xs i j state at =
+    let lim = bound xs i in
+    (omega (at.1, lim.0), omega (state.1, state.0.2, state.0.4, lim.0, lim.1, at.1),
+        omega (state.1, state.0.6))
+
+abbrev pub Safe : State → State → Type 0
+Safe s t = (t.r 18 ≡ s.r 18) × (t.r 30 ≡ s.r 30) × (t.nzcv ≡ s.nzcv)
+
+abbrev pub Follows : Map → State → State → Code → Type 0
+Follows m s t p = (run m (count p) s ≡ Next t) × (t.pc ≡ wrap (s.pc + 4 * count p)) × Safe s t
+
+pub spill : (m : Map) (s : State) (fp n : ℕ) (xs : List Kind) (i j : ℕ) (r : Reg) (f : ℕ) →
+    In m s fp n xs → Fits xs i j f → r ≢ Rsp →
+    let p = plan xs i j false r f in
+    Placed m s.pc p → (t : State) × Follows m s t p × In m t fp n xs ×
+        (t.mem ≡ store s.mem fp xs i j (view s r)) × ((q : Reg) → view t q ≡ view s q)
+spill m s fp n xs i j r f state fits gpr at =
+    let pos = located m s fp n xs i j state fits.0 in
+    let ok = permission m fp n xs i j state.0 fits.0 in
+    let a = addr fp xs i j in
+    let exec = negative m s false (number r) (off xs i j) f a (free r).0 pos.0 pos.1 pos.2
+            ok.4 fits.1 at in
+    let u = exec.0 in
+    let t = record (forward u) { mem = put u.mem a (read u.r (number r)) } in
+    let keep : (q : Reg) → view u q ≡ view s q =
+            λ q. rw (exec.3, exec.6 (number q) (free q).2) refl in
+    let saved : read u.r (number r) ≡ view s r = source u r gpr ∙ keep r in
+    let safe : Safe s t = (exec.6 18 (omega), exec.6 30 (omega), exec.5) in
+    (t, (exec.1, exec.2, safe), (state.0, exec.6 29 (omega) ∙ state.1, exec.3 ∙ state.2),
+        (rw (exec.4, saved) refl), keep)

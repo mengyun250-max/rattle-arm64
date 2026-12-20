@@ -1,0 +1,53 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌%◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb, leb
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.Logic use ◌≢◌, ◌⊎◌, inl, inr
+from std.Path use refl, ap, sym, ◌≡◌, ◌∙◌
+from A64.Word use H, W, wrap, little, signed_add
+from A64.Flags use cmp, holds, guard_pass, guard_fail
+from A64.Decode use Inst, decode, PairSP, Offset, Return, RegOp, Conditional, Direct, Breakpoint
+from A64.Machine use Map, State, Bank, Result, Next, step, execute, run, compose,
+    chain, forward, assign, read, put, cell
+from A64.MovePlan use At, fetch_at, Placed, count
+from A64.Materialize use Mask
+from A64Lower.FramePair use fetch, Header, Saved, framed, establish, saved
+from A64Lower.AddOffset use extended, add_offset, offset
+from A64Lower.ArithStep use adjust
+from A64Lower.Displace use there
+from A64Lower.Limit use candidate, check, checked, lowered, commit
+from A64Lower.Homes use Kind, footprint, maximum
+from A64Lower.Slots use Room
+from A64Lower.Spill use In
+from std.List use List
+from A64Lower.FramePair use pop, popped
+
+abbrev pub release : State → ℕ → State
+release t fp = record (forward t) { sp = fp }
+
+abbrev pub returned : State → State → ℕ → State
+returned s t fp = record (popped s (release t fp) fp) { pc = s.r 30 }
+
+abbrev pub Tail : Map → ℕ → Type 0
+Tail m pc = At m pc 0x910003bf × At m (wrap (pc + 4)) 0xa8c17bfd ×
+    At m (wrap (pc + 8)) 0xd65f03c0
+
+-- The callee need not return with the proposed SP: dynamic allocations
+-- below the frame are released by MOV SP, X29.
+pub leave : (m : Map) (s t : State) (fp : ℕ) →
+    Header m fp → s.sp ≡ fp + 16 → t.r 29 ≡ fp → Saved s t fp → Tail m t.pc →
+    let u = returned s t fp in
+    (run m 3 t ≡ Next u) × (u.pc ≡ s.r 30) × (u.sp ≡ s.sp) ×
+    (u.r 29 ≡ s.r 29) × (u.r 30 ≡ s.r 30) × (u.r 6 ≡ t.r 6) ×
+    (u.mem ≡ t.mem) × (u.nzcv ≡ t.nzcv) ×
+    ((q : ℕ) → q ≢ 29 → q ≢ 30 → u.r q ≡ t.r q)
+leave m s t fp h sp frame header tail =
+    let v = release t fp in
+    let w = popped s v fp in
+    let addr : wrap (t.r 29 + 0) ≡ fp = omega h.3 in
+    let mov = fetch m t _ (Offset false 31 29 0) (Next v) tail.0 refl (rw addr refl) in
+    let ldp = pop m s v fp h header refl tail.1 in
+    let pc : w.pc ≡ wrap (t.pc + 8) = omega in
+    let ret = fetch m w 0xd65f03c0 (Return 30) (Next (returned s t fp)) (rw pc tail.2) refl refl in
+    (compose m 2 t v _ mov (compose m 1 v w _ ldp ret), refl, sym sp, refl, refl, refl, refl,
+        refl, λ q a b. grind_qf only (a, b))

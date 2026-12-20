@@ -1,0 +1,145 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Baseline logical registers, in assembler/src/instruction.rt order.
+-- SP is encoded with 31 only in fields that select the stack pointer.
+from Prim.Native.Nat use ℕ, ◌<◌
+from std.Bool use cond
+from native.Bool use eqb
+from std.Path use refl, ap, sym, ◌≡◌, ◌∙◌
+from std.Logic use ◌≢◌
+from A64.Machine use State, base_reg, put, read
+
+pub data Reg : Type 0 where
+    Rax : Reg
+    Rcx : Reg
+    Rdx : Reg
+    Rbx : Reg
+    Rsp : Reg
+    Rbp : Reg
+    Rsi : Reg
+    Rdi : Reg
+    R8 : Reg
+    R9 : Reg
+    R10 : Reg
+    R11 : Reg
+    R12 : Reg
+    R13 : Reg
+    R14 : Reg
+    R15 : Reg
+
+abbrev pub number : Reg → ℕ
+number Rax = 6
+number Rcx = 3
+number Rdx = 2
+number Rbx = 19
+number Rsp = 31
+number Rbp = 29
+number Rsi = 1
+number Rdi = 0
+number R8 = 4
+number R9 = 5
+number R10 = 7
+number R11 = 8
+number R12 = 20
+number R13 = 21
+number R14 = 28
+number R15 = 27
+
+abbrev pub owner : ℕ → Reg
+owner i =
+    cond (eqb i 6) Rax (
+    cond (eqb i 3) Rcx (
+    cond (eqb i 2) Rdx (
+    cond (eqb i 19) Rbx (
+    cond (eqb i 31) Rsp (
+    cond (eqb i 29) Rbp (
+    cond (eqb i 1) Rsi (
+    cond (eqb i 0) Rdi (
+    cond (eqb i 4) R8 (
+    cond (eqb i 5) R9 (
+    cond (eqb i 7) R10 (
+    cond (eqb i 8) R11 (
+    cond (eqb i 20) R12 (
+    cond (eqb i 21) R13 (
+    cond (eqb i 28) R14 (
+    R15)))))))))))))))
+
+pub inverse : (r : Reg) → owner (number r) ≡ r
+inverse Rax = refl
+inverse Rcx = refl
+inverse Rdx = refl
+inverse Rbx = refl
+inverse Rsp = refl
+inverse Rbp = refl
+inverse Rsi = refl
+inverse Rdi = refl
+inverse R8 = refl
+inverse R9 = refl
+inverse R10 = refl
+inverse R11 = refl
+inverse R12 = refl
+inverse R13 = refl
+inverse R14 = refl
+inverse R15 = refl
+
+pub injective : (a b : Reg) → number a ≡ number b → a ≡ b
+injective a b same = sym (inverse a) ∙ ap owner same ∙ inverse b
+
+-- X16/X17 are assembler temporaries, X18 is reserved for Android,
+-- X30 holds the link. X9..X15 and X22..X26 are also outside this map.
+abbrev pub Usable : ℕ → Type 0
+Usable i = (i < 32) × (i ≢ 16) × (i ≢ 17) × (i ≢ 18) × (i ≢ 30)
+
+pub free : (r : Reg) → Usable (number r)
+free Rax = (omega, omega, omega, omega, omega)
+free Rcx = (omega, omega, omega, omega, omega)
+free Rdx = (omega, omega, omega, omega, omega)
+free Rbx = (omega, omega, omega, omega, omega)
+free Rsp = (omega, omega, omega, omega, omega)
+free Rbp = (omega, omega, omega, omega, omega)
+free Rsi = (omega, omega, omega, omega, omega)
+free Rdi = (omega, omega, omega, omega, omega)
+free R8 = (omega, omega, omega, omega, omega)
+free R9 = (omega, omega, omega, omega, omega)
+free R10 = (omega, omega, omega, omega, omega)
+free R11 = (omega, omega, omega, omega, omega)
+free R12 = (omega, omega, omega, omega, omega)
+free R13 = (omega, omega, omega, omega, omega)
+free R14 = (omega, omega, omega, omega, omega)
+free R15 = (omega, omega, omega, omega, omega)
+
+pub stack : (r : Reg) → number r ≡ 31 → r ≡ Rsp
+stack r = injective r Rsp
+
+pub ordinary : (r : Reg) → r ≢ Rsp → number r < 31
+ordinary r normal =
+    let away : number r ≢ 31 = λ same. normal (stack r same) in
+    omega (free r).0
+
+abbrev pub view : State → Reg → ℕ
+view s r = base_reg s (number r)
+
+abbrev pub write : State → Reg → ℕ → State
+write s r x = cond (eqb (number r) 31) (record s { sp = x })
+    (record s { r = put s.r (number r) x })
+
+pub self : (s : State) (r : Reg) (x : ℕ) → view (write s r x) r ≡ x
+self s r x = grind_qf
+
+pub other : (s : State) (r q : Reg) (x : ℕ) → r ≢ q → view (write s r x) q ≡ view s q
+other s r q x diff =
+    let away : number r ≢ number q = λ same. diff (injective r q same) in
+    grind_qf
+
+pub protected : (s : State) (r : Reg) (x : ℕ) →
+    let t = write s r x in
+    (t.r 16 ≡ s.r 16) × (t.r 17 ≡ s.r 17) × (t.r 18 ≡ s.r 18) × (t.r 30 ≡ s.r 30)
+protected s r x =
+    let legal = free r in
+    (grind_qf legal.1, grind_qf legal.2, grind_qf legal.3, grind_qf legal.4)
+
+pub temporary : (s : State) (r : Reg) (x y : ℕ) →
+    view (record s { r = put (put s.r 16 x) 17 y }) r ≡ view s r
+temporary s r x y = grind_qf ((free r).1, (free r).2)
+
+pub source : (s : State) (r : Reg) → r ≢ Rsp → read s.r (number r) ≡ view s r
+source s r gpr = grind_qf (ordinary r gpr)

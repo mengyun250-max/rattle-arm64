@@ -1,0 +1,107 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Mirror the baseline frame allocator: saved tables and result pointers
+-- are at FP-8, FP-16. Below those come locals, then spares. Units can
+-- share a boundary, but have no addressable byte at that boundary.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+from native.Nat use div-add-mod', mod-lt, mul-mod_left
+from native.Bool use leb
+from std.Bool use true, false
+from std.List use List, [], ◌∷◌
+from std.Path use refl, ap, ◌≡◌
+from A64.Word use W
+
+abbrev pub maximum : ℕ
+maximum = 2147483647
+
+abbrev pub deeper : ℕ → ℕ → ℕ → ℕ
+deeper d n a = (d + n + a - 1) / a * a
+
+pub aligned : (d n a : ℕ) → 0 < a →
+    let end = deeper d n a in
+    (d + n ≤ end) × (end < d + n + a) × (end % a ≡ 0)
+aligned d n a pos =
+    let x = d + n + a - 1 in
+    let parts = div-add-mod' x a in
+    let small = mod-lt x pos in
+    (omega, omega, mul-mod_left (x / a) a)
+
+-- The u32 inputs to deeper are widened for the round-up. A narrowing
+-- cast and signed negation in at_depth occur only after the size test.
+pub arithmetic : (d n a : ℕ) → d < 4294967296 → n < 4294967296 → a < 4294967296 →
+    0 < a → let end = deeper d n a in
+    (d + n + a < W) × (end < W) ×
+    (leb end maximum ≡ true → (end % 4294967296 ≡ end) × (end < 2147483648)) ×
+    (leb end maximum ≡ false → maximum < end)
+arithmetic d n a x y z pos =
+    (omega, omega (aligned d n a pos).1, (λ ok. (grind_qf, grind_qf)), λ big. grind_qf)
+
+pub data Kind : Type 0 where
+    Unit : Kind
+    Scalar : Kind
+    Fixed : ℕ → Kind
+    Open : Kind
+    Away : Kind
+
+abbrev pub size : Kind → ℕ
+size Unit = 0
+size Scalar = 8
+size (Fixed n) = (n + 7) / 8 * 8
+size Open = 8
+size Away = 8
+
+pub padding : (n : ℕ) → (n ≤ size (Fixed n)) × (size (Fixed n) < n + 8)
+padding n = (omega, omega)
+
+pub whole : (k : Kind) → size k % 8 ≡ 0
+whole Unit = refl
+whole Scalar = refl
+whole (Fixed n) = omega
+whole Open = refl
+whole Away = refl
+
+abbrev pub total : List Kind → ℕ
+total [] = 0
+total (k ∷ rest) = size k + total rest
+
+abbrev pub prior : List Kind → ℕ → ℕ
+prior [] i = 0
+prior (k ∷ rest) zero = 0
+prior (k ∷ rest) (suc i) = size k + prior rest i
+
+abbrev pub width : List Kind → ℕ → ℕ
+width [] i = 0
+width (k ∷ rest) zero = size k
+width (k ∷ rest) (suc i) = width rest i
+
+pub first : (xs : List Kind) → prior xs 0 ≡ 0
+first [] = refl
+first (k ∷ rest) = refl
+
+pub offset : (xs : List Kind) (i : ℕ) →
+    (prior xs (suc i) ≡ prior xs i + width xs i) ×
+    (prior xs i + width xs i ≤ total xs) ×
+    (prior xs i % 8 ≡ 0) × (width xs i % 8 ≡ 0)
+offset [] i = (refl, omega, refl, refl)
+offset (k ∷ rest) zero = (omega (first rest), omega, refl, whole k)
+offset (k ∷ rest) (suc i) =
+    let prev = offset rest i in
+    (omega prev.0, omega prev.1, omega (whole k, prev.2), prev.3)
+
+pub ordered : (xs : List Kind) (i j : ℕ) → i < j → prior xs i + width xs i ≤ prior xs j
+ordered [] i j lt = omega
+ordered (k ∷ rest) i zero lt = grind_qf
+ordered (k ∷ rest) zero (suc j) lt = omega
+ordered (k ∷ rest) (suc i) (suc j) lt = omega (ordered rest i j (omega))
+
+abbrev pub depth : List Kind → ℕ → ℕ
+depth xs i = 16 + prior xs i + width xs i
+
+abbrev pub footprint : List Kind → ℕ
+footprint xs = deeper (16 + total xs) 0 16
+
+pub bound : (xs : List Kind) (i : ℕ) →
+    (16 + width xs i ≤ depth xs i) × (depth xs i ≤ footprint xs) ×
+    (depth xs i % 8 ≡ 0) × (footprint xs % 16 ≡ 0)
+bound xs i =
+    let h = offset xs i in
+    (omega, omega h.1, omega (h.2, h.3), omega)

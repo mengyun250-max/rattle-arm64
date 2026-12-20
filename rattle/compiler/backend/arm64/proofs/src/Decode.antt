@@ -42,6 +42,7 @@ pub data Inst : Type 0 where
     OrImm : ℕ → ℕ → ℕ → Inst                    -- ORR Xd,Xn,#logical-immediate
     OrRight : ℕ → ℕ → ℕ → Inst                  -- ORR Xd,Xn,Xm,LSR #40
     SumFlags : ℕ → ℕ → Inst                     -- CMN Xn,#imm
+    RegOffset : Bool → ℕ → ℕ → ℕ → Inst        -- LDR/STR Xt,[Xn,Xm] without scaling
     Indexed : ℕ → ℕ → ℕ → Inst                  -- LDR Xt,[Xn,Xm,LSL #3]
     BytePost : Bool → ℕ → ℕ → Inst              -- LDRB/STRB post-index by one
     StorePost : ℕ → ℕ → Inst                    -- STR Xt,[Xn],#8
@@ -53,6 +54,7 @@ pub data Inst : Type 0 where
     CmpWord : Bool → ℕ → ℕ → Inst               -- CMP/CMN Wn,#imm12
     SubWord : ℕ → ℕ → ℕ → Inst                  -- SUB Wd,Wn,#imm12
     Mul : ℕ → ℕ → ℕ → Inst                      -- MUL Xd,Xn,Xm
+    WideAdd : ℕ → ℕ → ℕ → Inst                 -- ADD Xd|SP,Xn|SP,Xm,SXTX #0
     ExtendAdd : ℕ → ℕ → ℕ → Inst                -- ADD Xd,Xn,Wm,UXTW
     Supervisor : ℕ → Inst
     Breakpoint : ℕ → Inst
@@ -96,6 +98,7 @@ runtime w =
     let post = not (eqb n 31) && not (eqb d n) in
     let imm = (w / 1024 % 4096) * cond (set w 22) 4096 1 in
     cond (matches w 0xff800000 0x92800000) (MoveN d (imm16 w) (lane w)) (
+    cond (matches w 0xffa0fc00 0xf8206800) (RegOffset (set w 22) d n m) (
     cond (matches w 0xffe0fc00 0xaa40a000) (OrRight d n m) (
     cond (matches w 0xff80001f 0xb100001f) (SumFlags n imm) (
     cond (matches w 0xffe0fc00 0xf8607800) (Indexed d n m) (
@@ -110,7 +113,8 @@ runtime w =
     cond (matches w 0xffc00000 0x51000000 && not (eqb d 31)) (SubWord d n (w / 1024 % 4096)) (
     cond (matches w 0xffe0fc00 0x9b007c00) (Mul d n m) (
     cond (matches w 0xffe0fc00 0x8b204000 && not (eqb d 31)) (ExtendAdd d n m) (
-    system w)))))))))))))))
+    cond (matches w 0xffe0fc00 0x8b20e000) (WideAdd d n m) (
+    system w)))))))))))))))))
 
 abbrev pub memory : ℕ → Inst
 memory w =

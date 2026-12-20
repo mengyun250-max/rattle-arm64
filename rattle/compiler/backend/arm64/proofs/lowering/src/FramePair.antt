@@ -1,0 +1,70 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌%◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb, leb
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.Logic use ◌≢◌, ◌⊎◌, inl, inr
+from std.Path use refl, ap, sym, ◌≡◌, ◌∙◌
+from A64.Word use H, W, wrap, little, signed_add
+from A64.Flags use cmp, holds, guard_pass, guard_fail
+from A64.Decode use Inst, decode, PairSP, Offset, Return, RegOp, Conditional, Direct, Breakpoint
+from A64.Machine use Map, State, Bank, Result, Next, step, execute, run, compose,
+    chain, forward, assign, read, put, cell
+from A64.MovePlan use At, fetch_at, Placed, count
+
+pub fetch : (m : Map) (s : State) (w : ℕ) (op : Inst) (res : Result) →
+    At m s.pc w → decode w ≡ op → execute m s op ≡ res → step m s ≡ res
+fetch m s w op res at code done = ap (execute m s) (fetch_at m _ _ at ∙ code) ∙ done
+
+abbrev pub Header : Map → ℕ → Type 0
+Header m fp = (fp % 16 ≡ 0) × (m.low ≤ fp) × (fp + 16 ≤ m.high) × (fp + 16 < H)
+
+abbrev pub Saved : State → State → ℕ → Type 0
+Saved s t fp = (t.mem fp ≡ s.r 29) × (t.mem (fp + 8) ≡ s.r 30)
+
+abbrev pub saved : State → ℕ → Bank
+saved s fp = put (put s.mem fp (s.r 29)) (fp + 8) (s.r 30)
+
+abbrev pub pushed : State → ℕ → State
+pushed s fp = record (forward s) { sp = fp; mem = saved s fp }
+
+abbrev pub framed : State → ℕ → State
+framed s fp = assign (pushed s fp) 29 fp
+
+pub cells : (m : Map) (fp : ℕ) → Header m fp →
+    (cell m fp ≡ true) × (cell m (fp + 8) ≡ true)
+cells m fp h = (grind_qf (h.0, h.1, h.2, h.3), grind_qf (h.0, h.1, h.2, h.3))
+
+pub save : (m : Map) (s : State) (fp : ℕ) → Header m fp → s.sp ≡ fp + 16 →
+    At m s.pc 0xa9bf7bfd → step m s ≡ Next (pushed s fp)
+save m s fp h sp at =
+    let aligned : s.sp % 16 ≡ 0 = omega h.0 in
+    let addr : signed_add s.sp 126 64 8 ≡ fp = omega h.3 in
+    let next : wrap (fp + 8) ≡ fp + 8 = omega h.3 in
+    fetch m s _ (PairSP false 29 30 126) _ at refl
+        (rw (addr, next, (cells m fp h).0, (cells m fp h).1, aligned) refl)
+
+pub establish : (m : Map) (s : State) (fp : ℕ) → Header m fp → s.sp ≡ fp + 16 →
+    At m s.pc 0xa9bf7bfd → At m (wrap (s.pc + 4)) 0x910003fd →
+    (run m 2 s ≡ Next (framed s fp)) × Saved s (framed s fp) fp ×
+    ((a : ℕ) → a ≢ fp → a ≢ fp + 8 → (framed s fp).mem a ≡ s.mem a)
+establish m s fp h sp first second =
+    let addr : wrap (fp + 0) ≡ fp = omega h.3 in
+    let establish_fp = fetch m (pushed s fp) _ (Offset false 29 31 0)
+        (Next (framed s fp)) second refl (rw addr refl) in
+    (compose m 1 s (pushed s fp) _ (save m s fp h sp first) establish_fp,
+        (grind_qf, grind_qf), λ a left right. grind_qf)
+
+abbrev pub popped : State → State → ℕ → State
+popped s t fp = record (forward t) {
+    sp = fp + 16;
+    r = put (put t.r 29 (s.r 29)) 30 (s.r 30);
+}
+
+pub pop : (m : Map) (s t : State) (fp : ℕ) →
+    Header m fp → Saved s t fp → t.sp ≡ fp → At m t.pc 0xa8c17bfd →
+    step m t ≡ Next (popped s t fp)
+pop m s t fp h both sp at =
+    let addr : signed_add t.sp 2 64 8 ≡ fp + 16 = omega h.3 in
+    let next : wrap (fp + 8) ≡ fp + 8 = omega h.3 in
+    fetch m t _ (PairSP true 29 30 2) _ at refl
+        (rw (addr, sp, next, (cells m fp h).0, (cells m fp h).1, h.0, both.0, both.1) refl)

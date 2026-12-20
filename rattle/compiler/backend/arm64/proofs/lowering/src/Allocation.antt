@@ -1,0 +1,58 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌%◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb, leb
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.Logic use ◌≢◌, ◌⊎◌, inl, inr
+from std.Path use refl, ap, sym, ◌≡◌, ◌∙◌
+from A64.Word use W, wrap, little, signed_add
+from std.List use List, [], ◌∷◌
+from A64.Machine use Map, State, put, read, run, Next, assign, forward, base_reg, chain
+from A64.MovePlan use Placed, count, Code
+from A64.Materialize use Mask
+from A64Lower.Registers use Reg, Rbp, Rsp, number, ordinary, free, view, source, injective
+from A64Lower.Homes use Kind, depth, bound, footprint
+from A64Lower.Slots use Room, WordAt, addr, permission, store, hit, miss
+from A64Lower.Displace use negative, access
+from A64Lower.Spill use In, plan, Fits, Follows, located, off, Safe, spill
+from A64Lower.Reload use Dest, reload
+from A64Lower.Interleave use Op, Save, Read, code, length, plus
+from A64Lower.FramePair use Saved
+from A64Lower.Abstract use File, update, interpret, Related, project, initial, Legal, load_file
+from A64Lower.StoreFile use store_file, preserves, Above
+
+abbrev pub Simulation : Map → State → State → ℕ → ℕ → List Kind → File → ℕ → Type 0
+Simulation m s t fp n xs b steps =
+    (run m steps s ≡ Next t) × (t.pc ≡ wrap (s.pc + 4 * steps)) ×
+    In m t fp n xs × Related xs fp t b × Above fp s t × Safe s t
+
+pub one : (m : Map) (s : State) (fp n : ℕ) (xs : List Kind) (a : File) (op : Op) →
+    In m s fp n xs → Related xs fp s a → Legal xs op → Placed m s.pc (code xs op) →
+    (t : State) × Simulation m s t fp n xs (update a op) (count (code xs op))
+one m s fp n xs a (Read i j r f) state related legal at =
+    let h = reload m s fp n xs i j r f state legal.0 legal.1 at in
+    let match_file = load_file xs fp s h.0 a i j r f legal.0.0 related h.3 h.4 h.5 in
+    (h.0, (h.1.0, h.1.1, h.2, match_file, (λ k high. ap (λ mem. mem k) h.3), h.1.2))
+one m s fp n xs a (Save i j r f) state related legal at =
+    let h = spill m s fp n xs i j r f state legal.0 legal.1 at in
+    let room : footprint xs ≤ fp = omega (state.0.2, state.0.4) in
+    let match_file = store_file xs fp s h.0 a i j r f room legal.0.0 related h.3 h.4 in
+    let safe = preserves m fp n xs s h.0 i j (view s r) state legal.0.0 h.3 in
+    (h.0, (h.1.0, h.1.1, h.2, match_file, safe, h.1.2))
+
+abbrev pub PlacedOps : Map → ℕ → List Kind → List Op → Type 0
+PlacedOps m pc xs [] = pc < W
+PlacedOps m pc xs (op ∷ rest) =
+    Legal xs op × Placed m pc (code xs op) ×
+    PlacedOps m (wrap (pc + 4 * count (code xs op))) xs rest
+
+pub simulate : (m : Map) (s : State) (fp n : ℕ) (xs : List Kind) (a : File) (ops : List Op) →
+    In m s fp n xs → Related xs fp s a → PlacedOps m s.pc xs ops →
+    (t : State) × Simulation m s t fp n xs (interpret a ops) (length xs ops)
+simulate m s fp n xs a [] state related pc =
+    (s, (refl, omega, state, related, (λ k high. refl), (refl, refl, refl)))
+simulate m s fp n xs a (op ∷ rest) state related at =
+    let b = one m s fp n xs a op state related at.0 at.1 in
+    let c = simulate m b.0 fp n xs (update a op) rest b.1.2 b.1.3 (rw b.1.1 at.2) in
+    let done = chain m (count (code xs op)) (length xs rest) s b.0 _ b.1.0 c.1.0 in
+    (c.0, (done, omega (b.1.1, c.1.1), c.1.2, c.1.3,
+        (λ k high. c.1.4 k high ∙ b.1.4 k high), plus s b.0 c.0 b.1.5 c.1.5))

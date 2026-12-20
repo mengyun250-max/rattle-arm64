@@ -1,0 +1,75 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- A byte belongs to a local only if it lies in its allocated interval.
+-- The scope can reserve more room than this list of locals requires.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌%◌, ◌<◌, ◌≤◌
+from std.Bool use true, false
+from std.Logic use ◌≢◌, ◌⊎◌, inl, inr
+from std.List use List
+from std.Path use refl, ◌≡◌
+from A64.Word use W
+from A64.Machine use Map, Bank, allowed, put
+from A64Lower.Homes use Kind, prior, width, depth, bound, ordered, footprint, maximum
+
+abbrev pub Room : Map → ℕ → ℕ → List Kind → Type 0
+Room m fp n xs =
+    (fp % 16 ≡ 0) × (n % 16 ≡ 0) × (footprint xs ≤ n) × (n ≤ maximum) ×
+    (m.low + n ≤ fp) × (fp + 16 ≤ m.high) × (fp + 16 ≤ W)
+
+abbrev pub addr : ℕ → List Kind → ℕ → ℕ → ℕ
+addr fp xs i j = fp - depth xs i + j
+
+abbrev pub WordAt : List Kind → ℕ → ℕ → Type 0
+WordAt xs i j = (j % 8 ≡ 0) × (j + 8 ≤ width xs i)
+
+pub interval : (m : Map) (fp n : ℕ) (xs : List Kind) (i j k : ℕ) →
+    Room m fp n xs → j + k ≤ width xs i →
+    (fp - n ≤ addr fp xs i j) × (addr fp xs i j + k ≤ fp - 16)
+interval m fp n xs i j k room fits =
+    let depth_ok = bound xs i in
+    (omega (depth_ok.1, room.2), omega (depth_ok.0, depth_ok.1, room.2, room.4))
+
+pub permission : (m : Map) (fp n : ℕ) (xs : List Kind) (i j : ℕ) →
+    Room m fp n xs → WordAt xs i j →
+    let a = addr fp xs i j in
+    (a % 8 ≡ 0) × (m.low ≤ a) × (a + 8 ≤ fp - 16) ×
+    (allowed m true a ≡ true) × (allowed m false a ≡ true)
+permission m fp n xs i j room at =
+    let edges = interval m fp n xs i j 8 room at.1 in
+    let aligned : addr fp xs i j % 8 ≡ 0 =
+        omega (room.0, room.2, room.4, (bound xs i).1, (bound xs i).2, at.0) in
+    let low : m.low ≤ addr fp xs i j = omega (room.4, edges.0) in
+    (aligned, low, edges.1, grind_qf (edges.1, room.5, room.6),
+        grind_qf (edges.1, room.5, room.6))
+
+pub earlier : (fp : ℕ) (xs : List Kind) (i j a b : ℕ) → footprint xs ≤ fp →
+    i < j → b < width xs j → addr fp xs j b < addr fp xs i a
+earlier fp xs i j a b space lt fits =
+    omega ((bound xs j).1, ordered xs i j lt)
+
+pub distinct : (fp : ℕ) (xs : List Kind) (i j a b : ℕ) → footprint xs ≤ fp →
+    a < width xs i → b < width xs j → i ≢ j → addr fp xs i a ≢ addr fp xs j b
+distinct fp xs i j a b space left right separate =
+    let order : (i < j) ⊎ (j < i) = omega in
+    elim order [
+        inl lt ↦ omega (earlier fp xs i j a b space lt right)
+      | inr gt ↦ omega (earlier fp xs j i b a space gt left)
+    ]
+
+abbrev pub store : Bank → ℕ → List Kind → ℕ → ℕ → ℕ → Bank
+store mem fp xs i j x = put mem (addr fp xs i j) x
+
+pub hit : (mem : Bank) (fp : ℕ) (xs : List Kind) (i j x : ℕ) →
+    store mem fp xs i j x (addr fp xs i j) ≡ x
+hit mem fp xs i j x = grind_qf
+
+pub miss : (mem : Bank) (fp : ℕ) (xs : List Kind) (i j a b x : ℕ) →
+    footprint xs ≤ fp → WordAt xs i a → WordAt xs j b → (i ≢ j) ⊎ (a ≢ b) →
+    store mem fp xs i a x (addr fp xs j b) ≡ mem (addr fp xs j b)
+miss mem fp xs i j a b x space left right (inl diff) =
+    grind_qf (distinct fp xs i j a b space (omega left.1) (omega right.1) diff)
+miss mem fp xs i j a b x space left right (inr diff) =
+    let cases : (i ≡ j) ⊎ (i ≢ j) = omega in
+    elim cases [
+        inl same ↦ rw same (grind_qf)
+      | inr away ↦ grind_qf (distinct fp xs i j a b space (omega left.1) (omega right.1) away)
+    ]

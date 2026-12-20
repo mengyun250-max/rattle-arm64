@@ -1,0 +1,49 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌%◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb, leb
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.Logic use ◌≢◌, ◌⊎◌, inl, inr
+from std.Path use refl, ap, sym, ◌≡◌, ◌∙◌
+from A64.Word use W, wrap, little, signed_add
+from A64.Machine use Map, State, Next, run, step, fetch, execute, assign, forward,
+    transfer, aligned_sp, allowed, base_reg, put, read
+from A64.MovePlan use At, fetch_at
+from A64Lower.Encoding use unscaled, scaled, indexed, recover_unscaled,
+    recover_scaled, recover_indexed
+
+abbrev pub effect : State → Bool → ℕ → ℕ → State
+effect s load d a =
+    cond load (assign s d (s.mem a)) (record (forward s) { mem = put s.mem a (read s.r d) })
+
+pub permit : (m : Map) (s : State) (load : Bool) (d n a : ℕ) →
+    aligned_sp s n ≡ true → allowed m load a ≡ true →
+    transfer m s load d n a ≡ Next (effect s load d a)
+permit m s load d n a aligned permission = rw (aligned, permission) refl
+
+abbrev pub Acts : Map → State → Bool → ℕ → ℕ → ℕ → ℕ → Type 0
+Acts m s load d n word a = At m s.pc (little word) → aligned_sp s n ≡ true →
+    allowed m load a ≡ true → step m s ≡ Next (effect s load d a)
+
+pub unscaled_step : (m : Map) (s : State) (load : Bool) (d n i a : ℕ) →
+    d < 32 → n < 32 → i < 512 → signed_add (base_reg s n) i 256 1 ≡ a →
+    Acts m s load d n (unscaled load d n i) a
+unscaled_step m s load d n i a rd rn imm addr at aligned permission =
+    let decoded = fetch_at m _ _ at ∙ recover_unscaled load d n i rd rn imm in
+    ap (execute m s) decoded ∙ ap (transfer m s load d n) addr ∙
+        permit m s load d n a aligned permission
+
+pub scaled_step : (m : Map) (s : State) (load : Bool) (d n i a : ℕ) →
+    d < 32 → n < 32 → i < 4096 → wrap (base_reg s n + 8 * i) ≡ a →
+    Acts m s load d n (scaled load d n i) a
+scaled_step m s load d n i a rd rn imm addr at aligned permission =
+    let decoded = fetch_at m _ _ at ∙ recover_scaled load d n i rd rn imm in
+    ap (execute m s) decoded ∙ ap (transfer m s load d n) addr ∙
+        permit m s load d n a aligned permission
+
+pub indexed_step : (m : Map) (s : State) (load : Bool) (d n i a : ℕ) →
+    d < 32 → n < 32 → i < 32 → wrap (base_reg s n + read s.r i) ≡ a →
+    Acts m s load d n (indexed load d n i) a
+indexed_step m s load d n i a rd rn imm addr at aligned permission =
+    let decoded = fetch_at m _ _ at ∙ recover_indexed load d n i rd rn imm in
+    ap (execute m s) decoded ∙ ap (transfer m s load d n) addr ∙
+        permit m s load d n a aligned permission

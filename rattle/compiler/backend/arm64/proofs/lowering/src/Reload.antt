@@ -1,0 +1,55 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌%◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb, leb
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.Logic use ◌≢◌, ◌⊎◌, inl, inr
+from std.Path use refl, ap, sym, ◌≡◌, ◌∙◌
+from A64.Word use W, wrap, little, signed_add
+from std.List use List
+from A64.Machine use Map, State, put, read, run, Next, assign, forward, base_reg
+from A64.MovePlan use Placed, count, Code
+from A64.Materialize use Mask
+from A64Lower.Registers use Reg, Rbp, Rsp, number, ordinary, free, view, source, injective
+from A64Lower.Homes use Kind, depth, bound, footprint
+from A64Lower.Slots use Room, WordAt, addr, permission, store, hit, miss
+from A64Lower.Displace use negative, access
+from A64Lower.Spill use In, plan, Fits, Follows, located, off, Safe
+from A64.Immediate use wrote, as_base
+
+abbrev pub Dest : Reg → Type 0
+Dest r = (r ≢ Rsp) × (r ≢ Rbp)
+
+pub avoids : (r : Reg) → Dest r → (number r < 31) × (number r ≢ 29)
+avoids r dest = (ordinary r dest.0, λ eq. dest.1 (injective r Rbp eq))
+
+pub except : (s : State) (d x q : ℕ) → d ≢ q → (assign s d x).r q ≡ s.r q
+except s d x q diff = grind_qf
+
+pub reload : (m : Map) (s : State) (fp n : ℕ) (xs : List Kind) (i j : ℕ) (r : Reg) (f : ℕ) →
+    In m s fp n xs → Fits xs i j f → Dest r →
+    let p = plan xs i j true r f in
+    Placed m s.pc p → (t : State) × Follows m s t p × In m t fp n xs ×
+        (t.mem ≡ s.mem) × (view t r ≡ s.mem (addr fp xs i j)) ×
+        ((q : Reg) → r ≢ q → view t q ≡ view s q)
+reload m s fp n xs i j r f state fits dest at =
+    let pos = located m s fp n xs i j state fits.0 in
+    let ok = permission m fp n xs i j state.0 fits.0 in
+    let a = addr fp xs i j in
+    let d = number r in
+    let exec = negative m s true d (off xs i j) f a (free r).0 pos.0 pos.1 pos.2
+            ok.3 fits.1 at in
+    let u = exec.0 in
+    let x = u.mem a in
+    let t = assign u d x in
+    let keep : (q : ℕ) → d ≢ q → q ≢ 17 → t.r q ≡ s.r q =
+            λ q diff live. except u d x q diff ∙ exec.6 q live in
+    let same_fp = keep 29 (avoids r dest).1 (omega) in
+    let held : Safe s t = (keep 18 (free r).3 (omega), keep 30 (free r).4 (omega), exec.5) in
+    let loaded : view t r ≡ s.mem a =
+            as_base u d x (avoids r dest).0 ∙ ap (λ bank. bank a) exec.4 in
+    let stable : (q : Reg) → r ≢ q → view t q ≡ view s q =
+            λ q diff.
+                let split : d ≢ number q = λ eq. diff (injective r q eq) in
+                rw (exec.3, keep (number q) split (free q).2) refl in
+    (t, (exec.1, exec.2, held), (state.0, same_fp ∙ state.1, exec.3 ∙ state.2),
+        exec.4, loaded, stable)

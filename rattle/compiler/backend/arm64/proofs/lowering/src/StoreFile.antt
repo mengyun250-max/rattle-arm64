@@ -1,0 +1,57 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌%◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb, leb
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.Logic use ◌≢◌, ◌⊎◌, inl, inr
+from std.Path use refl, ap, sym, ◌≡◌, ◌∙◌
+from A64.Word use W, wrap, little, signed_add
+from std.List use List, [], ◌∷◌
+from A64.Machine use Map, State, put, read, run, Next, assign, forward, base_reg, chain
+from A64.MovePlan use Placed, count, Code
+from A64.Materialize use Mask
+from A64Lower.Registers use Reg, Rbp, Rsp, number, ordinary, free, view, source, injective
+from A64Lower.Homes use Kind, depth, bound, footprint
+from A64Lower.Slots use Room, WordAt, addr, permission, store, hit, miss
+from A64Lower.Displace use negative, access
+from A64Lower.Spill use In, plan, Fits, Follows, located, off, Safe, spill
+from A64Lower.Reload use Dest, reload
+from A64Lower.Interleave use Op, Save, Read, code, length, plus
+from A64Lower.FramePair use Saved
+from A64Lower.Abstract use File, update, interpret, Related, project, initial, Legal, load_file
+
+pub store_file : (xs : List Kind) (fp : ℕ) (s t : State) (a : File)
+    (i j : ℕ) (r : Reg) (f : ℕ) →
+    footprint xs ≤ fp → WordAt xs i j → Related xs fp s a →
+    t.mem ≡ store s.mem fp xs i j (view s r) →
+    ((q : Reg) → view t q ≡ view s q) → Related xs fp t (update a (Save i j r f))
+store_file xs fp s t a i j r f room word related mem regs =
+    (λ q. regs q ∙ related.0 q, locals)
+  where
+    locals : (k l : ℕ) → WordAt xs k l →
+        t.mem (addr fp xs k l) ≡ cond (eqb i k && eqb j l) (a.reg r) (a.loc k l)
+    locals k l h =
+        let cases : ((i ≡ k) × (j ≡ l)) ⊎ ((i ≢ k) ⊎ (j ≢ l)) = omega in
+        elim cases [
+            inl same ↦
+                let yes : eqb i k && eqb j l ≡ true = grind_qf (same.0, same.1) in
+                rw (mem, yes, sym same.0, sym same.1)
+                    (hit s.mem fp xs i j (view s r) ∙ related.0 r)
+          | inr other ↦
+                let no : eqb i k && eqb j l ≡ false =
+                    elim other [ inl away ↦ grind_qf | inr away ↦ grind_qf ] in
+                rw (mem, no) (miss s.mem fp xs i k j l (view s r) room word h other ∙ related.1 k l h)
+        ]
+
+-- No local write changes the reserved words or any memory above them.
+abbrev pub Above : ℕ → State → State → Type 0
+Above fp s t = (a : ℕ) → fp - 16 ≤ a → t.mem a ≡ s.mem a
+
+pub preserves : (m : Map) (fp n : ℕ) (xs : List Kind) (s t : State) (i j x : ℕ) →
+    In m s fp n xs → WordAt xs i j → t.mem ≡ store s.mem fp xs i j x → Above fp s t
+preserves m fp n xs s t i j x frame word mem a high =
+    let ends = (permission m fp n xs i j frame.0 word).2 in
+    let no : eqb (addr fp xs i j) a ≡ false = grind_qf in
+    rw (mem, no) refl
+
+pub header : (fp : ℕ) (s t u : State) → Saved s t fp → Above fp t u → Saved s u fp
+header fp s t u pair top = (top fp (omega) ∙ pair.0, top (fp + 8) (omega) ∙ pair.1)

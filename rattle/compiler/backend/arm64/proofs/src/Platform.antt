@@ -10,9 +10,9 @@ from A64.Decode use decode, Inst,
     Return, Page, MoveZ, MoveK, MoveR, Offset, RegOp,
     AddScaled, CarryOp, CondCmp, SelectX, CmpImm, Select01, InsertByte,
     ExtractByte, MaskByte, PairSP, SaveSP, Unscaled, Scaled, ReadFlags,
-    FlipBit29, WriteFlags, MoveN, OrImm, OrRight, SumFlags, Indexed,
+    FlipBit29, WriteFlags, MoveN, OrImm, OrRight, SumFlags, Indexed, RegOffset,
     BytePost, StorePost, Left3, Increment, TestLow, RoundMask, LoadByte,
-    CmpWord, SubWord, Mul, ExtendAdd, Supervisor, Breakpoint
+    CmpWord, SubWord, Mul, ExtendAdd, WideAdd, Supervisor, Breakpoint
 from A64.Machine use Map, State, Result, Next, Svc, Brk, Fault, Bank, execute, fetch, step
 from A64.Frame use Entry, space, fetch_at
 from A64.ContractImage use image as contract
@@ -57,6 +57,7 @@ avoids (MoveN d i u) = free d
 avoids (OrImm d n v) = free d && free n
 avoids (OrRight d n m) = free d && free n && free m
 avoids (SumFlags n i) = free n
+avoids (RegOffset load d n m) = free d && free n && free m
 avoids (Indexed d n m) = free d && free n && free m
 avoids (BytePost load d n) = free d && free n
 avoids (StorePost d n) = free d && free n
@@ -68,6 +69,7 @@ avoids (LoadByte d n i) = free d && free n
 avoids (CmpWord sub n i) = free n
 avoids (SubWord d n i) = free d && free n
 avoids (Mul d n m) = free d && free n && free m
+avoids (WideAdd d n m) = free d && free n && free m
 avoids (ExtendAdd d n m) = free d && free n && free m
 avoids (Supervisor k) = true
 avoids (Breakpoint k) = true
@@ -139,6 +141,7 @@ preserve map s (MoveN d i u) ok = grind_qf
 preserve map s (OrImm d n v) ok = grind_qf
 preserve map s (OrRight d n m) ok = grind_qf
 preserve map s (SumFlags n i) ok = refl
+preserve map s (RegOffset load d n m) ok = grind_qf
 preserve map s (Indexed d n m) ok = grind_qf
 preserve map s (BytePost load d n) ok = grind_qf
 preserve map s (StorePost d n) ok = grind_qf
@@ -150,6 +153,7 @@ preserve map s (LoadByte d n i) ok = grind_qf
 preserve map s (CmpWord sub n i) ok = refl
 preserve map s (SubWord d n i) ok = grind_qf
 preserve map s (Mul d n m) ok = grind_qf
+preserve map s (WideAdd d n m) ok = grind_qf
 preserve map s (ExtendAdd d n m) ok = grind_qf
 preserve map s (Supervisor k) ok = refl
 preserve map s (Breakpoint k) ok = refl

@@ -11,6 +11,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -394,6 +395,85 @@ def project_files(original, root, **overrides):
     (root / "antt-project.json").write_text(json.dumps(settings), encoding="utf-8")
     shutil.copytree(original / "src", root / "src")
     return root / "src"
+
+
+LOWERING_REQUIRED = {
+    "A64Lower.Binding": {"implementation", "numbers", "special"},
+    "A64Lower.Registers": {"injective", "temporary", "protected"},
+    "A64Lower.Homes": {"bound", "ordered", "arithmetic"},
+    "A64Lower.Slots": {"interval", "distinct", "permission", "miss"},
+    "A64Lower.Encoding": {"recover_scaled", "recover_unscaled", "recover_indexed"},
+    "A64Lower.AddOffset": {"offset"},
+    "A64Lower.Limit": {"decision", "commit"},
+    "A64Lower.OpenFrame": {"enter", "denied"},
+    "A64Lower.CloseFrame": {"leave"},
+    "A64Lower.RoundTrip": {"restore"},
+    "A64Lower.Allocation": {"simulate"},
+    "A64Lower.StackFunction": {"function"},
+}
+
+
+def register_binding():
+    """Read the total, literal Register match. Fail closed if its syntax changes."""
+    folder = PROJECT.parent
+    encoder = (folder / "assembler/src/encode.rt").read_text(encoding="utf-8")
+    constants = (folder / "encode/src/lib.rt").read_text(encoding="utf-8")
+    values = {}
+    for name, text in (("SP", constants), ("FP", constants), ("LR", constants),
+                       ("TEMP", encoder), ("OPERAND", encoder)):
+        ids = re.findall(r"^pub const " + name + r": u32 = ([0-9]+);$", text, re.M)
+        if len(ids) != 1 or int(ids[0]) >= 32:
+            raise ValueError(f"can't bind ARM64 register constant {name}")
+        values[name] = int(ids[0])
+    table = re.findall(r"^pub fn number\(r: Register\) -> u32 \{\s*match r \{([^{}]*)\}\s*\}",
+                       encoder, re.M)
+    if len(table) != 1:
+        raise ValueError("unknown ARM64 logical register assignment")
+    regs = {}
+    for item in table[0].strip().removesuffix(",").split(","):
+        arm = re.fullmatch(r"\s*Register::(R[a-z0-9]+)\s*=>\s*([0-9]+|SP)\s*", item)
+        if not arm or arm[1] in regs:
+            raise ValueError("unexpected ARM64 register case")
+        regs[arm[1]] = values["SP"] if arm[2] == "SP" else int(arm[2])
+    known = "Rax Rcx Rdx Rbx Rsp Rbp Rsi Rdi R8 R9 R10 R11 R12 R13 R14 R15".split()
+    if set(regs) != set(known) or max(regs.values()) >= 32:
+        raise ValueError("unexpected registers in ARM64 assembler")
+    rows = ["-- Extracted from assembler/src/encode.rt and encode/src/lib.rt.",
+            "from Prim.Native.Nat use ℕ", "from std.Path use refl, ◌≡◌",
+            "from A64Lower.Registers use Reg, number, " + ", ".join(known),
+            "abbrev pub implementation : Reg → ℕ"]
+    rows += [f"implementation {r} = {regs[r]}" for r in known]
+    rows.append("pub numbers : (r : Reg) → implementation r ≡ number r")
+    rows += [f"numbers {r} = refl" for r in known]
+    special = dict(SP=31, FP=29, LR=30, TEMP=16, OPERAND=17)
+    rows += ["pub special : " + " × ".join(f"(◌≡◌ {{A = ℕ}} {values[k]} {v})" for k, v in special.items()),
+             "special = (refl, refl, refl, refl, refl)"]
+    return "\n".join(rows) + "\n", regs, values
+
+
+def verify_lowering(work, report, negative):
+    root = work / "lowering"
+    src = project_files(PROJECT / "lowering", root)
+    binding, regs, values = register_binding()
+    with (src / "Lib.antt").open("a", encoding="utf-8") as lib:
+        lib.write("pub mod Binding\n")
+    path = src / "Binding.antt"
+    path.write_text(binding, encoding="utf-8")
+    result = check_tree(root, LOWERING_REQUIRED)
+    modules = [m for m in result["modules"] if m["name"].startswith("A64Lower")]
+    count = sum(m["counts"]["admitted"] for m in modules)
+    result["register_assignment"] = {"logical": regs, "special": values}
+    if negative:
+        path.write_text(binding.replace("implementation Rax = 6\n", "implementation Rax = 18\n"),
+                        encoding="utf-8")
+        failed = expect_mismatch(src, "A64Lower.Binding")
+        if failed != ["numbers"]:
+            raise ValueError("unexpected register-binding rejection")
+        result["negative"] = {"Rax_to_x18": failed}
+    if report:
+        publish(report, result)
+    print(f"A64Lower: accepted {len(modules)} modules, {count} declarations, "
+          f"{len(regs)} register bindings; no axioms, holes or cached proof")
 
 
 INSTANCE_CAPTION = "One verdict MIR file and one instruction from the corresponding PIE."
@@ -1254,8 +1334,8 @@ def verify(inputs, work, report=None, negative=False, mir_dir=None, crate_dir=No
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--case", choices=[*CASES, "startup", "boot", "literal", "selection", "constants", "syscalls", "adapters", "buffers", "contracts", "all"], default="contract",
-                        help="check an ELF, startup, entry to main, literal, selection, constant loads, syscall wrappers, compatibility adapters, buffer conversions, both contracts, or all three main examples")
+    parser.add_argument("--case", choices=[*CASES, "lowering", "startup", "boot", "literal", "selection", "constants", "syscalls", "adapters", "buffers", "contracts", "all"], default="contract",
+                        help="check allocation and stack lowering, an ELF, startup, entry to main, literal, selection, constant loads, syscall wrappers, compatibility adapters, buffer conversions, both contracts, or all three main examples")
     inputs_group = parser.add_mutually_exclusive_group()
     inputs_group.add_argument("--elf", type=Path, help="read this already built PIE, never execute it")
     inputs_group.add_argument("--elf-dir", type=Path, help="read PIEs named contract, minimum, wide")
@@ -1293,6 +1373,12 @@ def main():
         parser.error("--elf requires a single case")
     if args.selection_mir and args.case != "selection":
         parser.error("--selection-mir requires --case selection")
+    if args.case == "lowering":
+        if args.elf or args.sdk or args.elf_dir or args.literal_mir:
+            parser.error("--case lowering reads the register assignment and needs no executable")
+        with tempfile.TemporaryDirectory() as tmp:
+            verify_lowering(Path(tmp), args.report, args.negative)
+        return
     if args.case == "literal":
         if not args.literal_mir or not args.elf:
             parser.error("--case literal requires --elf and --literal-mir")

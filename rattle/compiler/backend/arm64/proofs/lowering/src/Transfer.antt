@@ -1,0 +1,56 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Derive the common 64-bit transfer decode once for both addressing
+-- directions, including all preceding control, integer and SIMD masks.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌/◌, ◌%◌, ◌*◌, ◌<◌, bit_and, bit_or
+from native.Bool use ltb, eqb
+from native.Bits use bit_laws
+from std.Bool use Bool, true, false, cond
+from std.Path use refl, ◌≡◌
+from A64.Word use little, fetch32
+from A64.Decode use Inst, decode, matches, set, rd, rn, rm, Unscaled, Scaled, RegOffset, runtime
+
+abbrev pub transfer : ℕ → Inst
+transfer w =
+    let d = rd w in
+    let n = rn w in
+    cond (matches w 0xffa00c00 0xf8000000) (Unscaled (set w 22) d n (w / 4096 % 512)) (
+    cond (matches w 0xff800000 0xf9000000) (Scaled (set w 22) d n (w / 1024 % 4096)) (
+    runtime w))
+
+pub family : (w : ℕ) → w / 33554432 ≡ 124 → decode (little w) ≡ transfer w
+family w major =
+    let ok : ltb w 4294967296 ≡ true = grind_qf in
+    let top : set w 31 ≡ true = grind_qf in
+    let a : eqb (w / 67108864) 5 ≡ false = grind_qf in
+    let b : eqb (w / 67108864) 37 ≡ false = grind_qf in
+    let c : eqb (w / 16777216) 84 ≡ false = grind_qf in
+    let f : eqb (w / 16777216 % 32) 16 ≡ false = grind_qf in
+    let h0 : eqb (w / 8388608) 421 ≡ false = grind_qf in
+    let h1 : eqb (w / 8388608) 485 ≡ false = grind_qf in
+    let h2 : eqb (w / 8388608) 290 ≡ false = grind_qf in
+    let h3 : eqb (w / 8388608) 418 ≡ false = grind_qf in
+    let h4 : eqb (w / 8388608) 356 ≡ false = grind_qf in
+    let g0 : matches w 0x7e000000 0x34000000 ≡ false = grind bit_laws in
+    let g1 : matches w 0x7e000000 0x36000000 ≡ false = grind bit_laws in
+    let g2 : matches w 0xfffffc1f 0xd61f0000 ≡ false = grind bit_laws in
+    let g3 : matches w 0xfffffc1f 0xd63f0000 ≡ false = grind bit_laws in
+    let g4 : matches w 0xfffffc1f 0xd65f0000 ≡ false = grind bit_laws in
+    let g5 : matches w 0x9fe0fc00 0x8b000000 ≡ false = grind bit_laws in
+    let g6 : matches w 0xffe0fc00 0x8b000c00 ≡ false = grind bit_laws in
+    let g7 : matches w 0x9fe0fc00 0x9a000000 ≡ false = grind bit_laws in
+    let g8 : matches w 0x7fe0ffe0 0x2a0003e0 ≡ false = grind bit_laws in
+    let g9 : matches w 0xfffffc00 0x12001c00 ≡ false = grind bit_laws in
+    let g10 : matches w 0xfffffc00 0x52030000 ≡ false = grind bit_laws in
+    let g11 : matches w 0xff80001f 0xf100001f ≡ false = grind bit_laws in
+    let g12 : matches w 0xffe00c10 0xfa400000 ≡ false = grind bit_laws in
+    let g13 : matches w 0xffe00c00 0x9a800000 ≡ false = grind bit_laws in
+    let g14 : matches w 0xffc00000 0x52800000 ≡ false = grind bit_laws in
+    let g15 : matches w 0xffff0fe0 0x1a9f07e0 ≡ false = grind bit_laws in
+    let g16 : matches w 0xfffffc00 0xb3401c00 ≡ false = grind bit_laws in
+    let g17 : matches w 0xfffffc00 0xd3401c00 ≡ false = grind bit_laws in
+    let g18 : matches w 0xffc003e0 0xa98003e0 ≡ false = grind bit_laws in
+    let g19 : matches w 0xffc003e0 0xa8c003e0 ≡ false = grind bit_laws in
+    let g20 : matches w 0xffc003e0 0xa90003e0 ≡ false = grind bit_laws in
+    rw (fetch32 w (omega), ok, a, b, c, h0, h1, h2, h3, top, f, h4,
+        g0, g1, g2, g3, g4, g5, g6, g7, g8, g9, g10, g11, g12, g13, g14,
+        g15, g16, g17, g18, g19, g20) refl

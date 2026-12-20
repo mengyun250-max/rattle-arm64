@@ -1,0 +1,62 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, bit_and, bit_or, ◌%◌, ◌<◌, ◌≤◌
+from native.Bits use bit_laws
+from native.Bool use eqb, ltb, leb
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.Logic use ◌≢◌, ◌⊎◌, inl, inr
+from std.Path use refl, ap, sym, ◌≡◌, ◌∙◌
+from A64.Word use W, wrap, fetch32, little, signed_add
+from A64.Machine use Map, State, Next, execute, step, run, assign, base_reg, forward
+from A64.MovePlan use Code, More, Empty, count, At, Placed, fetch_at
+from A64.Immediate use wrote
+from A64Lower.ArithImm use recover, arith, amount
+from A64Lower.Displace use there
+
+abbrev pub adjust : Bool → ℕ → ℕ → ℕ
+adjust sub x a = wrap (cond sub (x + W - a) (x + a))
+
+abbrev pub inst : Bool → ℕ → ℕ → ℕ → ℕ
+inst sub d n i = little (arith sub d n i)
+
+pub one : (m : Map) (s : State) (sub : Bool) (d n i : ℕ) →
+    d < 31 → n < 32 → i < 8192 → At m s.pc (inst sub d n i) →
+    step m s ≡ Next (assign s d (adjust sub (base_reg s n) (amount i)))
+one m s sub d n i hd hn hi at =
+    let code = fetch_at m _ _ at ∙ recover sub d n i (omega) hn hi in
+    let normal : eqb d 31 ≡ false = grind_qf in
+    ap (execute m s) code ∙ (rw normal refl)
+
+pub to_sp : (m : Map) (s : State) (sub : Bool) (n i : ℕ) →
+    n < 32 → i < 8192 → At m s.pc (inst sub 31 n i) →
+    step m s ≡ Next (record (forward s) { sp = adjust sub (base_reg s n) (amount i) })
+to_sp m s sub n i hn hi at =
+    ap (execute m s) (fetch_at m _ _ at ∙ recover sub 31 n i (omega) hn hi)
+
+pub back : (s : State) (d v : ℕ) → d < 31 → base_reg (assign s d v) d ≡ v
+back s d v hd = grind_qf
+
+pub combine : (sub : Bool) (x a b : ℕ) → a + b < W →
+    adjust sub (adjust sub x a) b ≡ adjust sub x (a + b)
+combine false x a b ok = omega
+combine true x a b ok = omega
+
+-- A split immediate reuses the destination, even when rn aliases it.
+-- x16 is the only other permissible clobber of the large-offset path.
+abbrev pub ResultOf : State → State → ℕ → ℕ → ℕ → Type 0
+ResultOf s t d value steps = (t.r d ≡ value) × (t.pc ≡ wrap (s.pc + 4 * steps)) ×
+    (t.sp ≡ s.sp) × (t.mem ≡ s.mem) × (t.nzcv ≡ s.nzcv) ×
+    ((r : ℕ) → r ≢ d → r ≢ 16 → t.r r ≡ s.r r)
+
+abbrev pub Gives : Map → State → ℕ → ℕ → Code → Type 0
+Gives m s d v p = Placed m s.pc p →
+    (t : State) × (run m (count p) s ≡ Next t) × ResultOf s t d v (count p)
+
+pub single : (m : Map) (s : State) (sub : Bool) (d n i a : ℕ) →
+    d < 31 → n < 32 → i < 8192 → amount i ≡ a →
+    Gives m s d (adjust sub (base_reg s n) a) (More Empty (inst sub d n i))
+single m s sub d n i a hd hn hi same at =
+    let v = adjust sub (base_reg s n) (amount i) in
+    let pc : s.pc ≡ wrap (s.pc + 4 * count Empty) = omega at.0 in
+    let done = one m s sub d n i hd hn hi (there m _ _ _ pc at.1) in
+    (assign s d v, done, (wrote s d v hd ∙ ap (adjust sub (base_reg s n)) same, refl,
+        refl, refl, refl, λ r diff live. grind_qf))

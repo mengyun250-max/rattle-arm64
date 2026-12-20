@@ -1,0 +1,46 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌%◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb, leb
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.Logic use ◌≢◌, ◌⊎◌, inl, inr
+from std.Path use refl, ap, sym, ◌≡◌, ◌∙◌
+from A64.Word use W, wrap, little, signed_add
+from std.List use List
+from A64.Machine use Map, State, put, read, run, Next, assign, forward, base_reg, chain
+from A64.MovePlan use Placed, count, Code
+from A64.Materialize use Mask
+from A64Lower.Registers use Reg, Rbp, Rsp, number, ordinary, free, view, source, injective
+from A64Lower.Homes use Kind, depth, bound, footprint
+from A64Lower.Slots use Room, WordAt, addr, permission, store, hit, miss
+from A64Lower.Displace use negative, access
+from A64Lower.Spill use In, Safe, Fits, plan, spill
+from A64Lower.Reload use Dest, reload
+from A64Lower.Interleave use Op, Sites, length, through, plus
+
+-- A source register is free to die immediately after its spill. Other
+-- reloads may even use the same source / destination register in between.
+pub restore : (m : Map) (s : State) (fp n : ℕ) (xs : List Kind) (i j : ℕ)
+    (src dst : Reg) (f g : ℕ) (ops : List Op) →
+    In m s fp n xs → Fits xs i j f → Fits xs i j g → src ≢ Rsp → Dest dst →
+    let p = plan xs i j false src f in
+    let q = plan xs i j true dst g in
+    let mid = length xs ops in
+    let pc = wrap (s.pc + 4 * count p) in
+    let steps = count p + mid + count q in
+    Placed m s.pc p → Sites m pc xs i j ops → Placed m (wrap (pc + 4 * mid)) q →
+    (t : State) × (run m steps s ≡ Next t) × In m t fp n xs ×
+    (view t dst ≡ view s src) × (t.mem (addr fp xs i j) ≡ view s src) ×
+    (t.pc ≡ wrap (s.pc + 4 * steps)) × Safe s t
+restore m s fp n xs i j src dst f g ops frame ff gg r d first middle last =
+    let p = plan xs i j false src f in
+    let q = plan xs i j true dst g in
+    let mid = length xs ops in
+    let a = spill m s fp n xs i j src f frame ff r first in
+    let b = through m a.0 fp n xs i j ops a.2 ff.0 (rw a.1.1 middle) in
+    let c = reload m b.0 fp n xs i j dst g b.2 gg d (rw (b.4, a.1.1) last) in
+    let get = λ (mem : ℕ → ℕ). mem (addr fp xs i j) in
+    let value = b.3 ∙ ap get a.3 ∙ hit s.mem fp xs i j (view s src) in
+    let both = chain m (count p) mid s a.0 _ a.1.0 b.1 in
+    let all = chain m (count p + mid) (count q) s b.0 _ both c.1.0 in
+    (c.0, all, c.2, c.4 ∙ value, ap get c.3 ∙ value, omega (a.1.1, b.4, c.1.1),
+        plus s b.0 c.0 (plus s a.0 b.0 a.1.2 b.5) c.1.2)

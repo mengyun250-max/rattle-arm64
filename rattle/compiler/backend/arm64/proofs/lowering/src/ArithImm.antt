@@ -1,0 +1,57 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, bit_and, bit_or, ◌%◌, ◌<◌, ◌≤◌
+from native.Bits use bit_laws
+from native.Bool use eqb, ltb, leb
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.Logic use ◌≢◌, ◌⊎◌, inl, inr
+from std.Path use refl, ap, sym, ◌≡◌, ◌∙◌
+from A64.Word use W, wrap, fetch32, little, signed_add
+from A64.Decode use decode, Offset, set, rd, rn
+
+-- The shift selector occupies the top bit of the 13-bit field.
+abbrev pub arith : Bool → ℕ → ℕ → ℕ → ℕ
+arith sub d n i = cond sub 0xd1000000 0x91000000 + i * 1024 + n * 32 + d
+
+abbrev pub amount : ℕ → ℕ
+amount i = i % 4096 * cond (ltb i 4096) 1 4096
+
+pub by_or : (sub : Bool) (d n i : ℕ) → d < 32 → n < 32 → i < 8192 →
+    bit_or (bit_or (bit_or (cond sub 0xd1000000 0x91000000)
+        (bit_and i 8191 * 1024)) (bit_and n 31 * 32)) (bit_and d 31) ≡ arith sub d n i
+by_or false d n i rd rn imm = grind bit_laws
+by_or true d n i rd rn imm = grind bit_laws
+
+pub recover : (sub : Bool) (d n i : ℕ) → d < 32 → n < 32 → i < 8192 →
+    decode (little (arith sub d n i)) ≡ Offset sub d n (amount i)
+recover false d n i hd hn hi =
+    let w = arith false d n i in
+    let ok : ltb w 4294967296 ≡ true = grind_qf in
+    let major : w / 67108864 ≡ 36 = omega in
+    let byte : w / 16777216 ≡ 145 = omega in
+    let head : w / 8388608 ≡ 290 = omega in
+    let dest : rd w ≡ d = omega in
+    let src : rn w ≡ n = omega in
+    let imm : w / 1024 % 4096 ≡ i % 4096 = omega in
+    let unit : ◌≡◌ {A = ℕ} (cond (set w 22) 4096 1) (cond (ltb i 4096) 1 4096) = grind_qf in
+    rw (fetch32 w (omega), ok, major, byte, head, dest, src, imm, unit) refl
+recover true d n i hd hn hi =
+    let w = arith true d n i in
+    let ok : ltb w 4294967296 ≡ true = grind_qf in
+    let major : w / 67108864 ≡ 52 = omega in
+    let byte : w / 16777216 ≡ 209 = omega in
+    let head : w / 8388608 ≡ 418 = omega in
+    let dest : rd w ≡ d = omega in
+    let src : rn w ≡ n = omega in
+    let imm : w / 1024 % 4096 ≡ i % 4096 = omega in
+    let unit : ◌≡◌ {A = ℕ} (cond (set w 22) 4096 1) (cond (ltb i 4096) 1 4096) = grind_qf in
+    rw (fetch32 w (omega), ok, major, byte, head, dest, src, imm, unit) refl
+
+pub low : (i : ℕ) → i < 4096 → amount i ≡ i
+low i h = grind_qf
+
+pub high : (x : ℕ) → x < 16777216 → amount (4096 + x / 4096) ≡ x / 4096 * 4096
+high x h = grind_qf
+
+pub split : (x : ℕ) → x < 16777216 →
+    amount (4096 + x / 4096) + amount (x % 4096) ≡ x
+split x h = omega (high x h, low (x % 4096) (omega))

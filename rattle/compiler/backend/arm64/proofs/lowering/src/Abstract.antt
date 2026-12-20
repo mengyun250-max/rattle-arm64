@@ -1,0 +1,74 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌%◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb, leb
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.Logic use ◌≢◌, ◌⊎◌, inl, inr
+from std.Path use refl, ap, sym, ◌≡◌, ◌∙◌
+from A64.Word use W, wrap, little, signed_add
+from std.List use List, [], ◌∷◌
+from A64.Machine use Map, State, put, read, run, Next, assign, forward, base_reg, chain
+from A64.MovePlan use Placed, count, Code
+from A64.Materialize use Mask
+from A64Lower.Registers use Reg, Rbp, Rsp, number, ordinary, free, view, source, injective
+from A64Lower.Homes use Kind, depth, bound, footprint
+from A64Lower.Slots use Room, WordAt, addr, permission, store, hit, miss
+from A64Lower.Displace use negative, access
+from A64Lower.Spill use In, plan, Fits, Follows, located, off, Safe, spill
+from A64Lower.Reload use Dest, reload
+from A64Lower.Interleave use Op, Save, Read, code, length, plus
+from A64Lower.FramePair use Saved
+
+-- Abstract register / slot file. Slot addresses are local identifiers
+-- and byte offsets, independent of the target's FP, SP and address space.
+pub record File : Type 0 where
+    pub reg : Reg → ℕ
+    pub loc : ℕ → ℕ → ℕ
+
+abbrev pub update : File → Op → File
+update a (Read i j r f) = record a {
+    reg = λ q. cond (eqb (number r) (number q)) (a.loc i j) (a.reg q)
+}
+update a (Save i j r f) = record a {
+    loc = λ k l. cond (eqb i k && eqb j l) (a.reg r) (a.loc k l)
+}
+
+abbrev pub interpret : File → List Op → File
+interpret a [] = a
+interpret a (op ∷ rest) = interpret (update a op) rest
+
+abbrev pub Related : List Kind → ℕ → State → File → Type 0
+Related xs fp s a = ((q : Reg) → view s q ≡ a.reg q) ×
+    ((i j : ℕ) → WordAt xs i j → s.mem (addr fp xs i j) ≡ a.loc i j)
+
+abbrev pub project : List Kind → ℕ → State → File
+project xs fp s = record {
+    reg = view s;
+    loc = λ i j. s.mem (addr fp xs i j);
+}
+
+pub initial : (xs : List Kind) (fp : ℕ) (s : State) → Related xs fp s (project xs fp s)
+initial xs fp s = (λ q. refl, λ i j h. refl)
+
+abbrev pub Legal : List Kind → Op → Type 0
+Legal xs (Read i j r f) = Fits xs i j f × Dest r
+Legal xs (Save i j r f) = Fits xs i j f × (r ≢ Rsp)
+
+pub load_file : (xs : List Kind) (fp : ℕ) (s t : State) (a : File)
+    (i j : ℕ) (r : Reg) (f : ℕ) →
+    WordAt xs i j → Related xs fp s a → t.mem ≡ s.mem → view t r ≡ s.mem (addr fp xs i j) →
+    ((q : Reg) → r ≢ q → view t q ≡ view s q) →
+    Related xs fp t (update a (Read i j r f))
+load_file xs fp s t a i j r f word related mem dest other =
+    (regs, λ u v h. ap (λ bank. bank (addr fp xs u v)) mem ∙ related.1 u v h)
+  where
+    regs : (q : Reg) → view t q ≡ cond (eqb (number r) (number q)) (a.loc i j) (a.reg q)
+    regs q =
+        let cases : (number r ≡ number q) ⊎ (number r ≢ number q) = omega in
+        elim cases [
+            inl same ↦
+                let yes : eqb (number r) (number q) ≡ true = grind_qf in
+                rw (yes, sym (injective r q same)) (dest ∙ related.1 i j word)
+          | inr diff ↦
+                let no : eqb (number r) (number q) ≡ false = grind_qf in
+                rw no (other q (λ eq. diff (ap number eq)) ∙ related.0 q)
+        ]

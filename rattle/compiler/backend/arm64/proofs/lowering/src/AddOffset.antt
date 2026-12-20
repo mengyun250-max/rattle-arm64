@@ -1,0 +1,63 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, bit_and, bit_or, ◌%◌, ◌<◌, ◌≤◌
+from native.Bits use bit_laws
+from native.Bool use eqb, ltb, leb
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.Logic use ◌≢◌, ◌⊎◌, inl, inr
+from std.Path use refl, ap, sym, ◌≡◌, ◌∙◌
+from A64.Word use W, wrap, fetch32, little, signed_add
+from A64.Machine use Map, State, Next, execute, step, run, assign, base_reg,
+    read, forward, chain, compose
+from A64.MovePlan use Code, More, Empty, count, At, Placed, fetch_at
+from A64.Immediate use wrote
+from A64.Materialize use Mask, emit, materialize
+from A64Lower.ArithImm use amount, low, high, split
+from A64Lower.ArithStep use inst, adjust, one, back, combine, single, Gives
+from A64Lower.Displace use there
+from A64Lower.Extended use wide, recover
+from A64Lower.AddParts use pair, large, twice, indirect
+
+abbrev pub extended : Bool → ℕ → ℕ
+extended sub x = cond sub (wrap (W - x)) x
+
+abbrev pub add_offset : Bool → ℕ → ℕ → ℕ → ℕ → Code
+add_offset sub d n x f =
+    cond (ltb x 4096) (More Empty (inst sub d n x)) (
+    cond (ltb x 16777216)
+        (cond (eqb (x % 4096) 0)
+            (More Empty (inst sub d n (4096 + x / 4096))) (pair sub d n x))
+        (large d n (extended sub x) f))
+
+pub sign : (sub : Bool) (x y : ℕ) → x < W →
+    (extended sub x < W) × (adjust sub y x ≡ wrap (y + extended sub x))
+sign true x y h = (omega, omega)
+sign false x y h = (h, refl)
+
+pub offset : (m : Map) (s : State) (sub : Bool) (d n x f : ℕ) →
+    d < 31 → n < 32 → n ≢ 16 → x < W → Mask f (extended sub x) →
+    Gives m s d (adjust sub (base_reg s n) x) (add_offset sub d n x f)
+offset m s sub d n x f hd hn live width mask =
+    let cases : (x < 4096) ⊎ ((4096 ≤ x) × (x < 16777216)) ⊎ (16777216 ≤ x) = omega in
+    elim cases [
+        inl small ↦
+            let yes : ltb x 4096 ≡ true = grind_qf in
+            rw yes (single m s sub d n x x hd hn (omega) (low x small))
+      | inr (inl mid) ↦
+            let no : ltb x 4096 ≡ false = grind_qf mid.0 in
+            let yes : ltb x 16777216 ≡ true = grind_qf mid.1 in
+            let rest : (x % 4096 ≡ 0) ⊎ (x % 4096 ≢ 0) = omega in
+            rw (no, yes) (elim rest [
+                inl aligned ↦
+                    let direct : eqb (x % 4096) 0 ≡ true = grind_qf in
+                    rw direct (single m s sub d n (4096 + x / 4096) x hd hn (omega mid.1)
+                        (omega (high x mid.1)))
+              | inr unaligned ↦
+                    let both : eqb (x % 4096) 0 ≡ false = grind_qf in
+                    rw both (twice m s sub d n x hd hn mid.1)
+            ])
+      | inr (inr big) ↦
+            let no : ltb x 4096 ≡ false = grind_qf in
+            let long : ltb x 16777216 ≡ false = grind_qf in
+            let choice = sign sub x (base_reg s n) width in
+            rw (no, long, choice.1) (indirect m s d n (extended sub x) f hd hn live choice.0 mask)
+    ]

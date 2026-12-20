@@ -1,0 +1,67 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌%◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb, leb
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.Logic use ◌≢◌, ◌⊎◌, inl, inr
+from std.Path use refl, ap, sym, ◌≡◌, ◌∙◌
+from A64.Word use H, W, wrap, little, signed_add
+from A64.Flags use cmp, holds, guard_pass, guard_fail
+from A64.Decode use Inst, decode, PairSP, Offset, Return, RegOp, Conditional, Direct, Breakpoint
+from A64.Machine use Map, State, Bank, Result, Next, step, execute, run, compose,
+    chain, forward, assign, read, put, cell
+from A64.MovePlan use At, fetch_at, Placed, count
+from A64.Materialize use Mask
+from A64Lower.FramePair use fetch, Header, Saved, framed, establish, saved
+from A64Lower.AddOffset use extended, add_offset, offset
+from A64Lower.ArithStep use adjust
+from A64Lower.Displace use there
+from A64.Flags use ge
+
+abbrev pub candidate : ℕ → ℕ → ℕ
+candidate fp n = wrap (fp + W - n)
+
+-- In particular, wrapping below address zero does not turn a rejected
+-- allocation into an apparently very large valid user address.
+pub decision : (fp n lo : ℕ) → fp < H → n < H → lo < H →
+    holds (cmp (candidate fp n) lo) 10 ≡ leb (lo + n) fp
+decision fp n lo hf hn hl =
+    ge (candidate fp n) lo (omega) (omega) ∙ (grind_qf)
+
+abbrev pub compared : State → State
+compared t = record (forward t) { nzcv = cmp (t.r 6) (t.r 27) }
+
+abbrev pub checked : State → Bool → State
+checked t pass = record (compared t) {
+    pc = cond pass (wrap (t.pc + 12)) (wrap (t.pc + 8))
+}
+
+pub check : (m : Map) (t : State) (fp n : ℕ) →
+    fp < H → n < H → t.r 27 < H → t.r 6 ≡ candidate fp n →
+    At m t.pc 0xeb1b00df → At m (wrap (t.pc + 4)) 0x5400004a →
+    run m 2 t ≡ Next (checked t (leb (t.r 27 + n) fp))
+check m t fp n hf hn hl proposal cmp_at br_at =
+    let first = fetch m t _ (RegOp true true 31 6 27) (Next (compared t)) cmp_at refl refl in
+    let fall : wrap (wrap (t.pc + 4) + 4) ≡ wrap (t.pc + 8) = omega in
+    let skip : signed_add (wrap (t.pc + 4)) 2 262144 4 ≡ wrap (t.pc + 12) = omega in
+    let result : holds (cmp (t.r 6) (t.r 27)) 10 ≡ leb (t.r 27 + n) fp =
+        rw proposal (decision fp n (t.r 27) hf hn hl) in
+    let next = fetch m (compared t) _ (Conditional 10 2)
+        (Next (checked t (leb (t.r 27 + n) fp))) br_at refl (rw (result, skip, fall) refl) in
+    compose m 1 t (compared t) _ first next
+
+abbrev pub lowered : State → ℕ → State
+lowered t a = record (forward (checked t true)) { sp = a }
+
+pub commit : (m : Map) (t : State) (fp n : ℕ) →
+    fp < H → n < H → t.r 27 + n ≤ fp → t.r 6 ≡ candidate fp n →
+    At m t.pc 0xeb1b00df → At m (wrap (t.pc + 4)) 0x5400004a →
+    At m (wrap (t.pc + 12)) 0x910000df →
+    run m 3 t ≡ Next (lowered t (fp - n))
+commit m t fp n hf hn fits proposal cmp_at br_at mov_at =
+    let yes : leb (t.r 27 + n) fp ≡ true = grind_qf in
+    let pass : run m 2 t ≡ Next (checked t true) =
+        check m t fp n hf hn (omega) proposal cmp_at br_at ∙ ap (λ b. Next (checked t b)) yes in
+    let addr : wrap (t.r 6 + 0) ≡ fp - n = omega in
+    let last = fetch m (checked t true) _ (Offset false 31 6 0)
+        (Next (lowered t (fp - n))) mov_at refl (rw addr refl) in
+    chain m 2 1 t (checked t true) _ pass last

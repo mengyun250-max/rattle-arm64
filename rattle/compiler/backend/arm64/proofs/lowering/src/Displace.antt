@@ -1,0 +1,79 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌%◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb, leb
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.Logic use ◌≢◌, ◌⊎◌, inl, inr
+from std.Path use refl, ap, sym, ◌≡◌, ◌∙◌
+from A64.Word use W, wrap, little, signed_add
+from A64.Machine use State, Map, run, Next, step, chain, read, allowed, base_reg
+from A64.Materialize use Mask, emit, materialize
+from A64.MovePlan use Code, Empty, More, At, Placed, count
+from A64Lower.Encoding use unscaled, indexed
+from A64Lower.Access use effect, unscaled_step, indexed_step
+
+-- The displacement is -k. The immediate field is a two's complement
+-- signed byte count, not a word index. x17 holds the full signed offset
+-- when the immediate would overflow.
+abbrev pub near : Bool → ℕ → ℕ → Code
+near ld d k = More Empty (little (unscaled ld d 29 (512 - k)))
+
+abbrev pub far : Bool → ℕ → ℕ → ℕ → Code
+far ld d k f = More (emit 17 (W - k) f) (little (indexed ld d 29 17))
+
+abbrev pub access : Bool → ℕ → ℕ → ℕ → Code
+access ld d k f = cond (leb k 256) (near ld d k) (far ld d k f)
+
+abbrev pub Uses : Map → State → Bool → ℕ → ℕ → Code → Type 0
+Uses m s ld d a p = Placed m s.pc p →
+    (u : State) × (run m (count p) s ≡ Next (effect u ld d a)) ×
+    ((effect u ld d a).pc ≡ wrap (s.pc + 4 * count p)) ×
+    (u.sp ≡ s.sp) × (u.mem ≡ s.mem) × (u.nzcv ≡ s.nzcv) ×
+    ((r : ℕ) → r ≢ 17 → u.r r ≡ s.r r)
+
+pub next_pc : (s : State) (ld : Bool) (d a : ℕ) →
+    (effect s ld d a).pc ≡ wrap (s.pc + 4)
+next_pc s true d a = refl
+next_pc s false d a = refl
+
+pub there : (m : Map) (x y w : ℕ) → x ≡ y → At m y w → At m x w
+there m x y w eq at = rw eq at
+
+pub short : (m : Map) (s : State) (ld : Bool) (d k a : ℕ) →
+    d < 32 → 0 < k → k ≤ 256 → a + k ≡ s.r 29 → s.r 29 < W →
+    allowed m ld a ≡ true → Uses m s ld d a (near ld d k)
+short m s ld d k a rd positive fits fp ok permit at =
+    let pc : s.pc ≡ wrap (s.pc + 4 * count Empty) = omega at.0 in
+    let sign : ltb (512 - k) 256 ≡ false = grind_qf in
+    let addr : signed_add (base_reg s 29) (512 - k) 256 1 ≡ a = rw sign omega in
+    let done = unscaled_step m s ld d 29 (512 - k) a rd (omega) (omega) addr
+            (there m _ _ _ pc at.1) refl permit in
+    (s, done, next_pc s ld d a, refl, refl, refl, λ r diff. refl)
+
+pub long : (m : Map) (s : State) (ld : Bool) (d k f a : ℕ) →
+    d < 32 → 0 < k → a + k ≡ s.r 29 → s.r 29 < W →
+    allowed m ld a ≡ true → Mask f (W - k) → Uses m s ld d a (far ld d k f)
+long m s ld d k f a rd positive fp ok permit mask at =
+    let p = emit 17 (W - k) f in
+    let prep = materialize 17 (W - k) f (omega) (omega) mask m s at.0 in
+    let u = prep.0 in
+    let addr : wrap (base_reg u 29 + read u.r 17) ≡ a =
+        omega (prep.2, prep.7 29 (omega)) in
+    let done = indexed_step m u ld d 29 17 a rd (omega) (omega) addr
+            (there m _ _ _ prep.3 at.1) refl permit in
+    let advances : (effect u ld d a).pc ≡ wrap (s.pc + 4 * (count p + 1)) =
+            next_pc u ld d a ∙ (omega prep.3) in
+    (u, chain m (count p) 1 s u _ prep.1 done, advances, prep.4, prep.5, prep.6, prep.7)
+
+pub negative : (m : Map) (s : State) (ld : Bool) (d k f a : ℕ) →
+    d < 32 → 0 < k → a + k ≡ s.r 29 → s.r 29 < W →
+    allowed m ld a ≡ true → Mask f (W - k) → Uses m s ld d a (access ld d k f)
+negative m s ld d k f a rd positive fp ok permit mask =
+    let cases : (k ≤ 256) ⊎ (256 < k) = omega in
+    elim cases [
+        inl fits ↦
+            let choice : leb k 256 ≡ true = grind_qf in
+            rw choice (short m s ld d k a rd positive fits fp ok permit)
+      | inr big ↦
+            let choice : leb k 256 ≡ false = grind_qf in
+            rw choice (long m s ld d k f a rd positive fp ok permit mask)
+    ]

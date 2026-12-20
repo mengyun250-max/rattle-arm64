@@ -1,0 +1,65 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, bit_and, bit_or, ◌%◌, ◌<◌, ◌≤◌
+from native.Bits use bit_laws
+from native.Bool use eqb, ltb, leb
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.Logic use ◌≢◌, ◌⊎◌, inl, inr
+from std.Path use refl, ap, sym, ◌≡◌, ◌∙◌
+from A64.Word use W, wrap, fetch32, little, signed_add
+from A64.Machine use Map, State, Next, execute, step, run, assign, base_reg,
+    read, forward, chain, compose
+from A64.MovePlan use Code, More, Empty, count, At, Placed, fetch_at
+from A64.Immediate use wrote
+from A64.Materialize use Mask, emit, materialize
+from A64Lower.ArithImm use amount, low, high, split
+from A64Lower.ArithStep use inst, adjust, one, back, combine, single, Gives
+from A64Lower.Displace use there
+from A64Lower.Extended use wide, recover
+
+pub keep : (s : State) (d v q : ℕ) → q ≢ d → (assign s d v).r q ≡ s.r q
+keep s d v q diff = grind_qf
+
+abbrev pub pair : Bool → ℕ → ℕ → ℕ → Code
+pair sub d n x =
+    More (More Empty (inst sub d n (4096 + x / 4096))) (inst sub d d (x % 4096))
+
+pub twice : (m : Map) (s : State) (sub : Bool) (d n x : ℕ) →
+    d < 31 → n < 32 → x < 16777216 →
+    Gives m s d (adjust sub (base_reg s n) x) (pair sub d n x)
+twice m s sub d n x hd hn ok at =
+    let hi = 4096 + x / 4096 in
+    let lo = x % 4096 in
+    let v = adjust sub (base_reg s n) (amount hi) in
+    let t = assign s d v in
+    let result = adjust sub (base_reg t d) (amount lo) in
+    let pc : s.pc ≡ wrap (s.pc + 4 * count Empty) = omega at.0.0 in
+    let first = one m s sub d n hi hd hn (omega) (there m _ _ _ pc at.0.1) in
+    let second = one m t sub d d lo hd (omega) (omega) at.1 in
+    let same : result ≡ adjust sub (base_reg s n) x =
+        rw (back s d v hd, combine sub (base_reg s n) (amount hi) (amount lo)
+            (omega (split x ok)), split x ok) refl in
+    (assign t d result, compose m 1 s t _ first second,
+        (wrote t d result hd ∙ same, omega, refl, refl, refl, λ q diff live.
+            keep t d result q diff ∙ keep s d v q diff))
+
+abbrev pub large : ℕ → ℕ → ℕ → ℕ → Code
+large d n v f = More (emit 16 v f) (little (wide d n 16))
+
+pub indirect : (m : Map) (s : State) (d n v f : ℕ) →
+    d < 31 → n < 32 → n ≢ 16 → v < W → Mask f v →
+    Gives m s d (wrap (base_reg s n + v)) (large d n v f)
+indirect m s d n v f hd hn live width mask at =
+    let p = emit 16 v f in
+    let prep = materialize 16 v f (omega) width mask m s at.0 in
+    let u = prep.0 in
+    let code = fetch_at m _ _ (there m _ _ _ prep.3 at.1) ∙
+        recover d n 16 (omega) hn (omega) in
+    let y = wrap (base_reg u n + read u.r 16) in
+    let t = assign u d y in
+    let normal : eqb d 31 ≡ false = grind_qf in
+    let last : step m u ≡ Next t = ap (execute m u) code ∙ (rw normal refl) in
+    let same : y ≡ wrap (base_reg s n + v) = rw (prep.4, prep.7 n live, prep.2) refl in
+    let preserved : (r : ℕ) → r ≢ d → r ≢ 16 → t.r r ≡ s.r r =
+        λ r other tmp. keep u d y r other ∙ prep.7 r tmp in
+    (t, chain m (count p) 1 s u _ prep.1 last,
+        (wrote u d y hd ∙ same, omega prep.3, prep.4, prep.5, prep.6, preserved))

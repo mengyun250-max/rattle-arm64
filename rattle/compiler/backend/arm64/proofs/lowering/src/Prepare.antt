@@ -1,0 +1,54 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌%◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb, leb
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.Logic use ◌≢◌, ◌⊎◌, inl, inr
+from std.Path use refl, ap, sym, ◌≡◌, ◌∙◌
+from A64.Word use H, W, wrap, little, signed_add
+from A64.Flags use cmp, holds, guard_pass, guard_fail
+from A64.Decode use Inst, decode, PairSP, Offset, Return, RegOp, Conditional, Direct, Breakpoint
+from A64.Machine use Map, State, Bank, Result, Next, step, execute, run, compose,
+    chain, forward, assign, read, put, cell
+from A64.MovePlan use At, fetch_at, Placed, count
+from A64.Materialize use Mask
+from A64Lower.FramePair use fetch, Header, Saved, framed, establish, saved
+from A64Lower.AddOffset use extended, add_offset, offset
+from A64Lower.ArithStep use adjust
+from A64Lower.Displace use there
+from A64Lower.Limit use candidate, check, checked, lowered, commit
+from A64Lower.Homes use Kind, footprint, maximum
+from A64Lower.Slots use Room
+from A64Lower.Spill use In
+from std.List use List
+
+from A64.MovePlan use Code
+
+abbrev pub code : ℕ → ℕ → Code
+code n f = add_offset true 6 29 n f
+
+abbrev pub steps : ℕ → ℕ → ℕ
+steps n f = 2 + count (code n f)
+
+abbrev pub Prefix : Map → ℕ → ℕ → ℕ → Type 0
+Prefix m pc n f =
+    At m pc 0xa9bf7bfd × At m (wrap (pc + 4)) 0x910003fd × Placed m (wrap (pc + 8)) (code n f)
+
+abbrev pub Unchanged : State → State → Type 0
+Unchanged s t = (q : ℕ) → q ≢ 6 → q ≢ 16 → q ≢ 29 → t.r q ≡ s.r q
+
+pub prepare : (m : Map) (s : State) (fp n f : ℕ) →
+    Header m fp → s.sp ≡ fp + 16 → n ≤ maximum → Mask f (extended true n) →
+    Prefix m s.pc n f → (t : State) ×
+    (run m (steps n f) s ≡ Next t) × (t.pc ≡ wrap (s.pc + 4 * steps n f)) ×
+    (t.r 6 ≡ candidate fp n) × (t.r 29 ≡ fp) × (t.sp ≡ fp) × Unchanged s t ×
+    (t.mem ≡ saved s fp) × Saved s t fp
+prepare m s fp n f h sp bound mask at =
+    let a = establish m s fp h sp at.0 at.1 in
+    let u = framed s fp in
+    let pc : u.pc ≡ wrap (s.pc + 8) = omega in
+    let b = offset m u true 6 29 n f (omega) (omega) (omega) (omega) mask (rw pc at.2) in
+    let stable : Unchanged s b.0 =
+        λ q x y z. b.2.5 q x y ∙ (grind_qf only (z)) in
+    let header : Saved s b.0 fp = rw b.2.3 a.1 in
+    (b.0, chain m 2 (count (code n f)) s u _ a.0 b.1, omega b.2.1, b.2.0,
+        b.2.5 29 (omega) (omega), b.2.2, stable, b.2.3, header)
