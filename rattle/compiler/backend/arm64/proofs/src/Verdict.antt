@@ -6,37 +6,44 @@ from std.Bool use false
 from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
 from std.Path use refl, ◌≡◌
 from A64.Machine use State, Svc, Brk, run, compose
-from A64.Frame use Entry, space, entry, call, save, establish, propose, compare, Fits,
+from A64.Literal use Form, original, variant
+from A64.Frame use Entry, layout, space, entry, call, save, establish, propose, compare, Fits,
     Tight, pass, fail, to_overflow, stop, overflow
-from A64.Body use reserve, value, store, load, release, pop, ret, mask, syscall, trap, request
+from A64.Body use reserve, value, store, load, release, pop, ret, mask, syscall, trap, outcome, request
+
+pub returning : (f : Form) (e : Entry) → Fits e → run (layout f e) 16 (entry e) ≡ Svc 0 (outcome f e)
+returning f e fits =
+    compose (layout f e) 15 _ _ _ (call f e) (
+    compose (layout f e) 14 _ _ _ (save f e) (
+    compose (layout f e) 13 _ _ _ (establish f e) (
+    compose (layout f e) 12 _ _ _ (propose f e) (
+    compose (layout f e) 11 _ _ _ (compare f e) (
+    compose (layout f e) 10 _ _ _ (pass f e fits) (
+    compose (layout f e) 9 _ _ _ (reserve f e) (
+    compose (layout f e) 8 _ _ _ (value f e) (
+    compose (layout f e) 7 _ _ _ (store f e fits) (
+    compose (layout f e) 6 _ _ _ (load f e fits) (
+    compose (layout f e) 5 _ _ _ (release f e) (
+    compose (layout f e) 4 _ _ _ (pop f e) (
+    compose (layout f e) 3 _ _ _ (ret f e) (
+    compose (layout f e) 2 _ _ _ (mask f e) (
+    compose (layout f e) 1 _ _ _ (syscall f e) (trap f e)))))))))))))))
+
+pub exhausted : (f : Form) (e : Entry) → Tight e → run (layout f e) 8 (entry e) ≡ Brk 0 (overflow e)
+exhausted f e tight =
+    compose (layout f e) 7 _ _ _ (call f e) (
+    compose (layout f e) 6 _ _ _ (save f e) (
+    compose (layout f e) 5 _ _ _ (establish f e) (
+    compose (layout f e) 4 _ _ _ (propose f e) (
+    compose (layout f e) 3 _ _ _ (compare f e) (
+    compose (layout f e) 2 _ _ _ (fail f e tight) (
+    compose (layout f e) 1 _ _ _ (to_overflow f e) (stop f e)))))))
 
 pub normal : (e : Entry) → Fits e → run (space e) 16 (entry e) ≡ Svc 0 (request e)
-normal e fits =
-    compose (space e) 15 _ _ _ (call e) (
-    compose (space e) 14 _ _ _ (save e) (
-    compose (space e) 13 _ _ _ (establish e) (
-    compose (space e) 12 _ _ _ (propose e) (
-    compose (space e) 11 _ _ _ (compare e) (
-    compose (space e) 10 _ _ _ (pass e fits) (
-    compose (space e) 9 _ _ _ (reserve e) (
-    compose (space e) 8 _ _ _ (value e) (
-    compose (space e) 7 _ _ _ (store e fits) (
-    compose (space e) 6 _ _ _ (load e fits) (
-    compose (space e) 5 _ _ _ (release e) (
-    compose (space e) 4 _ _ _ (pop e) (
-    compose (space e) 3 _ _ _ (ret e) (
-    compose (space e) 2 _ _ _ (mask e) (
-    compose (space e) 1 _ _ _ (syscall e) (trap e)))))))))))))))
+normal = returning original
 
 pub short_stack : (e : Entry) → Tight e → run (space e) 8 (entry e) ≡ Brk 0 (overflow e)
-short_stack e tight =
-    compose (space e) 7 _ _ _ (call e) (
-    compose (space e) 6 _ _ _ (save e) (
-    compose (space e) 5 _ _ _ (establish e) (
-    compose (space e) 4 _ _ _ (propose e) (
-    compose (space e) 3 _ _ _ (compare e) (
-    compose (space e) 2 _ _ _ (fail e tight) (
-    compose (space e) 1 _ _ _ (to_overflow e) (stop e)))))))
+short_stack = exhausted original
 
 abbrev pub Preserves : Entry → State → Type 0
 Preserves e s = (i : ℕ) → i < 31 → i ≢ 0 → i ≢ 6 → i ≢ 8 → i ≢ 30 → s.r i ≡ e.regs i
@@ -44,30 +51,49 @@ Preserves e s = (i : ℕ) → i < 31 → i ≢ 0 → i ≢ 6 → i ≢ 8 → i �
 abbrev pub OnlySlots : Entry → State → Type 0
 OnlySlots e s = (a : ℕ) → a ≢ e.top - 8 → a ≢ e.top - 16 → a ≢ e.top - 40 → s.mem a ≡ e.stack a
 
-abbrev pub Exit7 : Entry → Type 0
-Exit7 e = (s : State) × (run (space e) 16 (entry e) ≡ Svc 0 s) ×
+abbrev pub Exits : Form → Entry → Type 0
+Exits f e = (s : State) × (run (layout f e) 16 (entry e) ≡ Svc 0 s) ×
     (s.pc ≡ e.bias + 0xc134) × (s.sp ≡ e.top) ×
-    (s.r 8 ≡ 94) × (s.r 0 ≡ 7) × (s.r 6 ≡ 7) × (s.r 29 ≡ e.regs 29) ×
+    (s.r 8 ≡ 94) × (s.r 0 ≡ f.n) × (s.r 6 ≡ f.n) × (s.r 29 ≡ e.regs 29) ×
     (s.r 30 ≡ e.bias + 0xc12c) × Preserves e s × OnlySlots e s
 
-abbrev pub StackTrap : Entry → Type 0
-StackTrap e = (s : State) × (run (space e) 8 (entry e) ≡ Brk 0 s) ×
+abbrev pub Traps : Form → Entry → Type 0
+Traps f e = (s : State) × (run (layout f e) 8 (entry e) ≡ Brk 0 s) ×
     (s.pc ≡ e.bias + 0xc540) × (s.sp ≡ e.top - 16) ×
     ((a : ℕ) → a ≢ e.top - 8 → a ≢ e.top - 16 → s.mem a ≡ e.stack a)
 
-pub exit7 : (e : Entry) → Fits e → Exit7 e
-exit7 e fits =
-    (request e, normal e fits, refl, refl, refl, refl, refl, refl, refl,
+pub exit_byte : (f : Form) (e : Entry) → Fits e → Exits f e
+exit_byte f e fits =
+    (outcome f e, returning f e fits, refl, refl, refl, refl, refl, refl, refl,
      λ i valid a b c d. grind_qf, λ addr a b c. grind_qf)
 
-pub stack_trap : (e : Entry) → Tight e → StackTrap e
-stack_trap e tight = (overflow e, short_stack e tight, refl, refl, λ addr a b. grind_qf)
+pub trap_byte : (f : Form) (e : Entry) → Tight e → Traps f e
+trap_byte f e tight = (overflow e, exhausted f e tight, refl, refl, λ addr a b. grind_qf)
 
 -- Exhaustive split, including equality at the Rattle stack limit.
-pub contract : (e : Entry) → ((Fits e) × Exit7 e) ⊎ ((Tight e) × StackTrap e)
-contract e =
+pub classify : (f : Form) (e : Entry) → ((Fits e) × Exits f e) ⊎ ((Tight e) × Traps f e)
+classify f e =
     let cases : (e.regs 27 ≤ e.top - 96) ⊎ (e.top - 96 < e.regs 27) = omega in
-    elim cases [ inl fits ↦ inl (fits, exit7 e fits) | inr tight ↦ inr (tight, stack_trap e tight) ]
+    elim cases [ inl fits ↦ inl (fits, exit_byte f e fits) | inr tight ↦ inr (tight, trap_byte f e tight) ]
+
+pub all_bytes : (n : ℕ) (valid : n < 256) (e : Entry) →
+    (Fits e × Exits (variant n valid) e) ⊎ (Tight e × Traps (variant n valid) e)
+all_bytes n valid = classify (variant n valid)
+
+abbrev pub Exit7 : Entry → Type 0
+Exit7 = Exits original
+
+abbrev pub StackTrap : Entry → Type 0
+StackTrap = Traps original
+
+pub exit7 : (e : Entry) → Fits e → Exit7 e
+exit7 = exit_byte original
+
+pub stack_trap : (e : Entry) → Tight e → StackTrap e
+stack_trap = trap_byte original
+
+pub contract : (e : Entry) → (Fits e × Exit7 e) ⊎ (Tight e × StackTrap e)
+contract = classify original
 
 -- Both precondition sets are inhabited. The same load bias and stack
 -- limit give the two results with exactly 96 and 80 available bytes.

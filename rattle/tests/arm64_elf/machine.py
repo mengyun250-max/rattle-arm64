@@ -74,7 +74,7 @@ CASES = {
         "contract", "arm64_contract", 0xc050,
         ((0xc010, 0xc044), (0xc050, 0xc138), (0xc140, 0xc544)),
         ((0x10, 0x10000, "A64.Loader"), (0x218, 1, "A64.Loader"),
-         (0xc02c, 32, "A64.Body"), (0xc020, 1, "A64.Frame"),
+         (0xc02c, 32, "A64.Literal"), (0xc020, 1, "A64.Frame"),
          (0xc128, 1, "A64.Frame"), (0xc134, 32, "A64.Body"),
          (0xc058, 0x400, "A64.Process"), (0xc14c, 0x1000, "A64.Guard"),
          (0xc1ac, 32, "A64.Trace"), (0xc0ec, 0x20000000, "A64.Startup"),
@@ -128,7 +128,8 @@ REQUIRED = {
     "A64.MinimumRun": {"descriptor", "from_entry", "exit_group", "main_call"},
     "A64.Trace": {"from_entry", "no_limit", "no_protection", "no_stack", "no_arguments",
                   "no_exit_stack", "no_sigaction"},
-    "A64.Verdict": {"contract", "exit7", "stack_trap"},
+    "A64.Literal": {"original", "variant", "decoded"},
+    "A64.Verdict": {"contract", "exit7", "stack_trap", "all_bytes", "exit_byte", "trap_byte"},
     "A64.MinimumImage": {"image"},
     "A64.Minimum": {"minimum", "all_u64", "classify", "stack_trap"},
 }
@@ -308,6 +309,9 @@ def check_tree(src, required_modules=REQUIRED, extensions=("nat",)):
 
 BRIDGE = PROJECT / "refinement"
 MIR_REQUIRED = {
+    "Arm64Proof.Candidate": {"candidate", "instruction"},
+    "Arm64Proof.Literal": {"matches", "example", "semantics", "agrees", "short"},
+    "Arm64Proof.Instance": {"envelope", "exact_record", "exact_word", "returns", "exhausted"},
     "Arm64Proof.Images": {"contract", "minimum"},
     "Arm64Proof.CoreImages": {"wrappers", "methods"},
     "Arm64Proof.Bodies": {"boundaries", "initial", "branches", "calls"},
@@ -353,12 +357,80 @@ def project_files(original, root, **overrides):
     return root / "src"
 
 
-def checked_mir(root, mir_dir, crate_dir, report, negative):
-    # Mount the SAME scratch ELF images used by the machine checker.
-    # Type declarations are extracted from Rattle source, never from input MIR.
+INSTANCE_CAPTION = "One verdict MIR file and one instruction from the corresponding PIE."
+
+
+def literal_table(mir, instruction):
+    return render_mir({"candidate": mir, "instruction": instruction}, INSTANCE_CAPTION)
+
+
+def check_types():
     from mir_types import declarations
     if (BRIDGE / "types/src/Lib.antt").read_text(encoding="utf-8") != declarations():
         raise ValueError("standalone Rattle.mir.types does not match compiler/mir/src")
+
+
+def verify_literal(path, mir_path, work, report, negative):
+    """Verify a fresh member of the u8 family, not the 264-step fixed trace."""
+    if report and report.exists() and (path.samefile(report) or mir_path.samefile(report)):
+        raise ValueError("report must not replace an input")
+    if mir_path.stat().st_size != 126:
+        raise ValueError("expected the 126-byte verdict --mir file of arm64_contract")
+    check_types()
+    case = CASES["contract"]
+    elf, mir = path.read_bytes(), mir_path.read_bytes()
+    code = words(elf, case)
+    # The checked template differs in exactly one selected instruction slot
+    # at most. The four bytes there will be read by Arm64Proof.Instance.
+    def fixed_rows(text):
+        rows = text.splitlines()
+        sites = [i for i, row in enumerate(rows) if "cond (eqb address 0xc02c) (bytes " in row]
+        if len(sites) != 1:
+            raise ValueError("literal site missing or duplicated")
+        del rows[sites[0]]
+        return rows
+
+    reviewed = (PROJECT / "src" / case.image).read_text(encoding="utf-8")
+    if fixed_rows(render(code, case)) != fixed_rows(reviewed):
+        raise ValueError("literal ELF differs outside the single permitted word in the reviewed slice")
+    src = project_files(BRIDGE, work / "refinement")
+    candidate = src / "Candidate.antt"
+    inst = code.words[0xc02c]
+    table = literal_table(mir, inst)
+    candidate.write_text(table, encoding="utf-8")
+    result = check_tree(src, MIR_REQUIRED, ["nat", "char", "string"])
+    print(f"AnTT accepted u8 result {mir[80]} from MIR and ARM64 (BL to exit_group, or stack trap)")
+    rejected = []
+    if negative:
+        changed = bytes([inst[0] ^ 32]) + inst[1:]
+        candidate.write_text(literal_table(mir, changed), encoding="utf-8")
+        failures = expect_mismatch(src, "Arm64Proof.Instance")
+        if "exact_word" not in failures:
+            raise ValueError("literal disagreement did not break exact_word")
+        rejected.append({"offset": 0xc02c, "xor": 32, "failures": failures})
+        print("AnTT rejected mismatched MIR and ELF in Arm64Proof.Instance.exact_word")
+    if report:
+        result["arm64_literal"] = dict(
+            value=mir[80], elf_sha256=hashlib.sha256(elf).hexdigest(),
+            mir_sha256=hashlib.sha256(mir).hexdigest(), mir_record=[43, 91],
+            word_at=0xc02c, word_bytes=inst.hex(), text_ranges=case.ranges,
+            candidate_sha256=hashlib.sha256(table.encode()).hexdigest(),
+            starts_at=0xc128, steps_to_svc=16, steps_to_brk=8, rejected_mutations=rejected,
+        )
+        publish(report, result)
+
+
+def publish(report, result):
+    with tempfile.TemporaryDirectory(dir=report.parent) as output_dir:
+        temporary = Path(output_dir) / "report.json"
+        temporary.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        temporary.replace(report)
+
+
+def checked_mir(root, mir_dir, crate_dir, report, negative):
+    # Mount the SAME scratch ELF images used by the machine checker.
+    # Type declarations are extracted from Rattle source, never from input MIR.
+    check_types()
     src = project_files(BRIDGE, root / "refinement", A64=root)
     tables, metadata = {}, {}
 
@@ -490,20 +562,18 @@ def verify(inputs, work, report=None, negative=False, mir_dir=None, crate_dir=No
     if report:
         # Publish a positive report only after every requested check passes.
         result["arm64_binding"] = {"images": binding, "rejected_mutations": rejected}
-        with tempfile.TemporaryDirectory(dir=report.parent) as output_dir:
-            temporary = Path(output_dir) / "report.json"
-            temporary.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-            temporary.replace(report)
+        publish(report, result)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--case", choices=[*CASES, "contracts", "all"], default="contract",
-                        help="select a program, the two source contracts, or all three")
+    parser.add_argument("--case", choices=[*CASES, "literal", "contracts", "all"], default="contract",
+                        help="select a program, a byte literal, both source contracts, or all three")
     inputs_group = parser.add_mutually_exclusive_group()
     inputs_group.add_argument("--elf", type=Path, help="read this already built PIE, never execute it")
     inputs_group.add_argument("--elf-dir", type=Path, help="read PIEs named contract, minimum, wide")
     inputs_group.add_argument("--sdk", type=Path, help="build from the ARM64 SDK (bin/rattle and lib/)")
+    parser.add_argument("--literal-mir", type=Path, help="verdict --mir file for --case literal --elf PIE")
     parser.add_argument("--mir-dir", type=Path,
                         help="bind verdict outputs main.mir and minimum/main.mir (contracts or all)")
     parser.add_argument("--crate-mir-dir", type=Path,
@@ -521,6 +591,14 @@ def main():
         parser.error("--negative-mir requires a MIR input directory")
     if refinement and args.elf:
         parser.error("--elf requires a single case")
+    if args.case == "literal":
+        if not args.literal_mir or not args.elf:
+            parser.error("--case literal requires --elf and --literal-mir")
+        with tempfile.TemporaryDirectory() as tmp:
+            verify_literal(args.elf, args.literal_mir, Path(tmp), args.report, args.negative)
+        return
+    if args.literal_mir:
+        parser.error("--literal-mir requires --case literal")
     if args.sdk and (args.sdk / "bin/antt").is_file():
         os.environ.setdefault("ANTT", str((args.sdk / "bin/antt").resolve()))
     cases = CASES.values() if refinement else [CASES[args.case]]

@@ -1,0 +1,63 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Specialize the family on two independent byte strings. The caller gives
+-- no expected return value: obtain it from the MIR payload. Check the
+-- complete record, including the type, and all four instruction bytes.
+from Prim.Native.Nat use ℕ, ◌<◌
+from native.List use get_or, length, take, drop
+from std.Bool use false
+from std.List use List, []
+from std.Path use refl, ◌≡◌
+from RattleLemmas.Digits use from_le_bytes
+from RattleLemmas.Widths use w32
+from RattleDenotation.Context use Context
+from RattleDenotation.Denotation use run_function
+from RattleTrees.Tree use pure
+from A64.ContractImage use image
+from A64.Frame use Entry, entry, layout, Fits, Tight
+from A64.Immediate use immediate
+from A64.Literal use Form
+from A64.Machine use State, put, run, Svc
+from A64.Verdict use Traps, trap_byte
+from A64.Word use little
+from Arm64Proof.Bodies use read
+from Arm64Proof.Candidate use candidate, instruction
+from Arm64Proof.Images use contract
+from Arm64Proof.Execute use byte
+from Arm64Proof.Literal use packed, agrees
+
+abbrev pub record_bytes : List ℕ
+record_bytes = take 48 (drop 43 candidate)
+
+-- The outer envelope agrees up to the final eight checksum bytes.
+-- Only the function contents are interpreted by Rattle's MIR grammar.
+pub envelope : (length candidate ≡ 126) × (take 43 candidate ≡ take 43 contract) ×
+    (take 27 (drop 91 candidate) ≡ take 27 (drop 91 contract))
+envelope = (refl, refl, refl)
+
+abbrev pub n : ℕ
+n = get_or record_bytes 37 256
+
+abbrev pub observed : ℕ
+observed = from_le_bytes w32 instruction
+
+pub exact_record : (length record_bytes ≡ 48) × (record_bytes ≡ packed n)
+exact_record = (refl, refl)
+
+pub exact_word : (length instruction ≡ 4) × (n < 256) ×
+    (observed ≡ little (immediate false 6 n 0))
+exact_word = (refl, omega, refl)
+
+abbrev pub actual : Form
+actual = record {
+    n = n; fits = exact_word.1; code = put image 0xc02c observed;
+    literal = exact_word.2; other = λ a away. rw away refl;
+}
+
+pub returns : (c : Context) (e : Entry) → Fits e →
+    (s : State) × (run (layout actual e) 16 (entry e) ≡ Svc 0 s) ×
+    (run_function c (read record_bytes 0) [] ≡ pure (byte (s.r 0))) ×
+    (s.r 8 ≡ 94) × (s.r 0 ≡ n) × (s.sp ≡ e.top)
+returns c e ok = rw exact_record.1 (agrees c actual e ok)
+
+pub exhausted : (e : Entry) → Tight e → Traps actual e
+exhausted = trap_byte actual

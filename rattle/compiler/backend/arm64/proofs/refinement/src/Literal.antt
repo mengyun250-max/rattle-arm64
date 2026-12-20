@@ -1,0 +1,70 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- A family of complete packed functions: replace the low literal byte,
+-- retain the seven zero high bytes, all types, and every other instruction.
+-- We work on the function record, not on an enclosing file checksum.
+from Prim.Native.Nat use ℕ, ◌<◌, ◌+◌
+from native.Bool use ltb
+from native.List use take, drop
+from std.Bool use true
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+use Rattle.mir.specs.Internal.Parser as P
+use Rattle.mir.specs.Internal.Grammar as G
+from Rattle.mir.specs.Bodies use body_of
+from Rattle.mir.specs.Internal.Nesting use nested
+from Rattle.mir.specs.Internal.Parser use u64, four_bytes, ◌>>=◌
+from RattleDenotation.Context use Context, has_type
+from RattleDenotation.Denotation use run_function
+from RattleTrees.Tree use pure
+from RattleTrees.Proofs.Tree use pure-bind
+from RattleIntegers.Integer use pos
+from RattleLanguage.Syntax use Function, int, u8, ◌⨾◌
+from RattleLanguage.Value use fits, from_bits
+from A64.Literal use Form, variant
+from A64.Frame use Entry, layout, entry, Fits, Tight
+from A64.Machine use State, Svc, run
+from A64.Verdict use exit_byte, Traps, trap_byte
+from Arm64Proof.Images use contract
+from Arm64Proof.Bodies use plain, read, hidden, ret, set8, simple
+from Arm64Proof.Execute use byte
+
+abbrev pub packed : ℕ → List ℕ
+packed n = take 37 (drop 43 contract) ++ (n ∷ take 10 (drop 81 contract))
+
+abbrev pub literal : ℕ → Function
+literal n = read (packed n) 0
+
+abbrev pub expected : ℕ → Function
+expected n = plain [] (int u8) (int u8 ∷ hidden) (set8 n ⨾ ret 0)
+
+pub matches : (n : ℕ) → literal n ≡ expected n
+unfolding body_of nested G.function G.generics G.ty G.int_ty G.entry G.statement G.rvalue G.operand
+    G.binary_op G.function_ref P.return ◌>>=◌ P.take_bytes P.byte four_bytes P.u32 u64
+    P.one_of P.counted_bytes P.raw P.items P.list
+matches n = let zero : n + 0 ≡ n = omega in ap expected zero
+
+pub example : literal 7 ≡ simple
+unfolding body_of nested G.function G.generics G.ty G.int_ty G.entry G.statement G.rvalue G.operand
+    G.binary_op G.function_ref P.return ◌>>=◌ P.take_bytes P.byte four_bytes P.u32 u64
+    P.one_of P.counted_bytes P.raw P.items P.list
+example = refl
+
+pub semantics : (c : Context) (n : ℕ) → n < 256 → run_function c (literal n) [] ≡ pure (byte n)
+semantics c n small =
+    let within : ltb n 256 ≡ true = grind_qf in
+    let ok : fits u8 (pos n) ≡ true = grind_qf in
+    let bits : from_bits u8 n ≡ pos n = rw ok refl in
+    let valid : has_type c (byte n) (int u8) ≡ true = grind_qf in
+    rw (matches n) (simp (within, bits, valid, pure-bind))
+
+pub agrees : (c : Context) (f : Form) (e : Entry) → Fits e →
+    (s : State) × (run (layout f e) 16 (entry e) ≡ Svc 0 s) ×
+    (run_function c (literal f.n) [] ≡ pure (byte (s.r 0))) ×
+    (s.r 8 ≡ 94) × (s.r 0 ≡ f.n) × (s.sp ≡ e.top)
+agrees c f e ok =
+    let proof = exit_byte f e ok in
+    (proof.0, proof.1, semantics c f.n f.fits ∙ ap (λ x. pure (byte x)) (sym proof.5),
+     proof.4, proof.5, proof.3)
+
+pub short : (n : ℕ) (small : n < 256) (e : Entry) → Tight e → Traps (variant n small) e
+short n small = trap_byte (variant n small)

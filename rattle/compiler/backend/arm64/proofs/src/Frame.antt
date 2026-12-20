@@ -10,6 +10,7 @@ from A64.Flags use Flags, cmp, guard_pass, guard_fail
 from A64.Decode use Inst, decode, Direct, PairSP, Offset, RegOp, Conditional, Breakpoint
 from A64.Machine use Bank, State, Map, Result, Next, Brk, put, step, fetch, execute, cell
 from A64.ContractImage use image
+from A64.Literal use Form
 
 pub record Entry : Type 0 where
     pub bias : ℕ
@@ -61,6 +62,15 @@ pub at_word : (e : Entry) (s : State) (a : ℕ) (inst : Inst) (out : Result) →
     execute (space e) s inst ≡ out → step (space e) s ≡ out
 at_word = at_pc image
 
+abbrev pub layout : Form → Entry → Map
+layout f = area f.code
+
+pub fixed : (f : Form) (e : Entry) (s : State) (a : ℕ) (inst : Inst) (out : Result) →
+    s.pc ≡ e.bias + a → a % 4 ≡ 0 → a < 0x18000 → eqb 0xc02c a ≡ false →
+    decode (image a) ≡ inst → execute (layout f e) s inst ≡ out → step (layout f e) s ≡ out
+fixed f e s a inst out pc align small away dec =
+    at_pc f.code e s a inst out pc align small (ap decode (f.other a away) ∙ dec)
+
 -- BL writes the address after the call, even though it jumps backwards.
 abbrev pub caller : Entry → Bank
 caller e = put e.regs 30 (e.bias + 0xc12c)
@@ -68,11 +78,11 @@ caller e = put e.regs 30 (e.bias + 0xc12c)
 abbrev pub called : Entry → State
 called e = record (entry e) { r = caller e; pc = e.bias + 0xc010 }
 
-pub call : (e : Entry) → step (space e) (entry e) ≡ Next (called e)
-call e =
+pub call : (f : Form) (e : Entry) → step (layout f e) (entry e) ≡ Next (called e)
+call f e =
     let target : signed_add (e.bias + 0xc128) 0x3ffffba 33554432 4 ≡ e.bias + 0xc010 =
             omega (pc_ok e) in
-    at_word e (entry e) 0xc128 (Direct true 0x3ffffba) _ refl refl (omega) refl
+    fixed f e (entry e) 0xc128 (Direct true 0x3ffffba) _ refl refl (omega) refl refl
         (rw (target, advance e 0xc128 (omega)) refl)
 
 abbrev pub saved : Entry → Bank
@@ -93,19 +103,19 @@ link_ok e = grind_qf (e.aligned, e.reserved, e.lower_half)
 pub link_slot : (e : Entry) → wrap (e.top - 16 + 8) ≡ e.top - 8
 link_slot e = omega (e.reserved, e.lower_half)
 
-pub save : (e : Entry) → step (space e) (called e) ≡ Next (pushed e)
-save e =
+pub save : (f : Form) (e : Entry) → step (layout f e) (called e) ≡ Next (pushed e)
+save f e =
     let addr : signed_add e.top 126 64 8 ≡ e.top - 16 = omega (e.reserved, e.lower_half) in
-    at_word e (called e) 0xc010 (PairSP false 29 30 126) _ refl refl (omega) refl
+    fixed f e (called e) 0xc010 (PairSP false 29 30 126) _ refl refl (omega) refl refl
         (rw (addr, link_slot e, frame_ok e, link_ok e, e.aligned, advance e 0xc010 (omega)) refl)
 
 abbrev pub framed : Entry → State
 framed e = record (pushed e) { pc = e.bias + 0xc018; r = put (caller e) 29 (e.top - 16) }
 
-pub establish : (e : Entry) → step (space e) (pushed e) ≡ Next (framed e)
-establish e =
+pub establish : (f : Form) (e : Entry) → step (layout f e) (pushed e) ≡ Next (framed e)
+establish f e =
     let fp : wrap (e.top - 16 + 0) ≡ e.top - 16 = omega e.lower_half in
-    at_word e (pushed e) 0xc014 (Offset false 29 31 0) _ refl refl (omega) refl
+    fixed f e (pushed e) 0xc014 (Offset false 29 31 0) _ refl refl (omega) refl refl
         (rw (fp, advance e 0xc014 (omega)) refl)
 
 abbrev pub proposed : Entry → State
@@ -114,11 +124,11 @@ proposed e = record (framed e) {
     r = put (framed e).r 6 (e.top - 96);
 }
 
-pub propose : (e : Entry) → step (space e) (framed e) ≡ Next (proposed e)
-propose e =
+pub propose : (f : Form) (e : Entry) → step (layout f e) (framed e) ≡ Next (proposed e)
+propose f e =
     let sp : wrap (e.top - 16 + W - 80) ≡ e.top - 96 =
             omega (e.lower_half, e.reserved, e.separate) in
-    at_word e (framed e) 0xc018 (Offset true 6 29 80) _ refl refl (omega) refl
+    fixed f e (framed e) 0xc018 (Offset true 6 29 80) _ refl refl (omega) refl refl
         (rw (sp, advance e 0xc018 (omega)) refl)
 
 abbrev pub compared : Entry → State
@@ -127,8 +137,8 @@ compared e = record (proposed e) {
     nzcv = cmp (e.top - 96) (e.regs 27);
 }
 
-pub compare : (e : Entry) → step (space e) (proposed e) ≡ Next (compared e)
-compare e = at_word e (proposed e) 0xc01c (RegOp true true 31 6 27) _ refl refl (omega) refl
+pub compare : (f : Form) (e : Entry) → step (layout f e) (proposed e) ≡ Next (compared e)
+compare f e = fixed f e (proposed e) 0xc01c (RegOp true true 31 6 27) _ refl refl (omega) refl refl
     (rw (advance e 0xc01c (omega)) refl)
 
 abbrev pub Fits : Entry → Type 0
@@ -140,27 +150,27 @@ Tight e = e.top - 96 < e.regs 27
 abbrev pub allowed : Entry → State
 allowed e = record (compared e) { pc = e.bias + 0xc028 }
 
-pub pass : (e : Entry) → Fits e → step (space e) (compared e) ≡ Next (allowed e)
-pass e safe =
+pub pass : (f : Form) (e : Entry) → Fits e → step (layout f e) (compared e) ≡ Next (allowed e)
+pass f e safe =
     let target : signed_add (e.bias + 0xc020) 2 262144 4 ≡ e.bias + 0xc028 = omega (pc_ok e) in
-    at_word e (compared e) 0xc020 (Conditional 10 2) _ refl refl (omega) refl
+    fixed f e (compared e) 0xc020 (Conditional 10 2) _ refl refl (omega) refl refl
         (rw (guard_pass (e.top - 96) (e.regs 27) (omega e.lower_half) safe, target) refl)
 
 abbrev pub denied : Entry → State
 denied e = record (compared e) { pc = e.bias + 0xc024 }
 
-pub fail : (e : Entry) → Tight e → step (space e) (compared e) ≡ Next (denied e)
-fail e tight = at_word e (compared e) 0xc020 (Conditional 10 2) _ refl refl (omega) refl
+pub fail : (f : Form) (e : Entry) → Tight e → step (layout f e) (compared e) ≡ Next (denied e)
+fail f e tight = fixed f e (compared e) 0xc020 (Conditional 10 2) _ refl refl (omega) refl refl
     (rw (guard_fail (e.top - 96) (e.regs 27) (omega (e.lower_half, e.reserved)) tight,
          advance e 0xc020 (omega)) refl)
 
 abbrev pub overflow : Entry → State
 overflow e = record (denied e) { pc = e.bias + 0xc540 }
 
-pub to_overflow : (e : Entry) → step (space e) (denied e) ≡ Next (overflow e)
-to_overflow e =
+pub to_overflow : (f : Form) (e : Entry) → step (layout f e) (denied e) ≡ Next (overflow e)
+to_overflow f e =
     let target : signed_add (e.bias + 0xc024) 0x147 33554432 4 ≡ e.bias + 0xc540 = omega (pc_ok e) in
-    at_word e (denied e) 0xc024 (Direct false 0x147) _ refl refl (omega) refl (rw target refl)
+    fixed f e (denied e) 0xc024 (Direct false 0x147) _ refl refl (omega) refl refl (rw target refl)
 
-pub stop : (e : Entry) → step (space e) (overflow e) ≡ Brk 0 (overflow e)
-stop e = at_word e (overflow e) 0xc540 (Breakpoint 0) _ refl refl (omega) refl refl
+pub stop : (f : Form) (e : Entry) → step (layout f e) (overflow e) ≡ Brk 0 (overflow e)
+stop f e = fixed f e (overflow e) 0xc540 (Breakpoint 0) _ refl refl (omega) refl refl refl

@@ -3,6 +3,7 @@
 # Use the original proof steps, once per process. Each checks a MIR contract.
 # The semantics and program statement come from the upstream Linux model.
 # RATTLE_ARM64_MACHINE=1 also relates both MIR outputs to their linked code in AnTT.
+# RATTLE_ARM64_BYTE=0..255 checks the parameterized main instead.
 # It proves no general MIR-to-ELF translation theorem.
 set -euo pipefail
 if (( $# == 0 )); then
@@ -11,6 +12,12 @@ if (( $# == 0 )); then
 fi
 runner=("$@")
 export LC_ALL=C RATTLE_STACK_BYTES=${RATTLE_STACK_BYTES:-67108864}
+if [[ -v RATTLE_ARM64_BYTE ]]; then
+    if [[ ! $RATTLE_ARM64_BYTE =~ ^(0|[1-9][0-9]{0,2})$ ]] || (( RATTLE_ARM64_BYTE > 255 )); then
+        echo 'RATTLE_ARM64_BYTE must be a decimal byte (0..255)' >&2
+        exit 2
+    fi
+fi
 out=${RATTLE_CHECK_DIR:-"$PWD/build/arm64-contract"}
 mkdir -p "$out"
 if [[ ! -s build/compiler/proving/logic-hashes/src/lib.rt || ! -e build/call-table/src/Lib.antt ]]; then
@@ -32,14 +39,19 @@ done < "$out/inputs" > "$out/hashes"
 args+=(--checked-logic "$out/checked")
 
 check_program() {
-    local name=$1 crate=$2 out=$3 status=0
+    local name=$1 crate=$2 out=$3 expected=${4:-7} status=0
     local testdir="tests/arm64_elf/$name"
     local -a proof_args=("${args[@]}" --crate-name "$crate")
     local -a plain=(--crate-name "$crate" --target aarch64-android --threads 1)
     mkdir -p "$out"
+    local source="$testdir/src/main.rt"
+    if [[ $# == 4 ]]; then
+        sed "s/ 7/ $expected/g" "$source" > "$out/main.rt"
+        source="$out/main.rt"
+    fi
     echo "Checking $crate"
     "${runner[@]}" theorem "${proof_args[@]}" --output "$out/main.theorem" \
-        --antt "Lib.antt=$testdir/proofs/Lib.antt" "$testdir/src/main.rt"
+        --antt "Lib.antt=$testdir/proofs/Lib.antt" "$source"
     "${runner[@]}" typing "${proof_args[@]}" --output "$out/main.typed" "$out/main.theorem"
     "${runner[@]}" verdict --mir "${proof_args[@]}" --output "$out/main.mir" "$out/main.typed"
     test -s "$out/main.mir"
@@ -50,18 +62,26 @@ check_program() {
     grep -F 'no ARM64 machine-code theorem' "$out/guard.log"
     test ! -e "$out/unverified-exe"
     # The interpreter reads per-crate MIR. The verifier writes a whole program.
-    "${runner[@]}" mir "${plain[@]}" --output "$out/crate.mir" "$testdir/src/main.rt"
+    "${runner[@]}" mir "${plain[@]}" --output "$out/crate.mir" "$source"
     "${runner[@]}" interpret "${plain[@]}" --output "$out/exit-status" "$out/crate.mir"
-    grep -Fx 'returned 7' "$out/exit-status"
+    grep -Fx "returned $expected" "$out/exit-status"
     "${runner[@]}" build --unproved "${plain[@]}" --output "$out/contract-exe" \
-        "$crate=$testdir/src/main.rt"
+        "$crate=$source"
     "$out/contract-exe" || status=$?
-    if [[ $status != 7 ]]; then
-        echo "Expected exit 7 from the unproved ARM64 build, got $status" >&2
+    if [[ $status != "$expected" ]]; then
+        echo "Expected exit $expected from the unproved ARM64 build, got $status" >&2
         exit 1
     fi
     echo "Verified MIR written to $out/main.mir"
 }
+
+if [[ -v RATTLE_ARM64_BYTE ]]; then
+    dir="$out/byte-$RATTLE_ARM64_BYTE"
+    check_program contract arm64_contract "$dir" "$RATTLE_ARM64_BYTE"
+    python3 tests/arm64_elf/machine.py --case literal --elf "$dir/contract-exe" \
+        --literal-mir "$dir/main.mir" --report "$dir/arm64-slice.json"
+    exit
+fi
 
 check_program contract arm64_contract "$out"
 if [[ ${RATTLE_ARM64_MACHINE:-0} == 1 ]]; then
