@@ -458,7 +458,13 @@ impl Lower<'_> {
                 self.a.emit(0xaa0a03e9);
             }
             Expr::Unary(op, t, x) => {
-                Self::require(t, dst)?;
+                let result = match op {
+                    58 if t.float() => Ty(200 + t.bits() as u16),
+                    59 if t.float() => Ty(1),
+                    58 | 59 => return Err("expected floating NaN operation".into()),
+                    _ => t,
+                };
+                Self::require(result, dst)?;
                 Self::require(self.arg(x, 9)?, t)?;
                 if op == 45 {
                     // black_box has no observable effect in this unoptimized backend.
@@ -491,9 +497,14 @@ impl Lower<'_> {
             Expr::Binary(op, mode, t, x, y) => {
                 Self::require(self.arg(x, 9)?, t)?;
                 let rhs = self.arg(y, 10)?;
-                if !matches!(op, 9 | 10 | 22 | 23) {
+                let t = if t.float() {
+                    t.common_float(rhs)?
+                } else if !matches!(op, 9 | 10 | 22 | 23) {
                     Self::require(rhs, t)?;
-                }
+                    t
+                } else {
+                    t
+                };
                 Self::require(
                     dst,
                     if (11..=16).contains(&op) {
@@ -518,10 +529,11 @@ impl Lower<'_> {
                 return self.wide(i, op, pair, args);
             }
             Expr::Fused(t, x, y, z) => {
-                Self::require(dst, t)?;
                 Self::require(self.arg(x, 9)?, t)?;
-                Self::require(self.arg(y, 10)?, t)?;
-                Self::require(self.arg(z, 11)?, t)?;
+                let t = t
+                    .common_float(self.arg(y, 10)?)?
+                    .common_float(self.arg(z, 11)?)?;
+                Self::require(dst, t)?;
                 fp::fused(self.a, self.trap, t)?;
             }
             Expr::Cast(kind, src, to, x) => {

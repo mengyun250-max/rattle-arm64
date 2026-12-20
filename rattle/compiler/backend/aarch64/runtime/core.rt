@@ -47,7 +47,13 @@ pub mod process {
 #[lang = "clone"]
 pub trait Clone { fn clone(&self) -> Self; }
 // Signatures adapted from library/core/src/intrinsics.rt (Anthropic PBC).
+#[lang = "maybe_nan"]
+pub struct MaybeNan<T>;
+
 pub mod intrinsics {
+    #[intrinsic = "choose_bits"]
+    #[lang = "choose_bits"]
+    pub fn choose_bits<From, To>(value: From) -> To;
     #[intrinsic = "overflowing_add"]
     pub fn overflowing_add<T, Pair>(left: T, right: T) -> Pair;
 

@@ -21,7 +21,16 @@ impl Ty {
         self.0 >= 100 && self.0 < 200
     }
     pub fn float(self) -> bool {
-        matches!(self.0, 232 | 264)
+        matches!(self.0, 232 | 264 | 632 | 664)
+    }
+    pub fn maybe_nan(self) -> bool {
+        matches!(self.0, 632 | 664)
+    }
+    pub fn common_float(self, other: Self) -> Res<Self> {
+        if !self.float() || !other.float() || self.bits() != other.bits() {
+            return Err("expected floating operands of the same width".into());
+        }
+        Ok(if self.maybe_nan() { self } else { other })
     }
     pub fn pointer(self) -> bool {
         matches!(self.0, 364 | 464)
@@ -229,8 +238,8 @@ impl Reader<'_> {
                     align: self.1.align(elem),
                 })
             }
-            t @ (0 | 1 | 8 | 16 | 32 | 64 | 108 | 116 | 132 | 164 | 232 | 264 | 364 | 464 | 500
-            | 999) => Ok(Ty(t as u16)),
+            t @ (0 | 1 | 8 | 16 | 32 | 64 | 108 | 116 | 132 | 164 | 232 | 264 | 632 | 664 | 364
+            | 464 | 500 | 999) => Ok(Ty(t as u16)),
             t => Err(format!("unsupported MIR type tag {t}")),
         }
     }
@@ -298,7 +307,7 @@ impl Reader<'_> {
     fn expr(&mut self) -> Res<Expr> {
         Ok(match self.n()? {
             1 => Expr::Use(self.arg()?),
-            t @ (2 | 3 | 13 | 14 | 23..=27 | 45 | 47..=52) => {
+            t @ (2 | 3 | 13 | 14 | 23..=27 | 45 | 47..=52 | 58 | 59) => {
                 Expr::Unary(t, self.ty()?, self.arg()?)
             }
             4 => Expr::Binary(self.n()?, self.n()?, self.ty()?, self.arg()?, self.arg()?),

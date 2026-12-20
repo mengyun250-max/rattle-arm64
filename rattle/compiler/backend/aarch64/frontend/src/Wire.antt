@@ -175,6 +175,11 @@ mod _ (ty : M.Ty → Words) (env : Environment) (callee : M.FunctionRef → Opti
   expr (M.address_of p) = 11 ∷ place p
   expr (M.intrinsic (M.system_call name) [ file, p, n ]) =
       12 ∷ system_tag name ∷ (arg file ++ arg p ++ arg n)
+  -- The language's panic reporter takes a pointer and a length.
+  expr (M.intrinsic (M.system_call name) [ p, n ]) = elim (compare "report" name) [
+    | Ordering.eq ↦ 12 ∷ 1 ∷ 1 ∷ 32 ∷ 2 ∷ (arg p ++ arg n)
+    | _ ↦ [ 904 ]
+  ]
   expr (M.intrinsic (M.system_call name) []) = [ 55, system_tag name ]
   expr (M.intrinsic (M.system_call name) [ value ]) = 56 ∷ system_tag name ∷ arg value
   expr (M.unary (M.abs M.strict) t a) = 13 ∷ (ty t ++ arg a)
@@ -231,6 +236,11 @@ mod _ (ty : M.Ty → Words) (env : Environment) (callee : M.FunctionRef → Opti
   expr (M.intrinsic (M.wide op pair) args) =
       57 ∷ wide op ∷ (ty pair ++ (length args ∷ flat_map arg args))
   expr (M.intrinsic _ _) = [ 904 ]
+  expr (M.choose_bits format a) = 58 ∷ (ty (M.maybe_nan format) ++ arg a)
+  expr (M.unary M.canonical t a) = 58 ∷ (ty t ++ arg a)
+  expr (M.unary M.is_nan t a) = 59 ∷ (ty t ++ arg a)
+  expr (M.size_from (M.known i)) = 8 ∷ ty (M.generic i)
+  expr (M.align_from (M.known i)) = 9 ∷ ty (M.generic i)
   expr (M.size_from _) = [ 905 ]
   expr (M.align_from _) = [ 906 ]
   expr (M.function_pointer _) = [ 907 ]

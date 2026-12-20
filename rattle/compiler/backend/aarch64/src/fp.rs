@@ -39,6 +39,25 @@ fn reject_nan(a: &mut Assembler, trap: Label, t: Ty) {
 }
 pub fn unary(a: &mut Assembler, trap: Label, t: Ty, op: u64) -> Res<()> {
     to_fp(a, t, 16, 9);
+    if op == 58 || op == 59 {
+        a.emit(0x1e302200 | width(t)); // fcmp v16,v16
+        if op == 59 {
+            a.emit(0x9a9f77e9); // cset x9,vs
+        } else {
+            // A MaybeNan NaN has no observable payload. At choose_bits,
+            // use the same quiet NaN as the canonical operation.
+            a.imm(
+                10,
+                if t.bits() == 64 {
+                    0x7ff8_0000_0000_0000
+                } else {
+                    0x7fc0_0000
+                },
+            );
+            a.emit(0x9a896149); // csel x9,x10,x9,vs
+        }
+        return Ok(());
+    }
     let instr = match op {
         2 => 0x1e214210,  // fneg
         13 => 0x1e20c210, // fabs
@@ -51,7 +70,7 @@ pub fn unary(a: &mut Assembler, trap: Label, t: Ty, op: u64) -> Res<()> {
         _ => return Err(format!("unsupported floating unary {op}")),
     };
     a.emit(instr | width(t));
-    if matches!(op, 14 | 23..=27) {
+    if !t.maybe_nan() && matches!(op, 14 | 23..=27) {
         reject_nan(a, trap, t);
     }
     from_fp(a, t, 9, 16);
@@ -65,7 +84,9 @@ pub fn fused(a: &mut Assembler, trap: Label, t: Ty) -> Res<()> {
     to_fp(a, t, 17, 10);
     to_fp(a, t, 18, 11);
     a.emit(0x1f114a10 | width(t)); // fmadd v16,v16,v17,v18
-    reject_nan(a, trap, t);
+    if !t.maybe_nan() {
+        reject_nan(a, trap, t);
+    }
     from_fp(a, t, 9, 16);
     Ok(())
 }
@@ -112,7 +133,7 @@ pub fn binary(a: &mut Assembler, trap: Label, t: Ty, op: u64, mode: u64) -> Res<
         20 => a.emit(0x1e314a10 | w), // maximum
         _ => return Err(format!("unsupported floating binary {op}")),
     }
-    if mode == 0 {
+    if mode == 0 && !t.maybe_nan() {
         reject_nan(a, trap, t);
     }
     from_fp(a, t, 9, 16);
@@ -132,7 +153,9 @@ pub fn convert(a: &mut Assembler, trap: Label, src: Ty, dst: Ty, kind: u64) -> R
             a.cond(EQ, trap);
         }
         to_fp(a, src, 16, 9);
-        reject_nan(a, trap, src);
+        if kind != 15 || !dst.maybe_nan() {
+            reject_nan(a, trap, src);
+        }
         if dst.float() {
             match (src.bits(), dst.bits()) {
                 (32, 64) => a.emit(0x1e22c210),
@@ -140,6 +163,11 @@ pub fn convert(a: &mut Assembler, trap: Label, src: Ty, dst: Ty, kind: u64) -> R
                 _ => {}
             }
             from_fp(a, dst, 9, 16);
+            // Rounding to MaybeNan permits every NaN, including one that
+            // raised IOC while the hardware changed its precision.
+            if kind == 15 && dst.maybe_nan() {
+                return Ok(());
+            }
         } else {
             let op = if dst.signed() { 0x9e380209 } else { 0x9e390209 };
             a.emit(op | width(src)); // fcvtzs or fcvtzu

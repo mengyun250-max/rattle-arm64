@@ -64,7 +64,11 @@ If you move the binary, set `RATTLE_A64_ROOT` to this directory.
 - Scalar f32 and f64 arithmetic, comparisons, exact numeric conversions,
   fused multiply-add, five rounding operations, sign copying, square root and
   mixed integer/floating-point function calls. See [geometry.rt](examples/geometry.rt).
-  Unsupported operators such as floating remainder are rejected.
+  [nan.rt](examples/nan.rt) covers MaybeNan in both precisions, including
+  square root, signed zero and choosing a quiet NaN representation. Strict
+  arithmetic on plain floats still traps on NaN. The panic reporter writes
+  to file descriptor 2 before the normal abort. Unsupported operators such
+  as floating remainder are rejected.
 - Integer, boolean and pointer atomic loads, stores, swaps and compare-exchanges,
   plus wrapping atomic addition for integers. Uses acquire/release and exclusive
   loads and stores with barriers for sequential consistency. Only single-thread
