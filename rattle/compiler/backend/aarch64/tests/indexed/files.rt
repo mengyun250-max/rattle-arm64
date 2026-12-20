@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: Apache-2.0
+// Run from an empty private directory. See tests/files.sh.
+#![dialect(Rust)]
+use std::fs;
+use std::os::unix::fs::MetadataExt;
+
+fn main() -> u8 {
+    if fs::create_dir("scratch").is_err() { return 1; }
+    if fs::write("scratch/start", b"Rattle\x00ARM64").is_err() { return 2; }
+    let by_path = match fs::metadata("scratch/start") {
+        Ok(info) => info,
+        Err(_) => return 3,
+    };
+    if !by_path.is_file() || by_path.len() != 12 || by_path.nlink() != 1 { return 4; }
+    let by_fd = match fs::File::open("scratch/start") {
+        Ok(file) => match file.metadata() {
+            Ok(info) => info,
+            Err(_) => return 5,
+        },
+        Err(_) => return 6,
+    };
+    if by_fd.ino() != by_path.ino() || by_fd.mode() != by_path.mode() { return 7; }
+    if by_fd.uid() != by_path.uid() || by_fd.gid() != by_path.gid() { return 8; }
+    if fs::rename("scratch/start", "scratch/end").is_err() { return 9; }
+    let bytes = match fs::read("scratch/end") {
+        Ok(data) => data,
+        Err(_) => return 10,
+    };
+    if bytes.len() != 12 || bytes[6] != 0 || bytes[11] != b'4' { return 11; }
+    if fs::remove_file("scratch/end").is_err() { return 12; }
+    if fs::metadata("scratch/end").is_ok() { return 13; }
+    if fs::remove_dir("scratch").is_err() { return 14; }
+    0
+}

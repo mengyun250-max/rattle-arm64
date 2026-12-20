@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: Apache-2.0
+// Compare the std and native ABIs on the same file. The harness creates
+// the fixtures in a private working directory. Writes stay in scratch/.
+use core::linux::{openat, newfstatat, close};
+
+use core::{std_open, std_path, std_fd, raw_fd};
+
+use core::{mkdir, rmdir, unlink, linkat, renameat2, ftruncate, lseek, pread64, pwrite64};
+
+const CWD: u32 = 4294967196;
+
+fn main() -> u8 {
+    let path = b"data\0" as *const [u8; 5] as *const u8;
+    let link = b"alias\0" as *const [u8; 6] as *const u8;
+    let dir = b".\0" as *const [u8; 2] as *const u8;
+    let mut raw = [0u8; 144];
+    let mut mapped = [0u8; 144];
+    let mut second = [0u8; 144];
+    unsafe {
+        if newfstatat(CWD, path, &mut raw[0], 0, 5) != 0 { return 1; }
+        if std_path(CWD, path, &mut mapped[0], 0, 5) != 0 { return 2; }
+        let file = std_open(CWD, path, 0, 0, 5);
+        if file < 0 { return 3; }
+        if std_fd(file as u32, &mut second[0]) != 0 { return 4; }
+        if raw_fd(file as u32, &mut raw[0]) != 0 { return 5; }
+        if close(file as u32) != 0 { return 6; }
+        if std_open(CWD, path, 65536, 0, 5) != -20 { return 7; } // ENOTDIR
+        if std_open(CWD, link, 131072, 0, 6) != -40 { return 8; } // ELOOP
+        if openat(CWD, link, 32768, 0, 6) != -40 { return 9; }
+        let handle = std_open(CWD, dir, 196608, 0, 2);
+        if handle < 0 { return 10; }
+        if close(handle as u32) != 0 { return 11; }
+    }
+    let mut i = 0usize;
+    while i < 120 {
+        if mapped[i] != second[i] { return 12; }
+        let j = if i < 16 { i }
+            else if i < 20 { i + 4 } else if i < 24 { 144 }
+            else if i < 28 { i - 8 } else if i < 36 { i - 4 }
+            else if i < 40 { 144 } else if i < 48 { i - 8 }
+            else if i >= 60 && i < 64 { 144 } else { i };
+        if j == 144 {
+            if mapped[i] != 0 { return 13; }
+        } else if mapped[i] != raw[j] { return 14; }
+        i += 1;
+    }
+    let mut error = [165u8; 144];
+    if unsafe { std_fd(4294967295, &mut error[0]) } != -9 { return 15; }
+    i = 0;
+    while i < 144 {
+        if error[i] != 165 { return 16; }
+        i += 1;
+    }
+    file_calls()
+}
+
+fn file_calls() -> u8 {
+    let dir = b"scratch\0" as *const [u8; 8] as *const u8;
+    let a = b"scratch/a\0" as *const [u8; 10] as *const u8;
+    let b = b"scratch/b\0" as *const [u8; 10] as *const u8;
+    let c = b"scratch/c\0" as *const [u8; 10] as *const u8;
+    unsafe {
+        if mkdir(dir, 448, 8) != 0 { return 17; }
+        let file = std_open(CWD, a, 194, 384, 10); // O_CREAT | O_EXCL | O_RDWR
+        if file < 0 { return 18; }
+        let fd = file as u32;
+        let mut buf = [0u8; 8];
+        let payload = b"\x01\x00\xff" as *const [u8; 3] as *const u8;
+        if pwrite64(fd, payload, 3, 3) != 3 { return 19; }
+        if lseek(fd, 0, 1) != 0 || lseek(fd, 0, 2) != 6 { return 20; }
+        if pread64(fd, &mut buf[0], 8, 0) != 6 { return 21; }
+        if buf[2] != 0 || buf[3] != 1 || buf[4] != 0 || buf[5] != 255 { return 22; }
+        if lseek(fd, 0, 1) != 6 { return 23; }
+        if ftruncate(fd, 2) != 0 || lseek(fd, 0, 2) != 2 { return 24; }
+        if core::fsync(fd) != 0 || core::fdatasync(fd) != 0 { return 25; }
+        if close(fd) != 0 { return 26; }
+        if linkat(CWD, a, CWD, b, 0, 10, 10) != 0 { return 27; }
+        if renameat2(CWD, b, CWD, c, 0, 10, 10) != 0 { return 28; }
+        if unlink(a, 10) != 0 || unlink(c, 10) != 0 { return 29; }
+        if rmdir(dir, 8) != 0 { return 30; }
+    }
+    0
+}

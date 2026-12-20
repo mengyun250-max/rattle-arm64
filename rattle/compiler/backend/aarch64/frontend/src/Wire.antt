@@ -131,6 +131,30 @@ mod _ (ty : M.Ty → Words) (env : Environment) (callee : M.FunctionRef → Opti
       if spells "newfstatat" (text name) then 18 else
       if spells "getdents64" (text name) then 19 else
       if spells "pipe2" (text name) then 20 else
+      if spells "std_openat" (text name) then 21 else
+      if spells "std_newfstatat" (text name) then 22 else
+      if spells "std_fstat" (text name) then 23 else
+      if spells "statx" (text name) then 24 else
+      if spells "renameat2" (text name) then 25 else
+      if spells "lseek" (text name) then 26 else
+      if spells "pread64" (text name) then 27 else
+      if spells "pwrite64" (text name) then 28 else
+      if spells "ftruncate" (text name) then 29 else
+      if spells "fsync" (text name) then 30 else
+      if spells "fdatasync" (text name) then 31 else
+      if spells "fstat" (text name) then 32 else
+      if spells "getcwd" (text name) then 33 else
+      if spells "readlinkat" (text name) then 34 else
+      if spells "linkat" (text name) then 35 else
+      if spells "symlinkat" (text name) then 36 else
+      if spells "fchmodat" (text name) then 37 else
+      if spells "flock" (text name) then 38 else
+      if spells "copy_file_range" (text name) then 39 else
+      if spells "utimensat" (text name) then 40 else
+      if spells "faccessat" (text name) then 41 else
+      if spells "fchdir" (text name) then 42 else
+      if spells "fchown" (text name) then 43 else
+      if spells "fchownat" (text name) then 44 else
       elim (compare "write" name) [
     | Ordering.eq ↦ 1
     | _ ↦ elim (compare "read" name) [
@@ -198,7 +222,9 @@ mod _ (ty : M.Ty → Words) (env : Environment) (callee : M.FunctionRef → Opti
   ]
   expr (M.intrinsic (M.system_call name) []) =
       let nr = system_tag name in if nr < 8 then [ 55, nr ] else [ 65, nr, 0 ]
-  expr (M.intrinsic (M.system_call name) [ value ]) = 56 ∷ system_tag name ∷ arg value
+  expr (M.intrinsic (M.system_call name) [ value ]) =
+      let nr = system_tag name in
+      if nr < 8 then 56 ∷ nr ∷ arg value else 65 ∷ nr ∷ 1 ∷ arg value
   expr (M.intrinsic (M.system_call name) args) =
       65 ∷ system_tag name ∷ length args ∷ flat_map arg args
   expr (M.unary (M.abs M.strict) t a) = 13 ∷ (ty t ++ arg a)

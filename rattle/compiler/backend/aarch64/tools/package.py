@@ -114,6 +114,7 @@ if args.core_index:
         optional.append("  ./bin/rattle-native --unproved --std examples/indexed/stdout.rt -o ./native-stdout")
         optional.append('  ./native-stdout; echo "$?"  # Rattle std on ARM64 and 20')
         optional.append("  # --std uses the bundled AnTT worker and needs no Python or writable cache.")
+        optional.append("  (cd rattle/compiler/backend/aarch64 && bash tests/files.sh ../../../../bin/rattle-native)")
     add("core-index/crates.txt", ("\n".join(crates) + "\n").encode())
     sources = list(crates)
     examples = ["layout.rt", "options.rt"]

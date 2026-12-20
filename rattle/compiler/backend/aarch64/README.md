@@ -146,6 +146,8 @@ ELF 程序。请只编译可信源码，并显式传入 `--unproved`。目前可
 两条路径都可以复用发行包内已计算的标准库条目。请将整个发行包视作可信输入。
 0.12 支持混合参数的栈传递。0.13 支持值和引用参数中的 `impl Trait`，
 以及非泛型同步函数直接返回的 `impl Trait`。调用处只暴露声明的约束。
+0.14 已通过 `std::fs` 的文件与目录创建、读写、属性读取、改名及删除测试。
+使用此版本的标准库时，请用新版 `tools/compact_index.py` 重建索引或使用随包索引。
 该入口仍使用上游 AnTT 前端。`bin/rattle-aarch64` 保留 Rust 后端和更多选项。
 完整标准库、完整编译器自举和 ARM 机器码证明仍待完成。
 
@@ -316,6 +318,43 @@ source files passed to the driver, including extra `--crate` arguments.
 The application layout checks still run in either mode. This helps
 when the reference checker cannot decide a generic constraint in a
 library such as `alloc::vec::Vec`'s implementation of `Extend`.
+
+### File operations on Linux AArch64
+
+From 0.14, use the matching bundled index or regenerate it with
+[compact_index.py](tools/compact_index.py). The indexer checks the resolved
+paths, attributes and body kinds of nine declarations in `std::intrinsics`
+and `std::os::linux::raw`. These use the pinned library's x86-64 open flags
+and 144-byte stat buffers. The port remaps the four architecture-specific
+flag bits and rearranges fields in place after a successful kernel call.
+`statx` has a common layout. The compiler's separate minimal core still
+uses the [AArch64 flags](https://github.com/torvalds/linux/blob/master/arch/arm64/include/uapi/asm/fcntl.h)
+and [kernel stat layout](https://github.com/torvalds/linux/blob/master/include/uapi/asm-generic/stat.h).
+An older std index lacks the distinction between these interfaces.
+
+[Linux.antt](frontend/src/Linux.antt) translates legacy path operations
+to their directory-relative equivalents. The extra path lengths in
+`linkat` and `renameat2` belong to the reference signatures. The kernel
+receives five arguments. The wire numbers are internal, independent of the
+[Linux call numbers](https://github.com/torvalds/linux/blob/master/include/uapi/asm-generic/unistd.h).
+The compiler does not enforce syscall preconditions, buffer lengths or path
+confinement. Run trusted programs in private working directories.
+
+The following checks create their own temporary fixtures. Run them in this
+directory with a version-matched ARM64 bundle on a filesystem that supports
+symbolic and hard links.
+
+    bash tests/linux-stat.sh "$bundle/bin/rattle-aarch64" "$bundle/bin/rattle-a64-seed"
+    bash tests/files.sh "$bundle/bin/rattle-native"
+
+The first runs both backends on the same MIR and checks raw and translated
+status fields, flag behavior, failure paths, position-independent file I/O,
+truncation, synchronization and link operations. The second builds a
+[std::fs application](tests/indexed/files.rt) that creates a directory,
+writes a binary payload, compares metadata by path and descriptor, renames
+the file, reads it back, removes it, checks the error and cleans up. It
+takes longer because it uses the standard library. Other filesystem
+and operating system APIs may still be missing or target-specific.
 
 ### Upstream application checks
 

@@ -6,7 +6,7 @@ from RattleDenotation.Program use Program
 use RattleLanguage.Syntax as M
 from RattleReference.Names.Items use Item, Items, a_function, attribute, item, missing
 from RattleReference.Prelude use
-    List, Option, String, [], is_some, length, none, some, spells, if◌then◌else◌, ◌<◌, ◌∷◌
+    List, Option, String, Text, map, numbered, [], is_some, length, none, some, spells, if◌then◌else◌, ◌<◌, ◌∷◌
 
 abbrev system : String → List M.Ty → List M.Operand → M.Function
 system name parameters args =
@@ -20,32 +20,103 @@ system name parameters args =
             (M.seq (M.return (M.copy dst)) M.skip);
     }
 
-abbrev vectored : String → M.Function
-vectored name =
-    system name [ M.int M.u32, M.raw_pointer, M.usize ] [ M.copy 0, M.copy 1, M.copy 2 ]
+abbrev u : M.Ty
+u = M.int M.u32
+abbrev ptr : M.Ty
+ptr = M.raw_pointer
+
+abbrev direct : String → List M.Ty → Option M.Function
+direct name parameters =
+    some (system name parameters (map (λ entry. M.copy entry.0) (numbered parameters)))
+
+-- ARM64 only offers the directory-relative forms of these operations.
+-- Keep path lengths required by the reference interface.
+abbrev relative : Text → Option M.Function
+relative name =
+    let cwd = M.constant u 4294967196 in  -- AT_FDCWD = -100 as u32
+    let zero = M.constant u 0 in
+    let removedir = M.constant u 512 in
+    let nofollow = M.constant u 256 in
+    if spells "mkdir" name then some (system "mkdirat" [ ptr, u, M.usize ]
+        [ cwd, M.copy 0, M.copy 1, M.copy 2 ]) else
+    if spells "rmdir" name then some (system "unlinkat" [ ptr, M.usize ]
+        [ cwd, M.copy 0, removedir, M.copy 1 ]) else
+    if spells "unlink" name then some (system "unlinkat" [ ptr, M.usize ]
+        [ cwd, M.copy 0, zero, M.copy 1 ]) else
+    if spells "rename" name then some (system "renameat" [ ptr, ptr, M.usize, M.usize ]
+        [ cwd, M.copy 0, cwd, M.copy 1, M.copy 2, M.copy 3 ]) else
+    if spells "chmod" name then some (system "fchmodat" [ ptr, u, M.usize ]
+        [ cwd, M.copy 0, M.copy 1, M.copy 2 ]) else
+    if spells "access" name then some (system "faccessat" [ ptr, u, M.usize ]
+        [ cwd, M.copy 0, M.copy 1, M.copy 2 ]) else
+    if spells "readlink" name then some (system "readlinkat" [ ptr, ptr, u, M.usize ]
+        [ cwd, M.copy 0, M.copy 1, M.copy 2, M.copy 3 ]) else
+    if spells "link" name then some (system "linkat" [ ptr, ptr, M.usize, M.usize ]
+        [ cwd, M.copy 0, cwd, M.copy 1, zero, M.copy 2, M.copy 3 ]) else
+    if spells "symlink" name then some (system "symlinkat" [ ptr, ptr, M.usize, M.usize ]
+        [ M.copy 0, cwd, M.copy 1, M.copy 2, M.copy 3 ]) else
+    if spells "std_stat" name then some (system "std_newfstatat" [ ptr, ptr, M.usize ]
+        [ cwd, M.copy 0, M.copy 1, zero, M.copy 2 ]) else
+    if spells "std_lstat" name then some (system "std_newfstatat" [ ptr, ptr, M.usize ]
+        [ cwd, M.copy 0, M.copy 1, nofollow, M.copy 2 ]) else
+    if spells "std_open" name then some (system "std_openat" [ ptr, u, u, M.usize ]
+        [ cwd, M.copy 0, M.copy 1, M.copy 2, M.copy 3 ]) else
+    if spells "chown" name then some (system "fchownat" [ ptr, u, u, M.usize ]
+        [ cwd, M.copy 0, M.copy 1, M.copy 2, zero, M.copy 3 ]) else
+    if spells "lchown" name then some (system "fchownat" [ ptr, u, u, M.usize ]
+        [ cwd, M.copy 0, M.copy 1, M.copy 2, nofollow, M.copy 3 ]) else
+    none
+
+abbrev operation : Text → Option M.Function
+operation name =
+    if spells "getpid" name then direct "getpid" [] else
+    if spells "readv" name then direct "readv" [ u, ptr, M.usize ] else
+    if spells "writev" name then direct "writev" [ u, ptr, M.usize ] else
+    if spells "openat" name then direct "openat" [ u, ptr, u, u, M.usize ] else
+    if spells "mkdirat" name then direct "mkdirat" [ u, ptr, u, M.usize ] else
+    if spells "unlinkat" name then direct "unlinkat" [ u, ptr, u, M.usize ] else
+    if spells "renameat" name then direct "renameat" [ u, ptr, u, ptr, M.usize, M.usize ] else
+    if spells "fchmod" name then direct "fchmod" [ u, u ] else
+    if spells "dup3" name then direct "dup3" [ u, u, u ] else
+    if spells "chdir" name then direct "chdir" [ ptr, M.usize ] else
+    if spells "fork" name then direct "fork" [] else
+    if spells "execve" name then direct "execve" [ ptr, ptr, ptr ] else
+    if spells "wait4" name then direct "wait4" [ u, ptr, u, ptr ] else
+    if spells "newfstatat" name then direct "newfstatat" [ u, ptr, ptr, u, M.usize ] else
+    if spells "getdents64" name then direct "getdents64" [ u, ptr, u ] else
+    if spells "pipe2" name then direct "pipe2" [ ptr, u ] else
+    if spells "std_openat" name then direct "std_openat" [ u, ptr, u, u, M.usize ] else
+    if spells "std_newfstatat" name then direct "std_newfstatat" [ u, ptr, ptr, u, M.usize ] else
+    if spells "std_fstat" name then direct "std_fstat" [ u, ptr ] else
+    if spells "statx" name then direct "statx" [ u, ptr, u, u, ptr, M.usize ] else
+    if spells "renameat2" name then direct "renameat2" [ u, ptr, u, ptr, u, M.usize, M.usize ] else
+    if spells "lseek" name then direct "lseek" [ u, M.usize, u ] else
+    if spells "pread64" name then direct "pread64" [ u, ptr, M.usize, M.usize ] else
+    if spells "pwrite64" name then direct "pwrite64" [ u, ptr, M.usize, M.usize ] else
+    if spells "ftruncate" name then direct "ftruncate" [ u, M.usize ] else
+    if spells "fsync" name then direct "fsync" [ u ] else
+    if spells "fdatasync" name then direct "fdatasync" [ u ] else
+    if spells "fstat" name then direct "fstat" [ u, ptr ] else
+    if spells "getcwd" name then direct "getcwd" [ ptr, M.usize ] else
+    if spells "readlinkat" name then direct "readlinkat" [ u, ptr, ptr, u, M.usize ] else
+    if spells "linkat" name then direct "linkat" [ u, ptr, u, ptr, u, M.usize, M.usize ] else
+    if spells "symlinkat" name then direct "symlinkat" [ ptr, u, ptr, M.usize, M.usize ] else
+    if spells "fchmodat" name then direct "fchmodat" [ u, ptr, u, M.usize ] else
+    if spells "flock" name then direct "flock" [ u, u ] else
+    if spells "copy_file_range" name then direct "copy_file_range" [ u, ptr, u, ptr, M.usize, u ] else
+    if spells "utimensat" name then direct "utimensat" [ u, ptr, ptr, u, M.usize ] else
+    if spells "faccessat" name then direct "faccessat" [ u, ptr, u, M.usize ] else
+    if spells "fchdir" name then direct "fchdir" [ u ] else
+    if spells "fchown" name then direct "fchown" [ u, u, u ] else
+    if spells "fchownat" name then direct "fchownat" [ u, ptr, u, u, u, M.usize ] else
+    relative name
 
 abbrev pub native : Item → Option M.Function
 native it = if is_some (attribute it "refused") then none else
     elim it.kind [
       | a_function f ↦ elim f.body [
         | missing ↦ elim (attribute it "system_call") [
-          | some name ↦
-            if spells "getpid" name then some (system "getpid" [] []) else
-            if spells "readv" name then some (vectored "readv") else
-            if spells "writev" name then some (vectored "writev") else
-            if spells "openat" name then some (system "openat" [ M.int M.u32, M.raw_pointer, M.int M.u32, M.int M.u32, M.usize ] [ M.copy 0, M.copy 1, M.copy 2, M.copy 3, M.copy 4 ]) else
-            if spells "mkdirat" name then some (system "mkdirat" [ M.int M.u32, M.raw_pointer, M.int M.u32, M.usize ] [ M.copy 0, M.copy 1, M.copy 2, M.copy 3 ]) else
-            if spells "unlinkat" name then some (system "unlinkat" [ M.int M.u32, M.raw_pointer, M.int M.u32, M.usize ] [ M.copy 0, M.copy 1, M.copy 2, M.copy 3 ]) else
-            if spells "renameat" name then some (system "renameat" [ M.int M.u32, M.raw_pointer, M.int M.u32, M.raw_pointer, M.usize, M.usize ] [ M.copy 0, M.copy 1, M.copy 2, M.copy 3, M.copy 4, M.copy 5 ]) else
-            if spells "fchmod" name then some (system "fchmod" [ M.int M.u32, M.int M.u32 ] [ M.copy 0, M.copy 1 ]) else
-            if spells "dup3" name then some (system "dup3" [ M.int M.u32, M.int M.u32, M.int M.u32 ] [ M.copy 0, M.copy 1, M.copy 2 ]) else
-            if spells "chdir" name then some (system "chdir" [ M.raw_pointer, M.usize ] [ M.copy 0, M.copy 1 ]) else
-            if spells "fork" name then some (system "fork" [] []) else
-            if spells "execve" name then some (system "execve" [ M.raw_pointer, M.raw_pointer, M.raw_pointer ] [ M.copy 0, M.copy 1, M.copy 2 ]) else
-            if spells "wait4" name then some (system "wait4" [ M.int M.u32, M.raw_pointer, M.int M.u32, M.raw_pointer ] [ M.copy 0, M.copy 1, M.copy 2, M.copy 3 ]) else
-            if spells "newfstatat" name then some (system "newfstatat" [ M.int M.u32, M.raw_pointer, M.raw_pointer, M.int M.u32, M.usize ] [ M.copy 0, M.copy 1, M.copy 2, M.copy 3, M.copy 4 ]) else
-            if spells "getdents64" name then some (system "getdents64" [ M.int M.u32, M.raw_pointer, M.int M.u32 ] [ M.copy 0, M.copy 1, M.copy 2 ]) else
-            if spells "pipe2" name then some (system "pipe2" [ M.raw_pointer, M.int M.u32 ] [ M.copy 0, M.copy 1 ]) else none
+          | some name ↦ operation name
           | _ ↦ none
         ]
         | _ ↦ none

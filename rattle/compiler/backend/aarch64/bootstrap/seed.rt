@@ -1644,7 +1644,8 @@ fn linux_op(p: *mut u8) {
     let id = next(p);
     let count = next(p);
     let mut i = 0usize;
-    if count > 6 { fail(p, 99, count); }
+    // renameat2 and linkat add two lengths to the five kernel arguments.
+    if count > 6 && ((id != 25 && id != 35) || count != 7) { fail(p, 99, count); }
     while i < count { arg(p, i); i += 1; }
     if id == 8 && count == 5 { syscall(p, 56); } // openat
     else if id == 9 && count == 4 { syscall(p, 34); } // mkdirat
@@ -1666,6 +1667,58 @@ fn linux_op(p: *mut u8) {
     else if id == 18 && count == 5 { syscall(p, 79); } // newfstatat
     else if id == 19 && count == 3 { syscall(p, 61); } // getdents64
     else if id == 20 && count == 2 { syscall(p, 59); } // pipe2
+    else if id == 21 && count == 5 { // std_openat
+        // Exchange the two architecture-specific two-bit flag groups.
+        emit(p, 0x530e444a); // ubfx w10, w2, #14, #4
+        emit(p, 0x531e754b); // lsl w11, w10, #2
+        emit(p, 0x2a4a096a); // orr w10, w11, w10, lsr #2
+        emit(p, 0x33120d42); // bfi w2, w10, #14, #4
+        syscall(p, 56);
+    }
+    else if (id == 22 && count == 5) || (id == 23 && count == 2) {
+        // Indexed std expects a 144-byte x86-64 status buffer.
+        if id == 22 {
+            syscall(p, 79); // std_newfstatat
+            emit(p, 0xaa0203ea); // mov x10, x2
+        } else {
+            syscall(p, 80); // std_fstat
+            emit(p, 0xaa0103ea); // mov x10, x1
+        }
+        emit(p, 0xb50001a9); // cbnz x9, +52 (leave the buffer alone on error)
+        emit(p, 0xb940114b); // ldr w11, [x10, #16] mode
+        emit(p, 0xb940154c); // ldr w12, [x10, #20] nlink
+        emit(p, 0xb940194d); // ldr w13, [x10, #24] uid
+        emit(p, 0xb9401d4e); // ldr w14, [x10, #28] gid
+        emit(p, 0xf940114f); // ldr x15, [x10, #32] rdev
+        emit(p, 0xf900094c); // str x12, [x10, #16] nlink widened
+        emit(p, 0xb900194b); // str w11, [x10, #24] mode
+        emit(p, 0xb9001d4d); // str w13, [x10, #28] uid
+        emit(p, 0xf900114e); // str x14, [x10, #32] gid and zero padding
+        emit(p, 0xf900154f); // str x15, [x10, #40] rdev
+        emit(p, 0xb940394b); // ldr w11, [x10, #56] blksize
+        emit(p, 0xf9001d4b); // str x11, [x10, #56] blksize widened
+    }
+    else if id == 24 && count == 6 { syscall(p, 291); } // statx
+    else if id == 25 && count == 7 { syscall(p, 276); } // renameat2
+    else if id == 26 && count == 3 { syscall(p, 62); } // lseek
+    else if id == 27 && count == 4 { syscall(p, 67); } // pread64
+    else if id == 28 && count == 4 { syscall(p, 68); } // pwrite64
+    else if id == 29 && count == 2 { syscall(p, 46); } // ftruncate
+    else if id == 30 && count == 1 { syscall(p, 82); } // fsync
+    else if id == 31 && count == 1 { syscall(p, 83); } // fdatasync
+    else if id == 32 && count == 2 { syscall(p, 80); } // fstat
+    else if id == 33 && count == 2 { syscall(p, 17); } // getcwd
+    else if id == 34 && count == 5 { syscall(p, 78); } // readlinkat
+    else if id == 35 && count == 7 { syscall(p, 37); } // linkat
+    else if id == 36 && count == 5 { syscall(p, 36); } // symlinkat
+    else if id == 37 && count == 4 { syscall(p, 53); } // fchmodat
+    else if id == 38 && count == 2 { syscall(p, 32); } // flock
+    else if id == 39 && count == 6 { syscall(p, 285); } // copy_file_range
+    else if id == 40 && count == 5 { syscall(p, 88); } // utimensat
+    else if id == 41 && count == 4 { syscall(p, 48); } // faccessat
+    else if id == 42 && count == 1 { syscall(p, 50); } // fchdir
+    else if id == 43 && count == 3 { syscall(p, 55); } // fchown
+    else if id == 44 && count == 6 { syscall(p, 54); } // fchownat
     else { fail(p, 28, id); }
 }
 

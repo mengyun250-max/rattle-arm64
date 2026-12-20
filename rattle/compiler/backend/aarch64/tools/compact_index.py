@@ -42,26 +42,54 @@ def read_crate(stage, start):
     return header, table, indexes[:-1], int(count[1])
 
 
-def target_std(table, root):
-    """Set the target string in both forms of std::env::consts::ARCH.
-
-    The pinned release has no target option and stores this string in
-    env.rt. Preserve the original sources and x86 index. Check the whole
-    item path and expected AST before adapting the AArch64 index.
-    """
+def std_path(table, root, path):
+    """Identify one definition in the resolved std module hierarchy."""
     parent = root
-    for name in ["std", "env", "consts", "ARCH"]:
+    for name in path.split("::"):
         pattern = (r'record \{id = (\d+); name = text "' + name +
                    r'" \+\+ \[\]; parent = ' + str(parent) + '; crate = ' + str(root) + ';')
         matches = list(re.finditer(pattern, table))
         if len(matches) != 1:
-            raise SystemExit(f"expected one std::env::consts::ARCH component: {name}")
+            raise SystemExit(f"expected one {path} component: {name}")
         found, = matches
         parent = int(found[1])
     begin = found.start()
     end = table.find('record {id = ', begin + 1)
-    if end < 0:
-        end = len(table)
+    return begin, end if end >= 0 else len(table)
+
+
+def target_linux(table, root):
+    """Route only the std declarations with an x86-specific ABI.
+
+    Both std::intrinsics and std::os::linux::raw call the same underlying
+    kernel. Their callers expect a 144-byte struct stat and x86 flag bits.
+    Raw calls in the compiler's separate core runtime remain native.
+    """
+    edits = []
+    for module in ("std::intrinsics", "std::os::linux::raw"):
+        names = ["openat", "fstat", "newfstatat"]
+        if module == "std::os::linux::raw":
+            names.extend(["open", "stat", "lstat"])
+        for name in names:
+            path = f"{module}::{name}"
+            begin, end = std_path(table, root, path)
+            item = table[begin:end]
+            key = '(text "system_call" ++ [], '
+            value = f'{ord(name[0])} ∷ text "{name[1:]}" ++ [])'
+            if (item.count(key + value) != 1 or "Items.a_function " not in item
+                    or "body = RattleReference.Names.Items.missing" not in item):
+                raise SystemExit(f"inspect the declaration and signature of {path}")
+            replacement = key + f'text "std_{name}" ++ [])'
+            edits.append((begin, end, item.replace(key + value, replacement)))
+    for begin, end, changed in sorted(edits, reverse=True):
+        table = table[:begin] + changed + table[end:]
+    return table
+
+
+def target_std(table, root):
+    """Adapt the std index without changing the pinned library sources."""
+    table = target_linux(table, root)
+    begin, end = std_path(table, root, "std::env::consts::ARCH")
     it = table[begin:end]
     literal = r'A.literal (text "\"x86_64\"" ++ [])'
     if it.count(literal) != 2 or "Items.a_constant " not in it:

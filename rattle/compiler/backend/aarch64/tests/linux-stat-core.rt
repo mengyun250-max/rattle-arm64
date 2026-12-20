@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: Apache-2.0
+// Test-only declarations, appended to a private core module.
+#[system_call = "std_openat"]
+pub unsafe fn std_open(dir: u32, name: *const u8, flags: u32, mode: u32, len: usize) -> isize;
+#[system_call = "std_newfstatat"]
+pub unsafe fn std_path(dir: u32, name: *const u8, buf: *mut u8, flags: u32, len: usize) -> isize;
+#[system_call = "std_fstat"]
+pub unsafe fn std_fd(file: u32, buf: *mut u8) -> isize;
+#[system_call = "fstat"]
+pub unsafe fn raw_fd(file: u32, buf: *mut u8) -> isize;
+
+
+#[system_call = "mkdir"]
+pub unsafe fn mkdir(path: *const u8, mode: u32, n: usize) -> isize;
+#[system_call = "rmdir"]
+pub unsafe fn rmdir(path: *const u8, n: usize) -> isize;
+#[system_call = "unlink"]
+pub unsafe fn unlink(path: *const u8, n: usize) -> isize;
+#[system_call = "linkat"]
+pub unsafe fn linkat(left: u32, from: *const u8, right: u32, to: *const u8, flags: u32, n: usize, m: usize) -> isize;
+#[system_call = "renameat2"]
+pub unsafe fn renameat2(left: u32, from: *const u8, right: u32, to: *const u8, flags: u32, n: usize, m: usize) -> isize;
+#[system_call = "ftruncate"]
+pub unsafe fn ftruncate(file: u32, n: usize) -> isize;
+#[system_call = "lseek"]
+pub unsafe fn lseek(file: u32, offset: usize, origin: u32) -> isize;
+#[system_call = "pread64"]
+pub unsafe fn pread64(file: u32, p: *mut u8, n: usize, pos: usize) -> isize;
+#[system_call = "pwrite64"]
+pub unsafe fn pwrite64(file: u32, p: *const u8, n: usize, pos: usize) -> isize;
+#[system_call = "fsync"]
+pub unsafe fn fsync(file: u32) -> isize;
+#[system_call = "fdatasync"]
+pub unsafe fn fdatasync(file: u32) -> isize;

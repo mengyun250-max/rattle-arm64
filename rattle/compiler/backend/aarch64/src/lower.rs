@@ -526,19 +526,43 @@ impl Lower<'_> {
                 // Each wire ID has a fixed signature. The kernel ignores the
                 // trailing lengths for NUL-terminated strings on this target.
                 let (number, params): (u64, &[u16]) = match call {
-                    8 => (56, &[32, 364, 32, 32, 64]),       // openat
-                    9 => (34, &[32, 364, 32, 64]),           // mkdirat
-                    10 => (35, &[32, 364, 32, 64]),          // unlinkat
-                    11 => (38, &[32, 364, 32, 364, 64, 64]), // renameat
-                    12 => (52, &[32, 32]),                   // fchmod
-                    13 => (24, &[32, 32, 32]),               // dup3
-                    14 => (49, &[364, 64]),                  // chdir
-                    15 => (220, &[]),                        // fork
-                    16 => (221, &[364, 364, 364]),           // execve
-                    17 => (260, &[32, 364, 32, 364]),        // wait4
-                    18 => (79, &[32, 364, 364, 32, 64]),     // newfstatat
-                    19 => (61, &[32, 364, 32]),              // getdents64
-                    20 => (59, &[364, 32]),                  // pipe2
+                    8 => (56, &[32, 364, 32, 32, 64]),            // openat
+                    9 => (34, &[32, 364, 32, 64]),                // mkdirat
+                    10 => (35, &[32, 364, 32, 64]),               // unlinkat
+                    11 => (38, &[32, 364, 32, 364, 64, 64]),      // renameat
+                    12 => (52, &[32, 32]),                        // fchmod
+                    13 => (24, &[32, 32, 32]),                    // dup3
+                    14 => (49, &[364, 64]),                       // chdir
+                    15 => (220, &[]),                             // fork
+                    16 => (221, &[364, 364, 364]),                // execve
+                    17 => (260, &[32, 364, 32, 364]),             // wait4
+                    18 => (79, &[32, 364, 364, 32, 64]),          // newfstatat
+                    19 => (61, &[32, 364, 32]),                   // getdents64
+                    20 => (59, &[364, 32]),                       // pipe2
+                    21 => (56, &[32, 364, 32, 32, 64]),           // std_openat
+                    22 => (79, &[32, 364, 364, 32, 64]),          // std_newfstatat
+                    23 => (80, &[32, 364]),                       // std_fstat
+                    24 => (291, &[32, 364, 32, 32, 364, 64]),     // statx
+                    25 => (276, &[32, 364, 32, 364, 32, 64, 64]), // renameat2
+                    26 => (62, &[32, 64, 32]),                    // lseek
+                    27 => (67, &[32, 364, 64, 64]),               // pread64
+                    28 => (68, &[32, 364, 64, 64]),               // pwrite64
+                    29 => (46, &[32, 64]),                        // ftruncate
+                    30 => (82, &[32]),                            // fsync
+                    31 => (83, &[32]),                            // fdatasync
+                    32 => (80, &[32, 364]),                       // fstat
+                    33 => (17, &[364, 64]),                       // getcwd
+                    34 => (78, &[32, 364, 364, 32, 64]),          // readlinkat
+                    35 => (37, &[32, 364, 32, 364, 32, 64, 64]),  // linkat
+                    36 => (36, &[364, 32, 364, 64, 64]),          // symlinkat
+                    37 => (53, &[32, 364, 32, 64]),               // fchmodat
+                    38 => (32, &[32, 32]),                        // flock
+                    39 => (285, &[32, 364, 32, 364, 64, 32]),     // copy_file_range
+                    40 => (88, &[32, 364, 364, 32, 64]),          // utimensat
+                    41 => (48, &[32, 364, 32, 64]),               // faccessat
+                    42 => (50, &[32]),                            // fchdir
+                    43 => (55, &[32, 32, 32]),                    // fchown
+                    44 => (54, &[32, 364, 32, 32, 32, 64]),       // fchownat
                     _ => return Err(format!("unavailable Linux operation {call}")),
                 };
                 if params.len() != args.len() {
@@ -558,9 +582,36 @@ impl Lower<'_> {
                         self.a.imm(i, 0);
                     }
                 }
+                if call == 21 {
+                    // Rotate the x86 std flag groups DIRECT/LARGEFILE and
+                    // DIRECTORY/NOFOLLOW. Preserve every other flag.
+                    self.a.emit(0x530e444a); // ubfx w10, w2, #14, #4
+                    self.a.emit(0x531e754b); // lsl w11, w10, #2
+                    self.a.emit(0x2a4a096a); // orr w10, w11, w10, lsr #2
+                    self.a.emit(0x33120d42); // bfi w2, w10, #14, #4
+                }
                 self.a.imm(8, number);
                 self.a.emit(0xd4000001);
                 self.a.emit(0xaa0003e9);
+                if call == 22 || call == 23 {
+                    // Only indexed std expects the x86-64 layout. Load all
+                    // overlapping fields before storing any of them.
+                    self.a
+                        .emit(if call == 22 { 0xaa0203ea } else { 0xaa0103ea }); // mov x10, x2 or x1
+                    self.a.emit(0xb50001a9); // cbnz x9, +52 (leave the buffer alone on error)
+                    self.a.emit(0xb940114b); // ldr w11, [x10, #16] mode
+                    self.a.emit(0xb940154c); // ldr w12, [x10, #20] nlink
+                    self.a.emit(0xb940194d); // ldr w13, [x10, #24] uid
+                    self.a.emit(0xb9401d4e); // ldr w14, [x10, #28] gid
+                    self.a.emit(0xf940114f); // ldr x15, [x10, #32] rdev
+                    self.a.emit(0xf900094c); // str x12, [x10, #16] nlink widened
+                    self.a.emit(0xb900194b); // str w11, [x10, #24] mode
+                    self.a.emit(0xb9001d4d); // str w13, [x10, #28] uid
+                    self.a.emit(0xf900114e); // str x14, [x10, #32] gid and zero padding
+                    self.a.emit(0xf900154f); // str x15, [x10, #40] rdev
+                    self.a.emit(0xb940394b); // ldr w11, [x10, #56] blksize
+                    self.a.emit(0xf9001d4b); // str x11, [x10, #56] blksize widened
+                }
             }
             Expr::System(call, arg) => {
                 Self::require(dst, Ty(164))?;

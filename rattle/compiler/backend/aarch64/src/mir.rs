@@ -412,7 +412,9 @@ impl Reader<'_> {
             65 => {
                 let op = self.n()?;
                 let n = self.count()?;
-                if n > 6 {
+                // renameat2 and linkat carry two path lengths after the
+                // five Linux arguments. No other operation takes seven.
+                if n > 6 && !(matches!(op, 25 | 35) && n == 7) {
                     return Err("too many Linux arguments".into());
                 }
                 Expr::Linux(op, (0..n).map(|_| self.arg()).collect::<Res<_>>()?)
