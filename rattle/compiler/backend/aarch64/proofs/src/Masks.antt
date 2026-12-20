@@ -1,0 +1,51 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Arithmetic model of Vector::Bitmask in src/lower/vector.rs and the
+-- corresponding seed.rt loop. List head = lowest-address byte. A load
+-- truncates to a byte before the logical right shift by seven.
+from std.List use List, [], ◌∷◌, length
+from std.Nat use
+    ℕ, zero, suc, ◌+◌, ◌*◌, ◌^◌, ◌/◌, ◌%◌, ◌<◌,
+    zero-lt-suc, div-lt_iff_lt-mul, mod-lt, mod-eq_of_lt, div-eq_of_lt,
+    mul-add-mod_self_right, mul-add-div_right, le_refl, le_trans,
+    lt_of_lt_of_le, add-lt-add_of_le_of_lt, le_of_eq, suc-mul, mul-le-mul_right
+from std.Path use ◌≡◌, sym, ap, ◌∙◌
+
+abbrev pub msb : ℕ → ℕ
+msb x = (x % 256) / 128
+
+pub one_bit : (x : ℕ) → msb x < 2
+one_bit x = (div-lt_iff_lt-mul {x = x % 256} {y = 2} (zero-lt-suc 127)).1
+    (mod-lt x (zero-lt-suc 255))
+
+-- Visit the last lane first. At each step the low bit of the shifted
+-- accumulator is free, so inserting a single bit amounts to adding it.
+abbrev pub mask : List ℕ → ℕ
+mask [] = zero
+mask (x ∷ rest) = mask rest * 2 + msb x
+
+abbrev pub lane : List ℕ → ℕ → ℕ
+lane [] _ = zero
+lane (x ∷ _) zero = msb x
+lane (_ ∷ rest) (suc i) = lane rest i
+
+abbrev pub bit : ℕ → ℕ → ℕ
+bit m zero = m % 2
+bit m (suc i) = bit (m / 2) i
+
+pub fits : (xs : List ℕ) → mask xs < 2 ^ length xs
+fits [] = zero-lt-suc zero
+fits (x ∷ rest) =
+    lt_of_lt_of_le (add-lt-add_of_le_of_lt (le_refl (mask rest * 2)) (one_bit x))
+        (le_trans (le_of_eq (sym (suc-mul (mask rest) 2))) (mul-le-mul_right 2 (fits rest)))
+
+pub recovered : (xs : List ℕ) (i : ℕ) → bit (mask xs) i ≡ lane xs i
+recovered [] zero = mod-eq_of_lt (zero-lt-suc 1)
+recovered [] (suc i) =
+    ap (λ m. bit m i) (div-eq_of_lt (zero-lt-suc 1)) ∙ recovered [] i
+recovered (x ∷ rest) zero =
+    mul-add-mod_self_right (mask rest) 2 (msb x) ∙ mod-eq_of_lt (one_bit x)
+recovered (x ∷ rest) (suc i) =
+    ap (λ m. bit m i)
+        (mul-add-div_right (zero-lt-suc 1) (mask rest) (msb x)
+         ∙ ap (λ m. mask rest + m) (div-eq_of_lt (one_bit x)))
+    ∙ recovered rest i
