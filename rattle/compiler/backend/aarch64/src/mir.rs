@@ -20,7 +20,9 @@ impl Ty {
         matches!(self.0, 364 | 464)
     }
     pub fn scalar(self) -> Res<Self> {
-        if self.0 == 999 {
+        if self.0 == 500 {
+            return Err("uninhabited value".into());
+        } else if self.0 == 999 {
             Err("non-scalar or generic value requires specialization".into())
         } else {
             Ok(self)
@@ -41,6 +43,7 @@ pub enum Expr {
     Size(Ty, bool),
     Load(Ty, Arg),
     Address(Arg),
+    Io(u64, Arg, Arg, Arg),
 }
 #[derive(Debug)]
 pub enum Stmt {
@@ -89,10 +92,8 @@ impl Reader<'_> {
     }
     fn ty(&mut self) -> Res<Ty> {
         match self.n()? {
-            t
-            @ (0 | 1 | 8 | 16 | 32 | 64 | 108 | 116 | 132 | 164 | 232 | 264 | 364 | 464 | 999) => {
-                Ok(Ty(t as u16))
-            }
+            t @ (0 | 1 | 8 | 16 | 32 | 64 | 108 | 116 | 132 | 164 | 232 | 264 | 364 | 464 | 500
+            | 999) => Ok(Ty(t as u16)),
             t => Err(format!("unsupported MIR type tag {t}")),
         }
     }
@@ -112,6 +113,7 @@ impl Reader<'_> {
             t @ (8 | 9) => Expr::Size(self.ty()?, t == 9),
             10 => Expr::Load(self.ty()?, self.arg()?),
             11 => Expr::Address(self.arg()?),
+            12 => Expr::Io(self.n()?, self.arg()?, self.arg()?, self.arg()?),
             t => return Err(format!("unsupported MIR rvalue {t}")),
         })
     }

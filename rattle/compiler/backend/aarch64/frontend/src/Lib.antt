@@ -15,16 +15,16 @@ pub data Translation : Type 0 where
   error : Failure → Translation
   program : ℕ → List Definition → Translation
 
-abbrev lower : Text → Result (ℕ × List Definition)
-lower source = do
+abbrev lower : Text → Text → Result (ℕ × List Definition)
+lower prelude source = do
   let empty = no_crates (record { max_type_depth = DEFAULT_TYPE_DEPTH })
           (record { search_depth = DEFAULT_SEARCH_DEPTH; max_macro_depth = DEFAULT_MACRO_DEPTH })
-  core ← compile_crate empty (record { name = text "core"; dependencies = []; files = [ ([], []) ] })
+  core ← compile_crate empty (record { name = text "core"; dependencies = []; files = [ ([], prelude) ] })
   app ← compile_crate core (record { name = text "app"; dependencies = []; files = [ ([], source) ] })
   pure ((← main_id app), app.definitions)
 
-abbrev pub translate : Text → Translation
-translate source = elim (lower source tt) [
+abbrev pub translate : Text → Text → Translation
+translate prelude source = elim (lower prelude source tt) [
   | accepted ((main, definitions), _) ↦ program main definitions
   | refused why ↦ error why
 ]
@@ -33,8 +33,8 @@ pub data Output : Type 0 where
   failed : Failure → Output
   encoded : List ℕ → Output
 
-abbrev pub emit : Text → Output
-emit source = elim (translate source) [
+abbrev pub emit : Text → Text → Output
+emit prelude source = elim (translate prelude source) [
   | program main definitions ↦ encoded (Wire.encode main definitions)
   | error why ↦ failed why
 ]

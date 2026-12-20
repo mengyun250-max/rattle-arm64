@@ -22,6 +22,14 @@ check() {
 }
 check exit 42
 check calls 73
+check signed 33
+printf 'Rattle ARM64\n测试\000\377' > "$work/data"
+check echo 0 < "$work/data"
+cmp "$work/data" "$work/echo.out"
+status=0
+timeout 5 "${runner[@]}" "$work/echo" < "$work/data" >&- || status=$?
+[[ $status == 2 ]]
+echo 'echo: binary round trip and write failure OK'
 
 cp "$work/exit" "$work/good"
 printf 'fn main() -> u8 { unknown_name }\n' > "$work/bad.rt"

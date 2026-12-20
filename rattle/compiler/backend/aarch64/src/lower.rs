@@ -129,6 +129,20 @@ impl Lower<'_> {
                     self.a.emit(memory_op(t, true)?);
                 }
             }
+            Expr::Io(call, file, ptr, count) => {
+                Self::require(dst, Ty(164))?;
+                Self::require(self.arg(file, 0)?, Ty(32))?;
+                self.pointer(ptr, 1)?;
+                Self::require(self.arg(count, 2)?, Ty(64))?;
+                let nr = match call {
+                    1 => 64,
+                    2 => 63,
+                    _ => return Err("unsupported Linux syscall".into()),
+                };
+                self.a.imm(8, nr);
+                self.a.emit(0xd4000001); // svc #0
+                self.a.emit(0xaa0003e9); // mov x9, x0
+            }
             Expr::Address(p) => {
                 if !dst.pointer() {
                     return Err("expected address destination".into());
@@ -249,6 +263,7 @@ impl Lower<'_> {
                 Stmt::Return(v) => {
                     Self::require(self.arg(*v, 0)?, self.func.result)?;
                     self.a.jump(self.leave);
+                    break;
                 }
                 Stmt::If(arg, left, right) => {
                     Self::require(self.arg(*arg, 9)?, Ty(1))?;
@@ -284,6 +299,7 @@ impl Lower<'_> {
                         .nth(*depth)
                         .ok_or("invalid block exit depth")?;
                     self.a.jump(*dest);
+                    break;
                 }
                 Stmt::Call(dst, f, args) => {
                     let target = self
@@ -302,7 +318,9 @@ impl Lower<'_> {
                     self.store(*dst, 0)?;
                 }
                 Stmt::Storage(l, t, b) => {
-                    t.scalar()?;
+                    if *t != Ty(500) {
+                        t.scalar()?;
+                    }
                     Self::require(self.local(*l)?, Ty(464))?;
                     self.a.emit(0x910003e9 | self.slots * 8 << 10); // add x9,sp,#offset
                     self.store(*l, 9)?;
@@ -318,7 +336,10 @@ impl Lower<'_> {
                         self.a.emit(memory_op(*t, false)?);
                     }
                 }
-                Stmt::Trap => self.a.jump(self.trap),
+                Stmt::Trap => {
+                    self.a.jump(self.trap);
+                    break;
+                }
                 Stmt::Switch(a, cases, other) => {
                     let t = self.arg(*a, 9)?;
                     let end = self.a.label();

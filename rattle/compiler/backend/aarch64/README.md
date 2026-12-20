@@ -33,6 +33,8 @@ If you move the binary, set `RATTLE_A64_ROOT` to this directory.
 - Integer scalars through 64 bits, bool, control flow, direct calls, simple
   scoped storage and scalar loads and stores. Eight parameters and a 4080-byte
   frame are the current limits.
+- The minimal core declares Linux read and write intrinsics. See
+  [echo.rt](examples/echo.rt) for an example using both and early return.
 - `--emit-wire` prints the versioned MIR word stream instead of generating
   an ELF file. Unsupported constructs fail at the bridge or during lowering.
 - No full standard library, ownership or contract verification, optimizing

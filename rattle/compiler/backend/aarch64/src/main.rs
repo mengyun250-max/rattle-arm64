@@ -94,14 +94,18 @@ fn frontend(source: &[u8]) -> Res<Vec<u64>> {
     // Encoding the actual bytes keeps the source inert in AnTT, including
     // comments, strings, Unicode and malformed input.
     let mut query = b"from RattleA64 use Output, emit\nfrom std.List use [], ".to_vec();
-    query.extend_from_slice("◌∷◌\npub run : Output\nrun = emit [ ".as_bytes());
-    for (index, byte) in source.iter().enumerate() {
-        if index != 0 {
-            query.extend_from_slice(b", ");
+    query.extend_from_slice("◌∷◌\npub run : Output\nrun = emit ".as_bytes());
+    for bytes in [include_bytes!("../runtime/core.rt").as_slice(), source] {
+        query.extend_from_slice(b"[ ");
+        for (index, byte) in bytes.iter().enumerate() {
+            if index != 0 {
+                query.extend_from_slice(b", ");
+            }
+            write!(query, "{byte}").unwrap();
         }
-        write!(query, "{byte}").unwrap();
+        query.extend_from_slice(b" ] ");
     }
-    query.extend_from_slice(b" ]\n");
+    query.push(b'\n');
     fs::write(work.0.join("src/Lib.antt"), query).map_err(|e| e.to_string())?;
     let antt = env::var_os("ANTT").unwrap_or_else(|| "antt".into());
     let antt_path = Path::new(&antt);

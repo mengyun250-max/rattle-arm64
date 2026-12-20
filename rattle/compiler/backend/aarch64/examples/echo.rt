@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: Apache-2.0
+// Transfer one byte at a time using the target's Linux intrinsics.
+fn main() -> u8 {
+    let mut byte = 0u8;
+    let mut count = unsafe { core::linux::read(0, &mut byte, 1) };
+    while count == 1 {
+        if unsafe { core::linux::write(1, &byte, 1) } != 1 {
+            return 2;
+        }
+        count = unsafe { core::linux::read(0, &mut byte, 1) };
+    }
+    if count == 0 { 0 } else { 1 }
+}

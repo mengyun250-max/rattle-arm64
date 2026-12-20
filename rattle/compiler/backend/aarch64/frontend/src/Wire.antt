@@ -1,106 +1,126 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- A small versioned encoding of the supported RattleLanguage.Syntax constructors.
 -- A reserved tag causes the receiving backend to reject unsupported constructs.
+from Prim.Native.Nat use Ordering
+from Prim.Native.String use String, compare
 use RattleLanguage.Syntax as M
 from RattleIeee.Float use binary32, binary64
 from RattleReference.Encoding.BuiltIn use Definition, of_code
-from RattleReference.Prelude use List, [], flat_map, length, map, ℕ, ◌++◌, ◌∷◌
+from RattleReference.Encoding.Numbering use never_type
+from RattleReference.Prelude use
+    List, [], flat_map, get_elem?, length, map, some, ℕ, if◌then◌else◌, ◌++◌, ◌==◌, ◌∷◌
 
 abbrev Words : Type 0
 Words = List ℕ
 
-abbrev ty : M.Ty → ℕ
-ty M.unit = 0
-ty M.bool = 1
-ty (M.int M.u8) = 8
-ty (M.int M.u16) = 16
-ty (M.int M.u32) = 32
-ty (M.int M.u64) = 64
-ty M.usize = 64
-ty (M.int M.i8) = 108
-ty (M.int M.i16) = 116
-ty (M.int M.i32) = 132
-ty (M.int M.i64) = 164
-ty M.isize = 164
-ty (M.float binary32) = 232
-ty (M.float binary64) = 264
-ty M.raw_pointer = 364
-ty M.non_null = 464
-ty _ = 999
+mod _ (terms : List M.Term) where
+  abbrev ty : M.Ty → ℕ
+  ty M.unit = 0
+  ty M.bool = 1
+  ty (M.int M.u8) = 8
+  ty (M.int M.u16) = 16
+  ty (M.int M.u32) = 32
+  ty (M.int M.u64) = 64
+  ty M.usize = 64
+  ty (M.int M.i8) = 108
+  ty (M.int M.i16) = 116
+  ty (M.int M.i32) = 132
+  ty (M.int M.i64) = 164
+  ty M.isize = 164
+  ty (M.float binary32) = 232
+  ty (M.float binary64) = 264
+  ty M.raw_pointer = 364
+  ty M.non_null = 464
+  -- Early returns can create lexical storage for the uninhabited type.
+  ty (M.generic i) = elim (get_elem? terms i) [
+    | some (M.named_term id []) ↦ if id == never_type then 500 else 999
+    | _ ↦ 999
+  ]
+  ty _ = 999
 
-abbrev arg : M.Operand → Words
-arg (M.copy i) = [ 0, i ]
-arg (M.constant t n) = [ 1, ty t, n ]
+  abbrev arg : M.Operand → Words
+  arg (M.copy i) = [ 0, i ]
+  arg (M.constant t n) = [ 1, ty t, n ]
 
-abbrev mode : M.Mode → ℕ
-mode M.strict = 0
-mode M.wrapping = 1
-mode M.saturating = 2
-mode M.any_nan = 3
+  abbrev mode : M.Mode → ℕ
+  mode M.strict = 0
+  mode M.wrapping = 1
+  mode M.saturating = 2
+  mode M.any_nan = 3
 
-abbrev binary : M.BinaryOp → Words
-binary (M.add m) = [ 1, mode m ]
-binary (M.sub m) = [ 2, mode m ]
-binary (M.mul m) = [ 3, mode m ]
-binary (M.div m) = [ 4, mode m ]
-binary (M.rem m) = [ 5, mode m ]
-binary M.bit_and = [ 6, 0 ]
-binary M.bit_or = [ 7, 0 ]
-binary M.bit_xor = [ 8, 0 ]
-binary (M.shl m) = [ 9, mode m ]
-binary (M.shr m) = [ 10, mode m ]
-binary M.eq = [ 11, 0 ]
-binary M.ne = [ 12, 0 ]
-binary M.lt = [ 13, 0 ]
-binary M.le = [ 14, 0 ]
-binary M.gt = [ 15, 0 ]
-binary M.ge = [ 16, 0 ]
-binary (M.min m) = [ 17, mode m ]
-binary (M.max m) = [ 18, mode m ]
-binary _ = [ 999, 0 ]
+  abbrev binary : M.BinaryOp → Words
+  binary (M.add m) = [ 1, mode m ]
+  binary (M.sub m) = [ 2, mode m ]
+  binary (M.mul m) = [ 3, mode m ]
+  binary (M.div m) = [ 4, mode m ]
+  binary (M.rem m) = [ 5, mode m ]
+  binary M.bit_and = [ 6, 0 ]
+  binary M.bit_or = [ 7, 0 ]
+  binary M.bit_xor = [ 8, 0 ]
+  binary (M.shl m) = [ 9, mode m ]
+  binary (M.shr m) = [ 10, mode m ]
+  binary M.eq = [ 11, 0 ]
+  binary M.ne = [ 12, 0 ]
+  binary M.lt = [ 13, 0 ]
+  binary M.le = [ 14, 0 ]
+  binary M.gt = [ 15, 0 ]
+  binary M.ge = [ 16, 0 ]
+  binary (M.min m) = [ 17, mode m ]
+  binary (M.max m) = [ 18, mode m ]
+  binary _ = [ 999, 0 ]
 
-abbrev expr : M.Rvalue → Words
-expr (M.operand a) = 1 ∷ arg a
-expr (M.unary M.neg t a) = 2 ∷ ty t ∷ arg a
-expr (M.unary M.not t a) = 3 ∷ ty t ∷ arg a
-expr (M.binary op t a b) = 4 ∷ (binary op ++ (ty t ∷ (arg a ++ arg b)))
-expr (M.cast s t a) = 5 ∷ ty s ∷ ty t ∷ arg a
-expr (M.truncating_cast s t a) = 6 ∷ ty s ∷ ty t ∷ arg a
-expr (M.bit_cast s t a) = 7 ∷ ty s ∷ ty t ∷ arg a
-expr (M.size_of t) = [ 8, ty t ]
-expr (M.align_of t) = [ 9, ty t ]
-expr (M.load (M.deref p t)) = 10 ∷ ty t ∷ arg p
-expr (M.address_of (M.deref p _)) = 11 ∷ arg p
-expr _ = [ 999 ]
+  -- Name tags only. Linux call numbers belong to machine code generation.
+  abbrev system_tag : String → ℕ
+  system_tag name = elim (compare "write" name) [
+    | Ordering.eq ↦ 1
+    | _ ↦ elim (compare "read" name) [ Ordering.eq ↦ 2 | _ ↦ 999 ]
+  ]
 
-abbrev mutual
-  body : M.Body → Words
-  body M.skip = [ 0 ]
-  body (M.seq s rest) = statement s ++ body rest
+  abbrev expr : M.Rvalue → Words
+  expr (M.operand a) = 1 ∷ arg a
+  expr (M.unary M.neg t a) = 2 ∷ ty t ∷ arg a
+  expr (M.unary M.not t a) = 3 ∷ ty t ∷ arg a
+  expr (M.binary op t a b) = 4 ∷ (binary op ++ (ty t ∷ (arg a ++ arg b)))
+  expr (M.cast s t a) = 5 ∷ ty s ∷ ty t ∷ arg a
+  expr (M.truncating_cast s t a) = 6 ∷ ty s ∷ ty t ∷ arg a
+  expr (M.bit_cast s t a) = 7 ∷ ty s ∷ ty t ∷ arg a
+  expr (M.size_of t) = [ 8, ty t ]
+  expr (M.align_of t) = [ 9, ty t ]
+  expr (M.load (M.deref p t)) = 10 ∷ ty t ∷ arg p
+  expr (M.address_of (M.deref p _)) = 11 ∷ arg p
+  expr (M.intrinsic (M.system_call name) [ file, p, n ]) =
+      12 ∷ system_tag name ∷ (arg file ++ arg p ++ arg n)
+  expr _ = [ 999 ]
 
-  statement : M.Statement → Words
-  statement (M.assign i e) = 1 ∷ i ∷ expr e
-  statement (M.return a) = 2 ∷ arg a
-  statement (M.cond a on_true on_false) = 3 ∷ (arg a ++ body on_true ++ body on_false)
-  statement (M.block b) = 4 ∷ body b
-  statement (M.loop b) = 5 ∷ body b
-  statement (M.exit depth) = [ 6, depth ]
-  statement (M.call i (M.function f []) args) = 7 ∷ i ∷ f ∷ length args ∷ flat_map arg args
-  statement (M.abort _) = [ 8 ]
-  statement M.unreachable = [ 9 ]
-  statement (M.switch a cases) = 10 ∷ (arg a ++ arms cases)
-  statement (M.with_storage i t b) = 11 ∷ i ∷ ty t ∷ body b
-  statement (M.store (M.deref p t) a) = 12 ∷ ty t ∷ (arg p ++ arg a)
-  statement _ = [ 999 ]
+  abbrev mutual
+    body : M.Body → Words
+    body M.skip = [ 0 ]
+    body (M.seq s rest) = statement s ++ body rest
 
-  arms : M.Arms → Words
-  arms (M.otherwise b) = 0 ∷ body b
-  arms (M.arm keys b rest) = 1 ∷ length keys ∷ (keys ++ body b ++ arms rest)
+    statement : M.Statement → Words
+    statement (M.assign i e) = 1 ∷ i ∷ expr e
+    statement (M.return a) = 2 ∷ arg a
+    statement (M.cond a on_true on_false) = 3 ∷ (arg a ++ body on_true ++ body on_false)
+    statement (M.block b) = 4 ∷ body b
+    statement (M.loop b) = 5 ∷ body b
+    statement (M.exit depth) = [ 6, depth ]
+    statement (M.call i (M.function f []) args) = 7 ∷ i ∷ f ∷ length args ∷ flat_map arg args
+    statement (M.abort _) = [ 8 ]
+    statement M.unreachable = [ 9 ]
+    statement (M.switch a cases) = 10 ∷ (arg a ++ arms cases)
+    statement (M.with_storage i t b) = 11 ∷ i ∷ ty t ∷ body b
+    statement (M.store (M.deref p t) a) = 12 ∷ ty t ∷ (arg p ++ arg a)
+    statement _ = [ 999 ]
+
+    arms : M.Arms → Words
+    arms (M.otherwise b) = 0 ∷ body b
+    arms (M.arm keys b rest) = 1 ∷ length keys ∷ (keys ++ body b ++ arms rest)
 
 abbrev definition : Definition → Words
 definition (of_code id f) =
-    1 ∷ id ∷ f.generics.parameter_count ∷ ty f.result ∷ length f.parameters ∷
-        length f.variables ∷ (map ty (M.local_types f) ++ body f.body)
+    let terms = f.generics.terms in
+    1 ∷ id ∷ f.generics.parameter_count ∷ ty terms f.result ∷ length f.parameters ∷
+        length f.variables ∷ (map (ty terms) (M.local_types f) ++ body terms f.body)
 definition _ = [ 999 ]
 
 abbrev pub encode : ℕ → List Definition → Words
