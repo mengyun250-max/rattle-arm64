@@ -7,7 +7,7 @@ from RattleReference.Names.Items use Id, Item, Items, item, members, own_argumen
 from RattleReference.Names.Queries use is_alias, is_among, lang_bound, markers, trait_of
 from RattleReference.Prelude use
     Bool, List, Result, [], any, filter, length, map, nested, not, owner_id, pure, skip, without, ℕ,
-    if◌then◌else◌, ◌&&◌, ◌++◌, ◌-◌, ◌==◌, ◌>>=◌, ◌||◌, ◌∷◌
+    if◌then◌else◌, ◌&&◌, ◌++◌, ◌-◌, ◌+◌, ◌*◌, ◌==◌, ◌>>=◌, ◌||◌, ◌∷◌
 from RattleReference.Traits use declared_of, requirements, with_subject
 from RattleReference.Types use
     Bound, Ty, has_head, of_equation, of_projection, parts, same, shape, unit
@@ -31,6 +31,11 @@ pointers = nested 0 4
 
 abbrev pub objects : Id
 objects = nested 0 5
+
+-- Families 0..5 are fixed. An additional family encodes the two
+-- checked 16-bit positions needed by a formatting forwarder.
+abbrev pub forwarding : (part slot trait : Id) → Id
+forwarding part slot trait = nested (nested 0 (6 + 65536 * slot + part)) trait
 
 -- The size of the one that has this id, or whose impl or method does.
 abbrev pub sizes_at : Id → List ℕ

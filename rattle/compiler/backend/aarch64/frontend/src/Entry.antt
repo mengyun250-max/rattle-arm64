@@ -12,7 +12,7 @@ from RattleReference.Names.Crates use main_of
 from RattleReference.Names.Items use Item, a_function, item, lang, own_arguments
 from RattleReference.Names.Queries use result_of
 from RattleReference.Prelude use
-    Result, [], invalid, is_empty, not, position, pure, require, starting_from, unwrap, ℕ,
+    Result, [], true, invalid, is_empty, not, position, pure, require, starting_from, unwrap, ℕ,
     if◌then◌else◌, ◌&&◌, ◌<◌, ◌==◌, ◌||◌, ◌>>=◌, ◌>>◌, ◌∷◌
 from RattleReference.Program.Linking use Compiled
 from RattleReference.Traits use ParamEnv, holds, normalize_fully, param_env
@@ -62,6 +62,6 @@ adapt app = do
           "expected a safe, synchronous and parameterless fn main()"
       env ← param_env app.items main.generics
       result ← normalize_fully env (result_of main f)
-      if same result u8 || same result unit then pure (main.id, app) else wrap app main env result
+      if same result u8 || same result unit then pure (main.id, app) else wrap app main (record env { format_twins = true }) result
     | _ ↦ invalid "main is not a function"
   ]

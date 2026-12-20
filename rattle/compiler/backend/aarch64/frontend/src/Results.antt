@@ -110,9 +110,9 @@ client concrete abstract facts here =
       try_flat_map (here ∷ inner) λ it. if not (needs_body it) then define actual it else do
         let params = it.generics
         env ← param_env api (record params { bounds = params.bounds ++ facts })
-        tree ← type_body (record env { defer_wide = true; looks_for_rivals = 0 < here.crate }) it.id
+        tree ← type_body (record env { defer_wide = true; format_twins = true; looks_for_rivals = 0 < here.crate }) it.id
         target ← param_env actual params
-        emit (record target { defer_wide = true; looks_for_rivals = 0 < here.crate }) it (reveal actual tree)
+        emit (record target { defer_wide = true; format_twins = true; looks_for_rivals = 0 < here.crate }) it (reveal actual tree)
 
 abbrev pub check : Id → Items → Result Items
 check root items = infer items (filter returns (since root items))

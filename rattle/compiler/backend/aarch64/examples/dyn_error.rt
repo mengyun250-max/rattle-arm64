@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: Apache-2.0
+#![dialect(Rust)]
+
+use std::error::Error;
+use std::fmt;
+
+#[derive(Debug)]
+struct Stopped(u32);
+
+impl fmt::Display for Stopped {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "stopped at {}", self.0)
+    }
+}
+
+impl Error for Stopped {}
+
+fn work() -> Result<(), Stopped> {
+    Err(Stopped(17))
+}
+
+fn main() -> Result<(), Box<dyn Error>> {
+    let issue: Box<dyn Error> = Box::new(Stopped(23));
+    println!("{issue} / {issue:?}");
+    work()?;
+    Ok(())
+}

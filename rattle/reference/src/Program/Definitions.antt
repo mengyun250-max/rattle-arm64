@@ -203,12 +203,17 @@ mod _ (env : ParamEnv) (owner : Item) where
   ]
 
 abbrev with_body :
-    (defer_wide looks_for_rivals is_known_valid : Bool) → Items → Item → Result (List Definition)
-with_body defer_wide looks_for_rivals is_known_valid outer owner = do
+    (object_extensions looks_for_rivals is_known_valid : Bool) → Items → Item → Result (List Definition)
+with_body object_extensions looks_for_rivals is_known_valid outer owner = do
   (items, inner) ← add_body outer owner
   try_flat_map (owner ∷ inner) λ it. do
     env ← param_env items it.generics
-    define_in (record env { defer_wide = defer_wide; looks_for_rivals = looks_for_rivals; is_known_valid = is_known_valid })
+    define_in (record env {
+      defer_wide = object_extensions;
+      format_twins = object_extensions;
+      looks_for_rivals = looks_for_rivals;
+      is_known_valid = is_known_valid;
+    })
         it
 
 abbrev pub translate : Items → Item → Result (List Definition)
@@ -216,10 +221,10 @@ translate = with_body false false true
 
 -- This is `translate` with the checks that only refuse. Core relies on its assumptions winning.
 abbrev pub define_with : Bool → Items → Item → Result (List Definition)
-define_with defer_wide items owner = do
+define_with object_extensions items owner = do
   check_item items owner
   when (is_constant owner && has_written_body owner) (check_constant items fuel [] owner)
-  with_body defer_wide (0 < owner.crate) false items owner
+  with_body object_extensions (0 < owner.crate) false items owner
 
 -- Preserve the reference target's original inference policy.
 abbrev pub define : Items → Item → Result (List Definition)

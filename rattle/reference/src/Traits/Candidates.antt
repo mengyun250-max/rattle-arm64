@@ -5,17 +5,17 @@
 
 from Rattle.body.specs.Types use Access
 from RattleReference.Names.Items use
-    Impl, Item, attribute, held_fuel, impls_to_try, is_lang, item, lang, rigid_code
+    Impl, Item, Items, attribute, held_fuel, impls_to_try, is_lang, item, lang, rigid_code
 from RattleReference.Names.Queries use
     auto_traits, call_traits, contents_of, header_of, impls_for, is_among, is_fallback,
     is_for_fn_ptr, lang_bound, markers, structural_traits, trait_of
 from RattleReference.Prelude use
     Bool, List, String, [], any, distinct, done, false, filter, filter_map, find, for_each,
-    is_empty, is_some, map, modify, none, not, numbered, only_if, pure, require, skip, some, suc,
+    is_empty, is_some, spells, map, modify, none, not, numbered, only_if, pure, require, skip, some, suc,
     true, try_map, undecided, when, without, ℕ, if◌then◌else◌, ◌&&◌, ◌++◌, ◌==◌, ◌>>=◌, ◌>>◌, ◌||◌,
     ◌∷◌
 from RattleReference.Traits.Environments use
-    Fact, ParamEnv, Witness, as_facts, built_in, by_impl, given, subject, with_supertraits
+    Fact, ParamEnv, Witness, as_facts, built_in, by_impl, declared_of, given, subject, with_supertraits
 from RattleReference.Traits.Unification use Infer, fresh, resolve, unify
 from RattleReference.Types use
     Bound, Head, Ty, any_type, array_ty, closure_ty, coroutine_ty, equation, fold, function_ty,
@@ -64,6 +64,18 @@ mod _ (env : ParamEnv) where
 
   abbrev pub demand : Bound → Infer Unit
   demand bound = normalize_bound bound >>= postpone
+
+-- As in compiler/types/src/lang/twin.rt, the two traits have to
+-- be siblings in a library module. Only the two standard formatting
+-- traits have a forwarding body here. Never infer a user-defined twin.
+abbrev pub format_source : Items → Item → Bound → Bool
+format_source items twin bound =
+    let source = trait_of items bound in
+    spells "std" (item items twin.crate).name
+    && spells "fmt" (item items twin.parent).name
+    && source.parent == twin.parent
+    && ((spells "DynDebug" twin.name && spells "Debug" source.name)
+        || (spells "DynDisplay" twin.name && spells "Display" source.name))
 
 mod _ (env : ParamEnv) (goal : Bound) where
   abbrev self : Ty
@@ -132,6 +144,16 @@ mod _ (env : ParamEnv) (goal : Bound) where
   ]
 
   -- These rules clone only by copying. `Tables.check_markers` refuses the rest.
+  abbrev from_format : List Candidate
+  from_format =
+      if env.format_twins && has_head of_dyn self
+         && (spells "DynDebug" trait.name || spells "DynDisplay" trait.name) then
+        [ (do
+          bounds ← declared_of env.items self
+          provided (any (λ it. format_source env.items trait it.bound) bounds)
+          pure built_in) ]
+      else []
+
   abbrev from_built_in : List Candidate
   from_built_in =
       let copying : Witness = by_impl (lang env.items "clone_for_copy") [ self ] in
@@ -183,5 +205,5 @@ mod _ (env : ParamEnv) (goal : Bound) where
       then [ [ pure built_in ] ]
       else [ from_facts (filter (λ it. has_parameter it.bound) env.assumptions),
           from_facts declared, map from_impl (without (λ it. is_fallback it.0) impls),
-          from_built_in, map from_impl (filter (λ it. is_fallback it.0) impls),
+          from_format ++ from_built_in, map from_impl (filter (λ it. is_fallback it.0) impls),
           from_facts (without (λ it. has_parameter it.bound) env.assumptions) ]

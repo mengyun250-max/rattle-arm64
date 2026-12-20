@@ -12,7 +12,7 @@ from RattleReference.Encoding.Numbering use
 from RattleReference.Names.Items use Id
 from RattleReference.Names.Queries use call_traits
 from RattleReference.Prelude use
-    Bool, List, String, [], count_from, false, flat_map, get_or, length, map, nested, numbered,
+    Bool, List, String, [], count_from, false, flat_map, get_or, length, map, nested, numbered, owner_id, ◌&&◌, ◌-◌, ◌<◌, ◌≤◌,
     spells, text, ℕ, if◌then◌else◌, ◌%◌, ◌*◌, ◌++◌, ◌+◌, ◌/◌, ◌∷◌
 from RattleReference.Types use inner_count
 
@@ -202,6 +202,32 @@ mod _ (lang : String → Id) where
     methods = [];
   })
 
+  -- Unpack the receiver like body/specs/Lowering.lower_call. A twin
+  -- borrows an object and forwards its data pointer and formatter to
+  -- the original method, selected using the object's runtime table.
+  abbrev forward_format : Id → List Definition
+  forward_format id =
+      let impl = if owner_id (owner_id (owner_id id)) < nested 0 0 then id else owner_id id in
+      let type = owner_id impl in
+      let family = owner_id type in
+      if nested 0 6 ≤ family && family < nested 1 0 then
+        (let positions = family - nested 0 6 in
+        let target = type - nested family 0 in
+        let twin = impl - nested type 0 in
+        let own = generics 3 [] in
+        let table = Mir.table_part (copy 3) (positions % 65536) in
+        impl_by type twin own [] [ record {
+          generics = own;
+          parameters = [ generic 0, generic 1 ];
+          result = generic 2;
+          variables = [ non_null, non_null, generic 2 ];
+          body = (2 ≔ Mir.extract (copy 0) 0 0)
+            +++ (3 ≔ Mir.extract (copy 0) 0 1)
+            +++ single (Mir.call 4 (Mir.method table target (positions / 65536) []) [ copy 2, copy 1 ])
+            +++ single (Mir.return (copy 4));
+        } ])
+      else []
+
   -- There are some of every size, so this has only those that the id may name.
   abbrev pub built_ins_at : Id → List Definition
   built_ins_at id =
@@ -212,3 +238,4 @@ mod _ (lang : String → Id) where
       data_type never_type Mir.default_repr [] false ∷ array_drop
       ++ call_and_drop
       ++ flat_map of_size (sizes_at id)
+      ++ forward_format id

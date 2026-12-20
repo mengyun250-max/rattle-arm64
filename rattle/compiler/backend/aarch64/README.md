@@ -153,7 +153,18 @@ dynamic method or layout query reserve one extra machine word in their
 frame. A method must have statically known extra generic arguments.
 Opening an arbitrary `with_witness` scope, trait-object constant
 initializers, and general runtime `Any` comparisons remain unsupported.
+The opt-in bridge also supplies the `std::fmt::DynDebug` and
+`std::fmt::DynDisplay` forwarding implementations for a `dyn` that
+declares the corresponding trait or inherits it through a supertrait.
+This lets `Box<dyn std::error::Error>` use the original standard library
+formatters and `Termination` even on a `?` error. The method index is
+resolved from the declared interface, and the correct table part comes
+from `dyn_parts`. The implementation checks the crate, module and sibling
+relationship. Other automatic trait twins remain outside this subset.
 Neither backend proves memory safety.
+
+    bash tests/dyn-error.sh "$bundle/bin/rattle-native"
+    bash tests/first-programs.sh "$bundle/bin/rattle-native" bank
 
 For applications the AArch64 bridge asks the reference trait solver to
 postpone an ambiguous choice between thin and wide receivers. Inference

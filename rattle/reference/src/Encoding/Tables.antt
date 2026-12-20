@@ -13,16 +13,16 @@ from Rattle.body.specs.Types use
 use RattleLanguage.Syntax as Mir
 from RattleLanguage.Types use compare_numbers
 from RattleReference.Encoding.Numbering use
-    arrays, closures, dyn_parts, has_table, methods, never_type, objects, pointers, slots,
+    arrays, closures, dyn_parts, forwarding, has_table, methods, never_type, objects, pointers, slots,
     table_parts, tuples
-from RattleReference.Names.Items use Id, Item, Items, held_fuel, is_lang, is_trait, item
+from RattleReference.Names.Items use Id, Item, Items, a_function, held_fuel, is_lang, is_trait, item
 from RattleReference.Names.Queries use bound_behind, contents_of, lang_bound, trait_of
 from RattleReference.Prelude use
     Action, List, [], expect, false, find, for_each, get, get_or, invalid, is_empty, length, lift,
-    map, modify, nested, no_fuel, none, not, position, pure, require, skip, some, suc, take, true,
+    map, modify, nested, no_fuel, spells, ◌<◌, none, not, position, pure, require, skip, some, suc, take, true,
     try_map, unwrap, without, zero, ℕ, if◌then◌else◌, ◌&&◌, ◌++◌, ◌+◌, ◌==◌, ◌>>=◌, ◌>>◌, ◌||◌, ◌∷◌
 from RattleReference.Traits use
-    Closure, ParamEnv, Witness, built_in, by_impl, given, holds, implied, normalize_fully,
+    Closure, ParamEnv, Witness, built_in, by_impl, format_source, given, holds, implied, normalize_fully,
     requirements, subject, with_subject, witness
 from RattleReference.Types use
     Bound, Ty, array_ty, closure_ty, coroutine_ty, from_parts, function_ty, head, implements,
@@ -83,6 +83,32 @@ mod _ (env : ParamEnv) (owner : Id) where
     | _ ↦ pure []
   ]
 
+  -- Check the borrowed receiver and formatter at the point where the
+  -- object and its supertraits are still available. The method body in
+  -- BuiltIn sees only the erased argument types and two positions.
+  abbrev format_impl : (trait : Item) (self : Ty) → Action Table (Id × List Ty)
+  format_impl trait self = do
+    bounds ← lift (dyn_parts items self self)
+    part ← unwrap "no format supertrait" (position (format_source items trait) bounds)
+    let source = (trait_of items (get_or bounds part unit)).id
+    let direct = methods items source
+    slot ← unwrap "no fmt method" (position (λ it. spells "fmt" it.name) direct)
+    require (part < 65536 && slot < 65535) "format table exceeds position limit"
+    elim (methods items trait.id) [
+      | [ member ] ↦ elim member.kind [
+        | a_function f ↦ elim f.parameters [
+          | [ receiver, formatter ] ↦ do
+            let actual = substitute [ self ]
+            require (spells "fmt" member.name) "unexpected twin method"
+            pure (forwarding part slot source,
+                [ actual receiver.type, actual formatter.type, actual f.result ])
+          | _ ↦ invalid "unexpected format signature"
+        ]
+        | _ ↦ invalid "no forwarding function"
+      ]
+      | _ ↦ invalid "unexpected format twin"
+    ]
+
   -- The type that one of `BuiltIn`'s impls is for, and that impl's arguments.
   abbrev built_in_impl : (trait : Item) (self : Ty) → Action Table (Id × List Ty)
   built_in_impl trait self =
@@ -104,7 +130,8 @@ mod _ (env : ParamEnv) (owner : Id) where
               else if is_lang "fn_once" trait && borrows
               then pure (closures, [ inputs, output, as_mut inputs ] ++ drop_and_self)
               else pure (id, slots items owner)
-        | node of_dyn _ ↦ invalid "a dyn doesn't implement its traits"
+        | node of_dyn bounds ↦ if env.format_twins then format_impl trait (node of_dyn bounds)
+            else invalid "a dyn doesn't implement its traits"
         | _ ↦ by_fields
       ]
 
