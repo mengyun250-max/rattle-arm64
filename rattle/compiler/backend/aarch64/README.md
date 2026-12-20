@@ -54,6 +54,9 @@ If you move the binary, set `RATTLE_A64_ROOT` to this directory.
   fused multiply-add, five rounding operations, sign copying, square root and
   mixed integer/floating-point function calls. See [geometry.rt](examples/geometry.rt).
   Unsupported operators such as floating remainder are rejected.
+- Anonymous Linux mappings and growth via `core::operations` in [pages.rt](examples/pages.rt).
+  The profile currently assumes 4 KiB pages. Transparent huge-page hints
+  and a general-purpose allocator remain open.
 - Dynamic byte copies with overlap, nonoverlapping copies, fills and comparisons.
   See [bulk.rt](examples/bulk.rt) for the freestanding runtime intrinsics.
 - The minimal core declares Linux read and write intrinsics. See

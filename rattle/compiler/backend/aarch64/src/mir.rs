@@ -73,6 +73,11 @@ pub enum Expr {
     WithAddr(Arg, Arg),
     Repeat(Ty, Arg),
     Io(u64, Arg, Arg, Arg),
+    Map(Arg),
+    Unmap(Arg, Arg),
+    Remap(Arg, Arg, Arg),
+    Offset(Arg, Arg),
+    Distance(Arg, Arg),
 }
 #[derive(Debug)]
 pub enum Stmt {
@@ -273,6 +278,11 @@ impl Reader<'_> {
             21 => Expr::WithAddr(self.arg()?, self.arg()?),
             22 => Expr::Repeat(self.ty()?, self.arg()?),
             28 => Expr::Fused(self.ty()?, self.arg()?, self.arg()?, self.arg()?),
+            31 => Expr::Map(self.arg()?),
+            32 => Expr::Unmap(self.arg()?, self.arg()?),
+            33 => Expr::Remap(self.arg()?, self.arg()?, self.arg()?),
+            34 => Expr::Offset(self.arg()?, self.arg()?),
+            35 => Expr::Distance(self.arg()?, self.arg()?),
             t => return Err(format!("unsupported MIR rvalue {t}")),
         })
     }

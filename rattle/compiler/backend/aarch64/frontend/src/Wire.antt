@@ -162,6 +162,11 @@ mod _ (ty : M.Ty → Words) (env : Environment) (callee : M.FunctionRef → Opti
   expr (M.mul_add M.strict t a b c) = 28 ∷ (ty t ++ arg a ++ arg b ++ arg c)
   expr (M.variant_at p) = 29 ∷ place p
   expr (M.variant_of a) = 30 ∷ arg a
+  expr (M.intrinsic M.map_pages [ n ]) = 31 ∷ arg n
+  expr (M.intrinsic M.unmap_pages [ p, n ]) = 32 ∷ (arg p ++ arg n)
+  expr (M.intrinsic M.remap_pages [ p, n, m ]) = 33 ∷ (arg p ++ arg n ++ arg m)
+  expr (M.intrinsic M.offset [ p, n ]) = 34 ∷ (arg p ++ arg n)
+  expr (M.intrinsic M.distance [ p, q ]) = 35 ∷ (arg p ++ arg q)
   expr _ = [ 999 ]
 
   abbrev mutual

@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: Apache-2.0
+// The sizes are also multiples of 16 KiB and 64 KiB.
+use core::operations::{addr, map_pages, remap_pages, unmap_pages, with_addr};
+
+fn main() -> u8 {
+    unsafe {
+        let original = map_pages(65536);
+        if addr(original) == 0 { return 1; }
+        *original = 20;
+        *with_addr(original, addr(original) + 65535) = 22;
+        let grown = remap_pages(original, 65536, 131072);
+        if addr(grown) == 0 {
+            unmap_pages(original, 65536);
+            return 2;
+        }
+        let last = with_addr(grown, addr(grown) + 131071);
+        if *last != 0 { unmap_pages(grown, 131072); return 3; }
+        *last = 7;
+        let value = *grown + *with_addr(grown, addr(grown) + 65535) + *last;
+        unmap_pages(grown, 131072);
+        // A request larger than user address space must return null.
+        if addr(map_pages(9223372036854775808usize)) != 0 { return 4; }
+        value
+    }
+}

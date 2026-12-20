@@ -70,3 +70,4 @@ check rounding 24
 check enum 48
 check niche 38
 check discriminants 19
+check pages 49

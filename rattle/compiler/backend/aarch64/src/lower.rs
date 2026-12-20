@@ -307,6 +307,48 @@ impl Lower<'_> {
                 }
                 self.a.static_address(id, 9);
             }
+            Expr::Map(n) => {
+                Self::require(dst, Ty(364))?;
+                self.a.imm(0, 0);
+                Self::require(self.arg(n, 1)?, Ty(64))?;
+                self.a.imm(2, 3); // PROT_READ | PROT_WRITE
+                self.a.imm(3, 0x22); // MAP_PRIVATE | MAP_ANONYMOUS
+                self.a.emit(0x92800004); // mov x4,#-1
+                self.a.imm(5, 0);
+                self.map_call(222);
+            }
+            Expr::Remap(p, old, new) => {
+                Self::require(dst, Ty(364))?;
+                self.pointer(p, 0)?;
+                Self::require(self.arg(old, 1)?, Ty(64))?;
+                Self::require(self.arg(new, 2)?, Ty(64))?;
+                self.a.imm(3, 1); // MREMAP_MAYMOVE
+                self.a.imm(4, 0);
+                self.map_call(216);
+            }
+            Expr::Unmap(p, n) => {
+                Self::require(dst, Ty(0))?;
+                self.pointer(p, 0)?;
+                Self::require(self.arg(n, 1)?, Ty(64))?;
+                self.a.imm(8, 215);
+                self.a.emit(0xd4000001); // svc #0
+                self.a.emit(0xf100001f); // cmp x0,#0
+                self.a.cond(NE, self.trap);
+            }
+            Expr::Offset(p, n) => {
+                if !dst.pointer() {
+                    return Err("expected pointer offset result".into());
+                }
+                self.pointer(p, 9)?;
+                Self::require(self.arg(n, 10)?, Ty(164))?;
+                self.a.emit(0x8b0a0129); // add x9,x9,x10
+            }
+            Expr::Distance(p, q) => {
+                Self::require(dst, Ty(164))?;
+                self.pointer(p, 9)?;
+                self.pointer(q, 10)?;
+                self.a.emit(0xcb0a0129); // sub x9,x9,x10
+            }
             Expr::Io(call, file, ptr, count) => {
                 Self::require(dst, Ty(164))?;
                 Self::require(self.arg(file, 0)?, Ty(32))?;
@@ -383,6 +425,14 @@ impl Lower<'_> {
             }
         }
         self.store(i, 9)
+    }
+    // The Linux syscall ABI returns -errno. Mapping intrinsics return null
+    // on failure, including failed growth where the old mapping stays live.
+    fn map_call(&mut self, nr: u64) {
+        self.a.imm(8, nr);
+        self.a.emit(0xd4000001); // svc #0
+        self.a.emit(0xb13ffc1f); // cmn x0,#4095
+        self.a.emit(0x9a9f3009); // csel x9,x0,xzr,lo
     }
     fn binary(&mut self, op: u64, mode: u64, t: Ty) -> Res<()> {
         if t.float() {
