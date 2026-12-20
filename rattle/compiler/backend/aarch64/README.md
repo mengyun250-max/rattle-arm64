@@ -99,6 +99,11 @@ AArch64, run the following with Python 3.11+, Cargo and Rust on PATH.
 
     python3 tools/package.py target/release/rattle-aarch64 "$ANTT" /tmp/dist
 
+To include a trusted, precomputed library index and the matching Rattle
+ELF writer in the distribution, append these arguments to that command.
+
+    --core-index /tmp/arm-core --elf-writer /tmp/rattle-elf
+
 This collects the native executables, source mounts, port code, examples and
 third-party notices. The tarball includes SHA256SUMS. Extract it on a Linux
 filesystem and run bin/rattle-aarch64. No host Rust installation is needed
@@ -135,6 +140,16 @@ Reusing the same command can resume an interrupted build.
         tests/indexed/layout.rt -o /tmp/layout
     /tmp/layout
     echo "$?"  # expected 44
+    target/release/rattle-aarch64 --unproved --core-index /tmp/arm-core \
+        tests/indexed/options.rt -o /tmp/options
+    /tmp/options
+    echo "$?"  # expected 39
+
+The index for the initial upstream release contains 18,059 entries.
+The reference naming stage can mark a declaration as refused, so the
+entry count does not measure how many methods compile. The two tests
+exercise real core layout functions and Option/Result methods and matches.
+Processing the index can take a minute and several GiB per compilation.
 
 An index contains AnTT source, so only use one you built or trust. Its
 mounts refer to the matching checkout. Indexed mode replaces the tiny

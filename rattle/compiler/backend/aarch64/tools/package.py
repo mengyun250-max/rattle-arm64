@@ -10,6 +10,9 @@ from pathlib import Path
 import re
 import subprocess
 import tarfile
+import sys
+sys.dont_write_bytecode = True
+import compact_index
 import tomllib
 
 backend = Path(__file__).resolve().parents[1]
@@ -18,6 +21,8 @@ parser = argparse.ArgumentParser()
 parser.add_argument("driver", type=Path)
 parser.add_argument("antt", type=Path)
 parser.add_argument("output", type=Path)
+parser.add_argument("--core-index", type=Path, help="compact index from tools/core-index.sh")
+parser.add_argument("--elf-writer", type=Path, help="compiled bootstrap/elf.rt")
 args = parser.parse_args()
 
 def output(*cmd, cwd=root):
@@ -41,13 +46,25 @@ def include_tree(path, prefix, predicate):
             if predicate(file):
                 add(Path(prefix)/file.relative_to(path), file, file.suffix in (".sh", ".py"))
 
-for exe in (args.driver, args.antt):
+for exe in filter(None, (args.driver, args.antt, args.elf_writer)):
     head = exe.read_bytes()[:20]
     if head[:6] != b"\x7fELF\x02\x01" or head[18:20] != b"\xb7\0":
         raise SystemExit(f"expected AArch64 Linux binaries: {exe}")
 if not output(str(args.driver.absolute()), "--version").startswith("rattle-aarch64 " + version + " "):
     raise SystemExit("driver version differs from Cargo.toml")
 
+optional = []
+if args.core_index:
+    for module in ("Lib.antt", "Every.antt"):
+        add("core-index/src/" + module, args.core_index / "src" / module)
+    add("core-index/antt-project.json", compact_index.project(root / "core-index"))
+    include_tree(root/"rattle/library/core/src", "rattle/library/core/src", lambda f: f.suffix == ".rt")
+    include_tree(backend/"tests/indexed", "examples/indexed", lambda f: f.suffix == ".rt")
+    optional.append("  ./bin/rattle-aarch64 --unproved --core-index ./core-index examples/indexed/layout.rt -o ./layout")
+if args.elf_writer:
+    add("bin/rattle-a64-elf",args.elf_writer,True)
+    optional.append("  ./bin/rattle-aarch64 --unproved --elf-writer ./bin/rattle-a64-elf examples/bytes.rt -o ./bytes")
+extra_examples = "\n".join(optional)
 add("bin/antt",args.antt,True)
 add("libexec/rattle-aarch64",args.driver,True)
 add("bin/rattle-aarch64",b'''#!/bin/sh
@@ -78,6 +95,8 @@ Extract to an executable Linux filesystem. From this folder run
   echo "$?"    # 73
   ./bin/rattle-aarch64 --unproved examples/echo.rt -o ./echo
   printf 'Rattle ARM64\\n' | ./echo
+
+{extra_examples}
 
 仅适用于 Linux ARM64 glibc 环境。请解压到可执行的 Linux 目录。
 使用 --unproved 编译可信源码。完整标准库、编译器自举与 ARM 指令证明尚未完成。
