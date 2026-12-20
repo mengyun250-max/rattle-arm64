@@ -1,0 +1,44 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The backend lowers both tests into the same three instructions. Record
+-- the two-step byte insert/extract, including its old high bits.
+from Prim.Native.Nat use ℕ, ◌/◌, ◌%◌, ◌*◌, ◌+◌, ◌<◌
+from native.Bool use ltb, eqb
+from std.Bool use Bool, cond
+from std.Path use ap, refl, ◌≡◌, ◌∙◌
+from A64.Word use W
+from A64.Flags use cmp, holds, hs, eq, as_bit
+from A64.Decode use Select01, InsertByte, ExtractByte
+from A64.Machine use Map, State, run, step, execute, fetch, Next, compose, assign, forward
+
+abbrev pub first : State → Bool → State
+first s p = assign s 17 (as_bit p)
+
+abbrev pub second : State → Bool → State
+second s p = assign (first s p) 6 (s.r 6 / 256 * 256 + as_bit p % 256)
+
+abbrev pub chosen : State → Bool → State
+chosen s p = assign (second s p) 6 (as_bit p)
+
+pub lower : (x y : ℕ) → x < W → y < W →
+    cond (holds (cmp x y) 2) 0 1 ≡ as_bit (ltb x y)
+lower x y hx hy = grind_qf (hs x y hx hy)
+
+pub same : (x y : ℕ) → x < W → y < W →
+    cond (holds (cmp x y) 1) 0 1 ≡ as_bit (eqb x y)
+same x y hx hy = grind_qf (eq x y hx hy)
+
+pub pack : (m : Map) (s : State) (cc : ℕ) (p : Bool) →
+    fetch m s.pc ≡ Select01 17 cc →
+    fetch m (forward s).pc ≡ InsertByte 6 17 →
+    fetch m (forward (forward s)).pc ≡ ExtractByte 6 6 →
+    cond (holds s.nzcv cc) 0 1 ≡ as_bit p →
+    run m 3 s ≡ Next (chosen s p)
+pack m s cc p a b c bit =
+    let fix : (s.r 6 / 256 * 256 + as_bit p % 256) % 256 ≡ as_bit p = grind_qf in
+    let one : step m s ≡ Next (first s p) =
+            ap (execute m s) a ∙ ap (λ x. Next (assign s 17 x)) bit in
+    let two : step m (first s p) ≡ Next (second s p) =
+            ap (execute m (first s p)) b in
+    let three : step m (second s p) ≡ Next (chosen s p) =
+            ap (execute m (second s p)) c ∙ ap (λ x. Next (assign (second s p) 6 x)) fix in
+    compose m 2 s (first s p) _ one (compose m 1 (first s p) (second s p) _ two three)

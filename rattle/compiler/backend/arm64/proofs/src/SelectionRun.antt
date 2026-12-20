@@ -1,0 +1,120 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The caller picks one of two instruction words. Account for both arms,
+-- including the NOP, the jump over the else arm and the last SVC.
+from Prim.Native.Nat use ℕ, ◌<◌, ◌+◌, ◌*◌, ◌%◌
+from native.Bool use eqb, ltb
+from std.Bool use Bool, true, false, cond
+from std.Path use refl, ap, ◌≡◌, ◌∙◌
+from A64.Machine use State, Svc, Next, assign, execute, fetch, step, run, chain
+from A64.Immediate use decode_z
+from A64.Script use Started, bias, captured, memory, after_guard
+from A64.Selection use Inputs, Words, encode, patched, program, Descriptor, descriptor, startup,
+    map, state, call, main_call, smaller, answer, first_cost, second_cost, before, mov
+from A64.SelectionCall use returned, callee, branch, tested
+from A64.Decode use decode
+
+abbrev pub selected : Inputs → Bool → ℕ
+selected i q = cond q i.yes i.no
+
+pub fits : (i : Inputs) (q : Bool) → selected i q < 256
+fits i true = i.hit
+fits i false = i.miss
+
+mod _ (i : Inputs) where
+  abbrev site : Bool → Bool → State
+  site p q = state i (run (map i) (cond q 5 4) (branch i p q))
+
+  pub pick : (p q : Bool) →
+      (run (map i) (cond q 5 4) (branch i p q) ≡ Next (site p q)) ×
+      ((site p q).pc ≡ bias + cond q 0xc0f4 0xc100) ×
+      (fetch (map i) (site p q).pc ≡ decode (mov 6 (selected i q)))
+  pick true true = (refl, refl, refl)
+  pick true false = (refl, refl, refl)
+  pick false true = (refl, refl, refl)
+  pick false false = (refl, refl, refl)
+
+  pub materialize : (p q : Bool) →
+      step (map i) (site p q) ≡ Next (assign (site p q) 6 (selected i q))
+  materialize p q =
+      let n = selected i q in
+      let mul : n * 1 ≡ n = omega in
+      ap (execute (map i) (site p q)) ((pick p q).2 ∙ decode_z 6 n 0 (omega) (omega (fits i q)) (omega))
+        ∙ ap (λ x. Next (assign (site p q) 6 x)) mul
+
+  abbrev last : Bool → Bool → ℕ → State
+  last p q n = captured (run (map i) (cond q 9 8) (assign (site p q) 6 n))
+
+  pub finish : (p q : Bool) (n : ℕ) →
+      (run (map i) (cond q 9 8) (assign (site p q) 6 n) ≡ Svc 0 (last p q n)) ×
+      ((last p q n).pc ≡ bias + 0xc204) × ((last p q n).r 8 ≡ 94) ×
+      ((last p q n).r 0 ≡ n % 256) × ((last p q n).r 6 ≡ n) ×
+      ((last p q n).r 18 ≡ 0x12345678) × ((last p q n).sp ≡ 0x3081d000) ×
+      ((last p q n).mem (bias + 0x18000) ≡ bias + 0xc010) ×
+      ((last p q n).mem (bias + 0x18010) ≡ bias + 0xc0a0)
+  finish true true n = (refl, refl, refl, refl, refl, refl, refl, refl, refl)
+  finish true false n = (refl, refl, refl, refl, refl, refl, refl, refl, refl)
+  finish false true n = (refl, refl, refl, refl, refl, refl, refl, refl, refl)
+  finish false false n = (refl, refl, refl, refl, refl, refl, refl, refl, refl)
+
+  abbrev pub stop : Bool → Bool → State
+  stop p q = last p q (selected i q)
+
+  pub reply : (p q : Bool) → run (map i) (cond q 15 13) (branch i p q) ≡ Svc 0 (stop p q)
+  reply p q =
+      let a = cond q 5 4 in
+      let b = cond q 9 8 in
+      let total : cond q 15 13 ≡ a + (1 + b) = grind_qf in
+      let loaded = assign (site p q) 6 (selected i q) in
+      rw total (chain (map i) a (1 + b) (branch i p q) (site p q) _ (pick p q).0
+          (chain (map i) 1 b (site p q) loaded _ (materialize p q) (finish p q (selected i q)).0))
+
+  abbrev pub order : Bool
+  order = ltb i.x i.y
+
+  abbrev pub equal : Bool
+  equal = eqb (smaller i) i.k
+
+  abbrev pub final : State
+  final = stop order equal
+
+  pub caller : run (map i) (second_cost i) (returned i order) ≡ Svc 0 final
+  caller =
+      let total : second_cost i ≡ 6 + cond equal 15 13 = grind_qf in
+      rw total (chain (map i) 6 (cond equal 15 13) (returned i order) (branch i order equal) _
+          (tested i order) (reply order equal))
+
+  abbrev pub count : ℕ
+  count = 59 + (first_cost i + second_cost i)
+
+  pub from_guard : run (map i) count (before i) ≡ Svc 0 final
+  from_guard =
+      chain (map i) 59 (first_cost i + second_cost i) (before i) (call i) _ (main_call i).0
+          (chain (map i) (first_cost i) (second_cost i) (call i) (returned i order) _ (callee i).0 caller)
+
+  abbrev pub steps : ℕ
+  steps = 50 + 14 + 52 + 67 + 13 + 11 + count
+
+  pub cost : steps ≡ 312 + cond order 2 0 + cond equal 2 0
+  cost = grind_qf
+
+-- The witness includes the intermediate return register and the final one.
+abbrev pub Complete : Words → Inputs → Type 0
+Complete w i = (w ≡ encode i) × Descriptor i × Started (patched w) ×
+    (run (memory (patched w) 6) (count i) (after_guard (patched w)) ≡ Svc 0 (final i)) ×
+    ((returned i (order i)).r 6 ≡ smaller i) ×
+    ((final i).pc ≡ bias + 0xc204) × ((final i).r 8 ≡ 94) ×
+    ((final i).r 0 ≡ answer i) × ((final i).r 6 ≡ answer i) ×
+    ((final i).r 18 ≡ 0x12345678) × ((final i).sp ≡ 0x3081d000) ×
+    ((final i).mem (bias + 0x18000) ≡ bias + 0xc010) ×
+    ((final i).mem (bias + 0x18010) ≡ bias + 0xc0a0) ×
+    (steps i ≡ 312 + cond (order i) 2 0 + cond (equal i) 2 0)
+
+pub all_inputs : (i : Inputs) → Complete (encode i) i
+all_inputs i =
+    let done = finish i (order i) (equal i) (answer i) in
+    let mask : answer i % 256 ≡ answer i = omega (fits i (equal i)) in
+    (refl, descriptor i, startup i, from_guard i, (callee i).1, done.1, done.2,
+     done.3 ∙ mask, done.4, done.5, done.6, done.7, done.8, cost i)
+
+pub from_entry : (w : Words) (i : Inputs) → w ≡ encode i → Complete w i
+from_entry w i words = rw words (all_inputs i)

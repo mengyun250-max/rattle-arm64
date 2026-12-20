@@ -1,0 +1,97 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- A variable MOVZ word in a real file, before building the executable map.
+-- Use the same program at every syscall and across the final 57 steps.
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌*◌, ◌<◌
+from std.Bool use true, false
+from std.Path use refl, ap, ◌∙◌, ◌≡◌
+from A64.Machine use Map, State, Result, put, Svc, Next, run, chain, compose, assign, execute
+from A64.ContractImage use file, length
+from A64.Elf use shape, relative, rela
+from A64.Script use Program, bias, Started, after_guard, begin, memory, captured
+from A64.Word use little
+from A64.Decode use decode, MoveZ
+from A64.Immediate use immediate, decode_z
+
+abbrev pub patched : ℕ → Program
+patched w = record { file = put file 0xc02c w; length = length; rw_bytes = 16; embedded = λ _. false }
+
+abbrev pub literal : ℕ → ℕ
+literal n = little (immediate false 6 n 0)
+
+-- Until the program fetches the varying instruction its word is arbitrary.
+mod _ (w : ℕ) where
+  abbrev pub Descriptor : Type 0
+  Descriptor = let f = (patched w).file in
+      (shape f length 0xc050 0x18000 ≡ true) × (relative f ≡ true) ×
+      (rela f 0 ≡ 0x18000) × (rela f 1 ≡ 1027) × (rela f 2 ≡ 0xc010)
+
+  pub descriptor : Descriptor
+  descriptor = (refl, refl, refl, refl, refl)
+
+  pub boot : Started (patched w)
+  boot = (
+      (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl),
+      (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl),
+      (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl),
+      (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl,
+       refl, refl, refl, refl, refl, refl, refl, refl),
+      (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl),
+      (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl))
+
+  abbrev pub map : Map
+  map = memory (patched w) 6
+
+  abbrev pub before : State
+  before = after_guard (patched w)
+
+  abbrev state : Result → State
+  state (Next s) = s
+  state _ = begin (patched w)
+
+  abbrev pub body : State
+  body = state (run map 48 before)
+
+  pub prefix : (run map 48 before ≡ Next body) × (body.pc ≡ bias + 0xc02c) ×
+      (body.r 18 ≡ 0x12345678) × (body.mem (bias + 0x18000) ≡ bias + 0xc010) ×
+      (map.image 0xc02c ≡ w)
+  prefix = (refl, refl, refl, refl, refl)
+
+  abbrev pub loaded : ℕ → State
+  loaded n = assign body 6 n
+
+  abbrev pub last : ℕ → State
+  last n = captured (run map 8 (loaded n))
+
+  pub tail : (n : ℕ) → (run map 8 (loaded n) ≡ Svc 0 (last n)) ×
+      ((last n).pc ≡ bias + 0xc134) × ((last n).r 0 ≡ n % 256) ×
+      ((last n).r 8 ≡ 94) × ((last n).r 6 ≡ n) × ((last n).r 18 ≡ 0x12345678) ×
+      ((last n).sp ≡ 0x3081d000) × ((last n).mem (bias + 0x18000) ≡ bias + 0xc010)
+  tail n = (refl, refl, refl, refl, refl, refl, refl, refl)
+
+pub materialize : (w n : ℕ) → w ≡ literal n → n < 256 →
+    run (map w) 9 (body w) ≡ Svc 0 (last w n)
+materialize w n matched bound =
+    let inst : decode w ≡ MoveZ 6 n 1 =
+            ap decode matched ∙ decode_z 6 n 0 (omega) (omega) (omega) in
+    let mul : n * 1 ≡ n = omega in
+    compose (map w) 8 (body w) (loaded w n) _
+        (ap (execute (map w) (body w)) inst ∙ ap (λ x. Next (loaded w x)) mul)
+        (tail w n).0
+
+abbrev pub Complete : ℕ → ℕ → Type 0
+Complete w n = Descriptor w × Started (patched w) ×
+    (run (map w) 57 (before w) ≡ Svc 0 (last w n)) ×
+    ((last w n).pc ≡ bias + 0xc134) × ((last w n).r 8 ≡ 94) ×
+    ((last w n).r 0 ≡ n) × ((last w n).r 6 ≡ n) × ((last w n).r 18 ≡ 0x12345678) ×
+    ((last w n).sp ≡ 0x3081d000) × ((last w n).mem (bias + 0x18000) ≡ bias + 0xc010) ×
+    (50 + 14 + 52 + 67 + 13 + 11 + 48 + 1 + 8 ≡ 264)
+
+pub from_entry : (w n : ℕ) → w ≡ literal n → n < 256 → Complete w n
+from_entry w n matched bound =
+    let done = tail w n in
+    (descriptor w, boot w,
+     chain (map w) 48 9 (before w) (body w) _ (prefix w).0 (materialize w n matched bound),
+     done.1, done.3, done.2 ∙ (omega), done.4, done.5, done.6, done.7, refl)
+
+pub all_bytes : (n : ℕ) → n < 256 → Complete (literal n) n
+all_bytes n = from_entry (literal n) n refl

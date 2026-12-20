@@ -1,0 +1,126 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The entire minimum caller family with independently varying arguments,
+-- test and two results. Keep the exact code size and all branch targets.
+from Prim.Native.Nat use ℕ, ◌<◌, ◌+◌, ◌-◌, ◌*◌
+from native.Bool use eqb, ltb
+from std.Bool use Bool, true, false, cond
+from std.Path use refl, ap, ◌≡◌, ◌∙◌
+from A64.Machine use Map, State, Result, Next, put, run, execute, step, compose, assign, chain
+from A64.Word use little
+from A64.Decode use MoveZ
+from A64.Immediate use immediate, decode_z
+from A64.CompareImmediate use compare
+from A64.MinimumImage use file, length
+from A64.Script use Program, bias, sp, Started, after_guard, begin, memory
+from A64.Elf use relative_table, rela, shape
+
+pub record Inputs : Type 0 where
+    pub x : ℕ
+    pub y : ℕ
+    pub k : ℕ
+    pub yes : ℕ
+    pub no : ℕ
+    pub left : x < 65536
+    pub right : y < 65536
+    pub test : k < 4096
+    pub hit : yes < 256
+    pub miss : no < 256
+
+pub record Words : Type 0 where
+    pub x0 : ℕ
+    pub x1 : ℕ
+    pub cmp : ℕ
+    pub equal : ℕ
+    pub other : ℕ
+
+abbrev pub mov : ℕ → ℕ → ℕ
+mov d n = little (immediate false d n 0)
+
+abbrev pub encode : Inputs → Words
+encode i = record {
+    x0 = mov 0 i.x; x1 = mov 1 i.y; cmp = little (compare 6 i.k);
+    equal = mov 6 i.yes; other = mov 6 i.no;
+}
+
+abbrev pub patched : Words → Program
+patched w =
+    let args = put (put file 0xc0bc w.x0) 0xc0c0 w.x1 in
+    let cmp = put args 0xc0d0 w.cmp in
+    record { file = put (put cmp 0xc0f4 w.equal) 0xc100 w.other;
+             length = length; rw_bytes = 32; embedded = λ _. false }
+
+abbrev pub program : Inputs → Program
+program i = patched (encode i)
+
+abbrev pub Descriptor : Inputs → Type 0
+Descriptor i = let f = (program i).file in
+    (shape f length 0xc120 0x18000 ≡ true) × (relative_table f 2 ≡ true) ×
+    (rela f 0 ≡ 0x18000) × (rela f 1 ≡ 1027) × (rela f 2 ≡ 0xc010) ×
+    (rela f 3 ≡ 0x18010) × (rela f 4 ≡ 1027) × (rela f 5 ≡ 0xc0a0)
+
+pub descriptor : (i : Inputs) → Descriptor i
+descriptor i = (refl, refl, refl, refl, refl, refl, refl, refl)
+
+pub startup : (i : Inputs) → Started (program i)
+startup i = (
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl),
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl),
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl),
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl,
+     refl, refl, refl, refl, refl, refl, refl, refl),
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl),
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl))
+
+mod _ (i : Inputs) where
+  abbrev pub map : Map
+  map = memory (program i) 6
+
+  abbrev pub before : State
+  before = after_guard (program i)
+
+  abbrev pub state : Result → State
+  state (Next s) = s
+  state _ = begin (program i)
+
+  abbrev pub load_args : State
+  load_args = state (run map 57 before)
+
+  pub prefix : (run map 57 before ≡ Next load_args) × (load_args.pc ≡ bias + 0xc0bc) ×
+      (load_args.sp ≡ 0x3081d000 - 112) × (load_args.r 27 ≡ 0x3001d000) ×
+      (load_args.mem (bias + 0x18000) ≡ bias + 0xc010) ×
+      (load_args.mem (bias + 0x18010) ≡ bias + 0xc0a0)
+  prefix = (refl, refl, refl, refl, refl, refl)
+
+  abbrev first : State
+  first = assign load_args 0 i.x
+
+  abbrev pub call : State
+  call = assign first 1 i.y
+
+  pub arguments : run map 2 load_args ≡ Next call
+  arguments =
+      let x : i.x * 1 ≡ i.x = omega in
+      let y : i.y * 1 ≡ i.y = omega in
+      let a : step map load_args ≡ Next first =
+              ap (execute map load_args) (decode_z 0 i.x 0 (omega) i.left (omega))
+              ∙ ap (λ v. Next (assign load_args 0 v)) x in
+      let b : step map first ≡ Next call =
+              ap (execute map first) (decode_z 1 i.y 0 (omega) i.right (omega))
+              ∙ ap (λ v. Next (assign first 1 v)) y in
+      compose map 1 load_args first _ a b
+
+  pub main_call : (run map 59 before ≡ Next call) × (call.pc ≡ bias + 0xc0c4) ×
+      (call.r 0 ≡ i.x) × (call.r 1 ≡ i.y) × (call.r 18 ≡ 0x12345678)
+  main_call = (chain map 57 2 before load_args _ prefix.0 arguments, refl, refl, refl, refl)
+
+  abbrev pub smaller : ℕ
+  smaller = cond (ltb i.x i.y) i.x i.y
+
+  abbrev pub answer : ℕ
+  answer = cond (eqb smaller i.k) i.yes i.no
+
+  abbrev pub first_cost : ℕ
+  first_cost = cond (ltb i.x i.y) 29 27
+
+  abbrev pub second_cost : ℕ
+  second_cost = cond (eqb smaller i.k) 21 19

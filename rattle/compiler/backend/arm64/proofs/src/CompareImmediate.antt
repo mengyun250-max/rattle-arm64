@@ -1,0 +1,40 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- SUBS XZR,Xn,#imm12 with no shift (alias CMP) as emitted in the caller.
+from Prim.Native.Nat use ℕ, ◌<◌, ◌+◌, ◌*◌, ◌/◌, ◌%◌
+from native.Bits use bit_laws
+from native.Bool use ltb
+from std.Bool use true, false
+from std.Path use refl, ◌≡◌
+from A64.Word use little, fetch32
+from A64.Decode use decode, matches, set, CmpImm
+
+abbrev pub compare : ℕ → ℕ → ℕ
+compare r k = 0xf100001f + 32 * r + 1024 * k
+
+pub cmp_imm : (r k : ℕ) → r < 32 → k < 4096 →
+    decode (little (compare r k)) ≡ CmpImm r k
+cmp_imm r k reg small =
+    let w = compare r k in
+    let ok : ltb w 4294967296 ≡ true = grind_qf in
+    let major : w / 67108864 ≡ 60 = omega in
+    let byte : w / 16777216 ≡ 241 = omega in
+    let head : w / 8388608 ≡ 482 = omega in
+    let top : set w 31 ≡ true = grind_qf in
+    let shift : set w 22 ≡ false = grind_qf in
+    let rn : w / 32 % 32 ≡ r = omega in
+    let imm : w / 1024 % 4096 ≡ k = omega in
+    let scale : k * 1 ≡ k = omega in
+    let g0 : matches w 0x7e000000 0x34000000 ≡ false = grind bit_laws in
+    let g1 : matches w 0x7e000000 0x36000000 ≡ false = grind bit_laws in
+    let g2 : matches w 0xfffffc1f 0xd61f0000 ≡ false = grind bit_laws in
+    let g3 : matches w 0xfffffc1f 0xd63f0000 ≡ false = grind bit_laws in
+    let g4 : matches w 0xfffffc1f 0xd65f0000 ≡ false = grind bit_laws in
+    let g5 : matches w 0x9fe0fc00 0x8b000000 ≡ false = grind bit_laws in
+    let g6 : matches w 0xffe0fc00 0x8b000c00 ≡ false = grind bit_laws in
+    let g7 : matches w 0x9fe0fc00 0x9a000000 ≡ false = grind bit_laws in
+    let g8 : matches w 0x7fe0ffe0 0x2a0003e0 ≡ false = grind bit_laws in
+    let g9 : matches w 0xfffffc00 0x12001c00 ≡ false = grind bit_laws in
+    let g10 : matches w 0xfffffc00 0x52030000 ≡ false = grind bit_laws in
+    let g11 : matches w 0xff80001f 0xf100001f ≡ true = grind bit_laws in
+    rw (fetch32 w (omega), ok, major, byte, head, top, g0, g1, g2, g3, g4, g5,
+        g6, g7, g8, g9, g10, g11, rn, imm, shift, scale) refl
