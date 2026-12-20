@@ -182,13 +182,15 @@ done
 
 第五版证明使用 0.19.2 SDK。`--case syscalls` 检查 [Rattle 运行时](../../runtime/src/arm64_linux.rt) 生成的入口。
 `--case adapters` 检查 [兼容适配器](../../runtime/arm64_linux/compat.c) 的全部 53 个分派，其中 48 个入口继续检查到内核请求或本地返回，并核对条件返回。
-二者都只读取目标 ELF。用 `--sdk "$SDK"` 替换 `--elf elf/syscalls` 时会先调用 SDK，
+`--case buffers` 检查余下五个入口的缓冲区操作、循环、错误处理与条件返回。
+三者都只读取目标 ELF。用 `--sdk "$SDK"` 替换 `--elf elf/syscalls` 时会先调用 SDK，
 以 `--incremental` 链接原有合约样例。这个链接模式保留全部运行时入口，无需让程序实际发出每种系统调用。
 
 ```sh
 export ANTT="$SDK/bin/antt"
 python3 tests/arm64_elf/machine.py --case syscalls --elf elf/syscalls --report calls.json
 python3 tests/arm64_elf/machine.py --case adapters --elf elf/syscalls --report adapters.json
+python3 tests/arm64_elf/machine.py --case buffers --elf elf/syscalls --report buffers.json
 ```
 
 普通链接会裁去未使用的入口。检查 Sculta-Rattle `e231cde` 这份实际 CLI 可按名称选取保留的两个入口。
@@ -297,12 +299,36 @@ AnTT 复核每个入口的所有机器字、对齐、长度和可执行段范围
 假定所用缓冲区与寄存器保存区和临时栈分离。文件状态转换仅在成功时要求相应缓冲区可用。
 所检查的调用者不会把原始 ELF 的所有内存默认视为可用，也不对无效指针、异步改写或并发访问给出保证。
 
+### 五个涉及可变长度缓冲区的入口
+
+`--case buffers` 与 `--case adapters` 从同一 ELF 取得 53 个入口和 `__a64_compat` 的指令表。
+第二份报告的 `pending_returns` 正好对应第三份报告的 `buffer_names`。
+合并前要比较三份报告的 `sha256`，再比较后两份报告的 `target`、`span`、`sites`、`image_sha256` 和 `slots_sha256`。
+只统计下列给定前提下的路径。循环按任意合法长度归纳。
+
+| 入口 | 机器码结论与输入条件 |
+| --- | --- |
+| [三种 epoll 等待](buffers/src/WaitLink.antt) | 低 32 位计数须在 1 到 134217727 之间。计数非法先返回 -22，计数合法但空指针返回 -14。分配为零或返回 Linux 错误字时返回 -12。核对 `mmap`、等待请求、`munmap` 与原等待结果。 |
+| [openat2](buffers/src/HowLink.antt) | 空指针、长度小于 24 或大于 65536 时按原样转发。其余情况要求前三个对齐单元可读。首字交换两组标志位，`Q0` 搬运 mode 和 resolve。24 字节时传入栈副本。更长时验证分配、失败返回、从偏移 8 开始的字节复制和释放。 |
+| [getdents](buffers/src/DirLink.antt) | 对 `getdents64` 的零或负返回值不读用户内存。正返回要求给定长度范围可读写，记录在该范围内。每条保留前 18 字节，名字与填充左移一字节，类型末置。有效前缀后若能读到下一条长度而该长度小于 20 或超过剩余空间，返回 -5，保留此前已转好的记录。 |
+
+[事件批处理](buffers/src/BatchLink.antt) 在等待结果为正时要求结果不超过请求计数，且源、目标与寄存器保存区互不重叠。
+逐条把 16 字节记录转成 12 字节，跳过 4 字节填充，支持非对齐目标。非正结果直接释放临时区。
+[扩展副本](buffers/src/HowBytes.antt) 要求对齐、独立且可写的映射，分配后源中待复制字节不变。
+两种需要释放的路径都将最初调用的结果交还给调用者，不用释放操作的返回码替代。
+
+[逐字节循环](buffers/src/ByteLoop.antt) 分别处理按索引复制和重叠左移。
+[目录循环](buffers/src/DirLoop.antt) 按原始回复中记录的长度推进。对总计 `n` 字节的 `r` 个完整记录，
+循环执行的指令数满足 `steps + 76*r = 5*n`，不含系统调用和循环外的收尾。
+异常路径需要下一条的偏移 16、17 可读。若回复只剩 1 到 17 字节，无法从回复自身的长度得到这个前提。
+[字节模型](buffers/src/Bytes.antt) 从小端 64 位单元读写，要求覆盖相应字节的单元具有相应权限。证明包含写入区域以外的字节保持不变。
+
 ### 适用条件
 
 本版适配器长 3,192 字节。最初 18 个参数转换入口和 15 个文件控制入口从进入适配器至发出请求共 25 至 32 步。证明采用加载偏移 `0x4000`，
 在外层 192 字节之外另需 32 字节栈空间。若内核应答，PC 前进四字节，`x0`、内存和标志可变，
-其余寄存器、SP 和帧中有效单元保持。剩余 `openat2`、`getdents`、`epoll_wait`、`epoll_pwait`、`epoll_pwait2` 已验证分派和外层条件返回，
-本工程尚未覆盖这些入口的全部内部路径。
+其余寄存器、SP 和帧中有效单元保持。每次返回都依赖相应的内核应答约定。覆盖率按当前运行时的 301 个符号计，包含共用实现的别名。
+这不代表已经证明 301 个不同的 Linux 系统调用，也不推及任意 MIR。
 没有执行或证明内核，也没有证明应用一定调用这些入口。
 
 `--negative` 在整表检查中改变参数宽度、调用号、恢复来源、适配器分支及向量目标。
@@ -310,7 +336,12 @@ AnTT 复核每个入口的所有机器字、对齐、长度和可执行段范围
 另分别改动 `open` 的插入源寄存器、`F_GETFL` 的返回寄存器和模型 72 的跳转目标，应各自拒绝对应定理。
 第五版又改动 `dup2` 的条件码、事件数据的写入来源、三个状态调用共用的存储指令、`time` 的写回来源、
 `poll` 的移位源、两个微秒接口的乘法目标和 `select` 判断错误状态的分支。仅报告预期声明的类型不匹配才计入拒绝。
-报告保存在 `arm64_syscalls` 和 `arm64_adapters` 下。两类输入的整文件 SHA-256 应一致。
+缓冲区检查另改动事件存储源、向量读取基址、扩展字节来源、文件名字节来源和记录长度分支。
+第五版的三份系统调用报告分别在 `arm64_syscalls`、`arm64_adapters`、`arm64_buffers` 中记录 5、12、5 个定向变异。
+字节和向量读写参考 [LDRB](https://www.scs.stanford.edu/~zyedidia/arm64/ldrb_reg.html)、
+[STRB](https://www.scs.stanford.edu/~zyedidia/arm64/strb_reg.html)、
+[LDUR SIMD](https://www.scs.stanford.edu/~zyedidia/arm64/ldur_fpsimd.html) 和
+[STUR SIMD](https://www.scs.stanford.edu/~zyedidia/arm64/stur_fpsimd.html)。
 复验依赖同一编译器版本和元数据。寄存器对与位域指令参考
 [STP SIMD](https://www.scs.stanford.edu/~zyedidia/arm64/stp_fpsimd.html)、
 [LDP SIMD](https://www.scs.stanford.edu/~zyedidia/arm64/ldp_fpsimd.html)、

@@ -713,7 +713,7 @@ def verify_adapters(path, work, report, negative):
     print(f"AnTT accepted {len(sites)} dispatches ({len(models)} models) in __a64_compat "
           f"at {target:#x}, {len(bound)} linked conditional returns "
           f"({len(routes)} simple, {len(FCNTL_NAMES)} fcntl, {len(CONDITIONAL_NAMES)} branching), "
-          f"{len(pending)} without a full return proof", flush=True)
+          f"{len(pending)} covered separately by --case buffers", flush=True)
     rejected = []
     if negative:
         # Mutate actual bytes independently. The shared UBFIZ change must
@@ -749,6 +749,99 @@ def verify_adapters(path, work, report, negative):
             dispatch_names=list(DISPATCH_NAMES), dispatch_models=models,
             routes=list(ROUTE_NAMES), fcntl_commands=list(FCNTL_NAMES),
             conditional_names=list(CONDITIONAL_NAMES), pending_returns=pending,
+            image_sha256=hashlib.sha256(table.encode()).hexdigest(),
+            slots_sha256=hashlib.sha256(slots.encode()).hexdigest(),
+            rejected_mutations=rejected,
+        )
+        publish(report, result)
+
+
+def verify_buffers(path, work, report, negative):
+    """Check the five buffer conversions on the same input used by the adapter suite."""
+    from runtime_calls import CONDITIONAL_NAMES, DISPATCH_NAMES, FCNTL_NAMES, ROUTE_NAMES, TABLES
+    if report and report.exists() and path.samefile(report):
+        raise ValueError("report must not replace an input")
+    elf = path.read_bytes()
+    case, code, target, span, sites, slots = adapter_input(elf)
+    adapters = project_files(PROJECT / "adapters", work / "proof-adapters")
+    src = project_files(PROJECT / "buffers", work / "proof-buffers", A64Adapters=adapters.parent)
+    table = adapter_image(code, case, target, span)
+    (adapters / "Image.antt").write_text(table, encoding="utf-8")
+    (adapters / "Slots.antt").write_text(slots, encoding="utf-8")
+    waits = {"epoll_wait", "epoll_pwait", "epoll_pwait2"}
+    names = waits | {"openat2", "getdents"}
+    others = {*ROUTE_NAMES, *FCNTL_NAMES, *CONDITIONAL_NAMES}
+    if (len(sites) != 53 or len(others) != 48 or set(DISPATCH_NAMES) - others != names):
+        raise ValueError("unexpected compatibility buffer coverage")
+    required = {
+        "A64Buffers.Count": {"guard", "size", "mmap_result", "error"},
+        "A64Buffers.Alu": {"step"},
+        "A64Buffers.Wait": waits | {"Request", "Start"},
+        "A64Buffers.Allocation": waits | {"Route", "Waiting"},
+        "A64Buffers.Bytes": {"Words", "Region", "keep", "bounded", "copied", "other_cell"},
+        "A64Buffers.Pack": {"pack", "location"},
+        "A64Buffers.Many": {"fields", "fits", "outside", "cells"},
+        "A64Buffers.EventStep": waits | {"step", "Cycle"},
+        "A64Buffers.EventLoop": {"move", "execute", "Completed"},
+        "A64Buffers.Cleanup": waits | {"Cleanup"},
+        "A64Buffers.WaitReply": waits | {"empty", "failed", "positive"},
+        "A64Buffers.Release": {"stable", "finish"},
+        "A64Buffers.Batch": {"describe", "Packed"},
+        "A64Buffers.BatchLink": {"Verified", "verify"},
+        "A64Buffers.WaitLink": waits | {"Verified", "verify"},
+        "A64Buffers.Slide": {"copied", "cell", "words", "away"},
+        "A64Buffers.ByteStep": {"step", "openat2", "getdents"},
+        "A64Buffers.ByteLoop": {"execute", "extend", "shift"},
+        "A64Buffers.HowGuard": {"openat2", "inside", "outside"},
+        "A64Buffers.HowFields": {"step", "Fields", "openat2"},
+        "A64Buffers.HowStack": {"contents", "stage", "openat2"},
+        "A64Buffers.HowMap": {"bad", "good", "openat2"},
+        "A64Buffers.HowBytes": {"Copied", "describe"},
+        "A64Buffers.HowEnd": {"Released", "finish"},
+        "A64Buffers.HowCopy": {"Sent", "send"},
+        "A64Buffers.HowLink": {"Verified", "verify", "openat2"},
+        "A64Buffers.DirRecord": {"layout", "cells", "outside"},
+        "A64Buffers.DirGuard": {"compare", "decode", "check", "good", "bad"},
+        "A64Buffers.DirName": {"prepare", "copy"},
+        "A64Buffers.ByteCount": {"chain", "ticks"},
+        "A64Buffers.DirTail": {"end_addr", "finish"},
+        "A64Buffers.DirStep": {"step"},
+        "A64Buffers.DirBatch": {"Entries", "Output", "prepend", "keep"},
+        "A64Buffers.DirLoop": {"Traversed", "execute"},
+        "A64Buffers.DirCall": {"Route", "getdents"},
+        "A64Buffers.DirEnd": {"success", "failure"},
+        "A64Buffers.DirLink": {"Verified", "verify", "getdents"},
+    }
+    result = check_tree(src, required, ["nat", "char", "string"])
+    print(f"AnTT accepted {len(names)} linked buffer paths at {target:#x}: "
+          f"{', '.join(sorted(names))}", flush=True)
+    rejected = []
+    if negative:
+        # Each isolated edit must be rejected by the specific declaration
+        # for that loop, header or vector transfer, not by a parser error.
+        for rel, xor, module, name in (
+            (0x178, 1, "EventStep", "epoll_wait"),      # STUR W12 -> W13
+            (0x864, 32, "HowFields", "openat2"),       # LDUR Q0 base register
+            (0xc20, 1, "ByteStep", "openat2"),         # extension source byte
+            (0x3a4, 1, "ByteStep", "getdents"),        # filename source byte
+            (0x384, 1, "DirGuard", "compare"),         # B.HI -> B.LS
+        ):
+            offset = target + rel
+            changed = Image(code.size, dict(code.words))
+            word = int.from_bytes(code.words[offset], "little") ^ xor
+            changed.words[offset] = word.to_bytes(4, "little")
+            image = adapter_image(changed, case, target, span)
+            (adapters / "Image.antt").write_text(image, encoding="utf-8")
+            failures = expect_mismatch(src, f"A64Buffers.{module}")
+            if failures != [name]:
+                raise ValueError(f"expected only {name} in {module} to fail, got {failures}")
+            rejected.append(dict(offset=offset, xor=xor, module=module, failures=failures))
+            print(f"AnTT rejected the change at {offset:#x} in {module}: {name}", flush=True)
+    if report:
+        result["arm64_buffers"] = dict(
+            entry=case.entry, sha256=hashlib.sha256(elf).hexdigest(), file_size=len(elf),
+            metadata_sha256=TABLES, sites=sites, target=target, span=span, load_bias=0x4000,
+            buffer_names=sorted(names),
             image_sha256=hashlib.sha256(table.encode()).hexdigest(),
             slots_sha256=hashlib.sha256(slots.encode()).hexdigest(),
             rejected_mutations=rejected,
@@ -1161,8 +1254,8 @@ def verify(inputs, work, report=None, negative=False, mir_dir=None, crate_dir=No
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--case", choices=[*CASES, "startup", "boot", "literal", "selection", "constants", "syscalls", "adapters", "contracts", "all"], default="contract",
-                        help="check an ELF, startup, entry to main, literal, selection, constant loads, syscall wrappers, compatibility adapters, both contracts, or all three main examples")
+    parser.add_argument("--case", choices=[*CASES, "startup", "boot", "literal", "selection", "constants", "syscalls", "adapters", "buffers", "contracts", "all"], default="contract",
+                        help="check an ELF, startup, entry to main, literal, selection, constant loads, syscall wrappers, compatibility adapters, buffer conversions, both contracts, or all three main examples")
     inputs_group = parser.add_mutually_exclusive_group()
     inputs_group.add_argument("--elf", type=Path, help="read this already built PIE, never execute it")
     inputs_group.add_argument("--elf-dir", type=Path, help="read PIEs named contract, minimum, wide")
@@ -1228,12 +1321,14 @@ def main():
         return
     if args.sdk and (args.sdk / "bin/antt").is_file():
         os.environ.setdefault("ANTT", str((args.sdk / "bin/antt").resolve()))
-    if args.case in ("syscalls", "adapters"):
+    if args.case in ("syscalls", "adapters", "buffers"):
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp)
             case = Case("syscalls", "arm64_contract", 0, (), (), "")
             path = args.elf_dir / "syscalls" if args.elf_dir else args.elf or build(case, work, args.sdk)
-            if args.case == "adapters":
+            if args.case == "buffers":
+                verify_buffers(path, work, args.report, args.negative)
+            elif args.case == "adapters":
                 verify_adapters(path, work, args.report, args.negative)
             else:
                 verify_calls(path, args.call, work, args.report, args.negative)

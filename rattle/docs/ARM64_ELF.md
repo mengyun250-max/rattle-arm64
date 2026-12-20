@@ -305,11 +305,12 @@ python3 tests/arm64_elf/machine.py --case boot --elf "$APP" --report boot.json
 
 第五版证明 `aarch64-v0.19.2-proofs.5` 继续使用同一份 SDK。
 在 `rattle/` 中运行下列命令即可重建并检查带全部系统调用入口的增量链接程序。
-两次构建采用同一个合约样例。复验包已提供 `elf/syscalls`，可用 `--elf elf/syscalls` 代替 `--sdk "$SDK"`。
+三次构建采用同一个合约样例。复验包已提供 `elf/syscalls`，可用 `--elf elf/syscalls` 代替 `--sdk "$SDK"`。
 
 ```sh
 python3 tests/arm64_elf/machine.py --case syscalls --sdk "$SDK" --report calls.json
 python3 tests/arm64_elf/machine.py --case adapters --sdk "$SDK" --report adapters.json
+python3 tests/arm64_elf/machine.py --case buffers --sdk "$SDK" --report buffers.json
 ```
 
 ### 本次开发环境验证
@@ -319,7 +320,10 @@ python3 tests/arm64_elf/machine.py --case adapters --sdk "$SDK" --report adapter
   53 个兼容入口核对参数、栈帧和条件返回，也检查 37 个模型号在适配器内的分派。
   其中 18 个参数转换入口、遵守上游命令约束的 15 个 `fcntl` 入口和 15 个有分支的入口已检查到请求或本地返回，并验证条件返回。
   包括 `open`、`openat` 的文件标志、`F_GETFL` 的错误码、事件和文件状态结构转换、时间换算及 `select` 的中断写回。
-  这两个工程共拒绝了 17 个定向变异。适配器工程单独列出 5 个还涉及可变长缓冲区的入口。
+  [缓冲区工程](../compiler/backend/arm64/proofs/buffers/src/Lib.antt) 的 38 个模块共 280 项声明，覆盖最后 5 个入口。
+  它核对三种 `epoll` 等待、`openat2` 的固定与扩展长度，以及 `getdents` 的变长记录转换。
+  这三个工程对同一份 ELF 合计拒绝 22 个定向变异。301 是已检查条件路径的运行时入口数，包含别名。
+  内核须按约定应答，缓冲区须满足长度、权限和分离条件。异常目录记录至少要能读取长度字段。
   详见[入口定理与前提](../compiler/backend/arm64/proofs/README.md#从运行时符号检查系统调用)。
 - Sculta-Rattle 的 `write` 和 `exit_group` 入口共 13 条指令另行通过检查。
 
