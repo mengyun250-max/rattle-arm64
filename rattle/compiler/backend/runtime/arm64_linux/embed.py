@@ -16,7 +16,7 @@ HERE = Path(__file__).resolve().parent
 DEST = HERE.parent / "src" / "arm64_linux" / "adapters.rt"
 EXPECTED = {"start", "map_pages", "unmap_pages", "remap_pages", "wait",
             "wake", "report", "spawn", "compat"}
-FLAGS = ("-std=c11 -Os -Wall -Wextra -Werror -ffreestanding -fno-builtin "
+FLAGS = ("-std=c11 -Os -Wall -Wextra -Werror -ffreestanding -fno-builtin -fno-strict-aliasing "
          "-fno-stack-protector -fno-asynchronous-unwind-tables -fno-unwind-tables "
          "-fno-jump-tables -ffunction-sections -fno-pic -fno-sanitize=all "
          "-mgeneral-regs-only -ffixed-x18")

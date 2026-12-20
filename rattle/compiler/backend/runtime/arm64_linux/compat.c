@@ -43,10 +43,19 @@ S linux_compat(U a,U b,U c,U d,U e,U f,U nr) {
     case 2: return SC4(56,AT_FDCWD,a,flags(b),c);
     case 257: return SC4(56,a,b,flags(c),d);
     case 437: {
-        if (d<24 || !c || d>24) return SC4(437,a,b,c,d);
+        // struct open_how is extensible. Leave length and unknown bytes
+        // for the kernel to validate, including its actual page limit.
+        if (d<24 || !c || d>65536) return SC4(437,a,b,c,d);
         const U *how=(const U*)c;
         U translated[3]={flags(how[0]),how[1],how[2]};
-        return SC4(437,a,b,translated,d);
+        if (d==24) return SC4(437,a,b,translated,d);
+        U copy=map(d);
+        if (!copy) return -12;
+        ((U*)copy)[0]=translated[0];
+        for (U i=8; i<d; i++) ((Byte*)copy)[i]=((const Byte*)how)[i];
+        S result=SC4(437,a,b,copy,d);
+        SC2(215,copy,d);
+        return result;
     }
     case 33: // dup2(fd,fd) checks the descriptor without changing its flags.
         if ((W)a==(W)b) {

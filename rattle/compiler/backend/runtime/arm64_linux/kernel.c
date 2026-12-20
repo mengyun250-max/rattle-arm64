@@ -98,7 +98,10 @@ U linux_spawn(U entry, U argument, U size, U enter, U reserve, U locals, U def, 
     if (!size) size=def;
     if (!size || size>MAX_STACK || reserve>MAX_STACK || locals>(1UL<<46)) return 0;
     U stack=(size+reserve+15)&~15UL;
-    U region=stack+((locals+15)&~15UL)+4096+64;
+    // The kernel may align mmap to 4 KiB, even though the ELF layout
+    // rounds the TLS start to at least 16 KiB. Keep that padding, the 96
+    // bytes saved by enter_code and our 64-byte argument frame disjoint.
+    U region=stack+((locals+15)&~15UL)+GUARD+96+64;
     U addr=guarded(region);
     if (!addr) return 0;
     U *frame=(U *)(addr+GUARD+region-64);

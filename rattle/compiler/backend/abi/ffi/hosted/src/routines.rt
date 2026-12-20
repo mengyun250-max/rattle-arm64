@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Modified for the ARMv8-A Android/Linux port.
 
 //! The routines in which a hosted program differs from a standalone one.
 //!
@@ -343,7 +344,11 @@ pub fn unmap_region(asm: &mut Assembler)
 fn load_mapping_size(asm: &mut Assembler, to: Register)
     ensures settles { SettlesWithin asm.old asm.new 16 }
 {
-    asm.emit(Lea(to, at(R13, GUARD)));
+    // R13 describes the logical region. The thread pointer rounds the
+    // start of its TLS copy up to an ELF page. On a 4 KiB kernel this can
+    // put the last local past the logical end. Keep map and unmap equal.
+    let slack = if Instruction::WRITES_A64 { 16384 } else { 0 };
+    asm.emit(Lea(to, at(R13, GUARD + slack)));
 }
 
 /// On A64 this first pushes the record of x29 and x30 (`stp x29, x30, [sp, #-16]!; mov x29, sp`),

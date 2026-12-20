@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Modified for the ARMv8-A Android/Linux port.
 
 //! Calls from foreign code, which may come on any thread and on any stack.
 //!
@@ -425,7 +426,10 @@ fn adopt_thread() -> Code {
     asm.refer(LoadAddress(R14), Symbol::Marker(Marker::LocalsStart));
     asm.refer(LoadAddress(R13), Symbol::Marker(Marker::LocalsEnd));
     asm.emit(Alu(Sub, R13, Reg(R14)));
-    asm.emit(Alu(Add, R13, Imm(record_page())));
+    // Leave one ARM64 page for the alignment of the TLS copy, in
+    // addition to the record. R13 also feeds the pthread key destructor.
+    let slack = if Instruction::WRITES_A64 { 16384 } else { 0 };
+    asm.emit(Alu(Add, R13, Imm(record_page() + slack)));
 
     asm.emit(Mov(Rdi, Reg(R13)));
     asm.refer(Call, Symbol::Runtime(Runtime::MapPages));
