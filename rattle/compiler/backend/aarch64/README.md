@@ -166,6 +166,23 @@ definitions can still prevent code generation. Library static objects and
 external definitions are unsupported. The full standard library and
 compiler bootstrap remain open work.
 
+### Multiple indexed libraries
+
+Pass --alloc to include os, access, heap, global and alloc in dependency
+order. Use --extern for each indexed library that the application imports.
+The combined index from the initial release has 19,509 entries. The test
+below reads the real RawLock, Heap and Vec<u8> layouts and matches an Option.
+
+    tools/core-index.sh --unproved /tmp/arm-libs --alloc
+    target/release/rattle-aarch64 --unproved --core-index /tmp/arm-libs \
+        --extern os --extern access --extern heap --extern alloc \
+        tests/indexed/libraries.rt -o /tmp/libs
+    /tmp/libs
+    echo "$?"  # expected 51
+
+The experimental --std indexing mode also requests std. Naming a library
+does not establish that all its functions can be compiled for this target.
+
 ## ELF writer in Rattle
 
 The bootstrap driver can pass relocated sections to a second implementation

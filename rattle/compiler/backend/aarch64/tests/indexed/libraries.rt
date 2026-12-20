@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: Apache-2.0
+use core::mem::size_of;
+use access::Option;
+
+fn main() -> u8 {
+    let value = Option::Some(11u8);
+    let mut n = match value { Some(t) => t, None => 0 };
+    n += size_of::<os::lock::RawLock>() as u8;
+    n += size_of::<heap::Heap>() as u8;
+    n += size_of::<alloc::vec::Vec<u8>>() as u8;
+    n
+}

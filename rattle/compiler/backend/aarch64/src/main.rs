@@ -11,7 +11,7 @@ use std::{
 };
 
 const USAGE: &str =
-    "rattle-aarch64 --unproved [--modules] [--core-index DIR] [--elf-writer PATH] [--crate NAME=ROOT.rt[,DEP...]] INPUT.rt -o OUTPUT
+    "rattle-aarch64 --unproved [--modules] [--core-index DIR] [--extern NAME] [--elf-writer PATH] [--crate NAME=ROOT.rt[,DEP...]] INPUT.rt -o OUTPUT
 rattle-aarch64 --unproved --emit-wire INPUT.rt
 
 Experimental Linux AArch64 target for trusted programs. No ARM proof.
@@ -193,6 +193,7 @@ fn run() -> Res<()> {
     let mut index = None;
     let mut writer = None;
     let mut crates = Vec::new();
+    let mut externs = Vec::new();
     let mut args = env::args_os().skip(1);
     while let Some(a) = args.next() {
         match a.to_str() {
@@ -216,6 +217,12 @@ fn run() -> Res<()> {
                     args.next().ok_or("missing core index directory")?,
                 ));
             }
+            Some("--extern") => externs.push(
+                args.next()
+                    .ok_or("missing indexed crate name")?
+                    .into_string()
+                    .map_err(|_| "crate name must be UTF-8")?,
+            ),
             Some("--crate") => crates.push(
                 args.next()
                     .ok_or("missing crate specification")?
@@ -239,7 +246,14 @@ fn run() -> Res<()> {
     if dump == output.is_some() || (dump && writer.is_some()) {
         return Err(USAGE.into());
     }
-    let query = source::query(&input, modules, &crates, output.as_deref(), index.is_some())?;
+    let query = source::query(
+        &input,
+        modules,
+        &crates,
+        output.as_deref(),
+        index.is_some(),
+        &externs,
+    )?;
     let words = frontend(query, index.as_deref())?;
     if let Some(path) = output {
         let sections = rattle_aarch64::compile_sections(&words)?;

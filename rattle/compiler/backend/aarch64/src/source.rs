@@ -132,11 +132,21 @@ pub fn query(
     crates: &[String],
     dest: Option<&Path>,
     indexed: bool,
+    externs: &[String],
 ) -> Res<String> {
     let canonical = dest.and_then(|p| p.canonicalize().ok());
     let dest = canonical.as_deref();
     let mut units = Vec::new();
     let mut visible = Vec::<String>::new();
+    if !indexed && !externs.is_empty() {
+        return Err("--extern requires --core-index".into());
+    }
+    for name in externs {
+        if name.is_empty() || name == "app" || name == "core" || visible.contains(name) {
+            return Err(format!("invalid or duplicate indexed crate {name}"));
+        }
+        visible.push(name.clone());
+    }
     let custom = crates.first().is_some_and(|spec| spec.starts_with("core="));
     if indexed && custom {
         return Err("--core-index and --crate core=... cannot be combined".into());

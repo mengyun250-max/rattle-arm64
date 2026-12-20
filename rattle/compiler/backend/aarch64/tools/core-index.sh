@@ -4,10 +4,17 @@
 # generation or proof of either backend is part of indexing a source library.
 set -euo pipefail
 shopt -s inherit_errexit
-if [[ $# != 2 || $1 != --unproved ]]; then
-    echo 'usage: tools/core-index.sh --unproved NEW_INDEX_DIRECTORY' >&2
+if [[ $# -lt 2 || $# -gt 3 || $1 != --unproved ]]; then
+    echo 'usage: tools/core-index.sh --unproved NEW_INDEX_DIRECTORY [--alloc|--std]' >&2
     exit 2
 fi
+names=(core)
+case ${3:-} in
+    '') ;;
+    --alloc) names+=(os access heap global alloc) ;;
+    --std) names+=(os access heap global alloc std) ;;
+    *) echo 'expected --alloc or --std' >&2; exit 2 ;;
+esac
 tools=$(cd "$(dirname "$0")" && pwd -P)
 root=$(cd "$tools/../../../.." && pwd -P)
 out=$(realpath -m "$2")
@@ -31,8 +38,12 @@ hash=$(
     cd "$root"
     {
         sha256sum "$stage" "$INDEX_ANTT" "$tools/core-index.sh" bootstrap/modules.sh
-        find -L library/core/src reference logic antt/lib -type f \
-            \( -name '*.rt' -o -name '*.antt' -o -name 'antt-project.json' \) -print0 |
+        inputs=()
+        for name in "${names[@]}"; do
+            inputs+=("library/$name/src" "library/$name/BUILD.bazel")
+        done
+        find -L "${inputs[@]}" reference logic antt/lib -type f \
+            \( -name '*.rt' -o -name '*.antt' -o -name 'antt-project.json' -o -name 'BUILD.bazel' \) -print0 |
             sort -z | xargs -0 sha256sum
         printf '%s\n' "${SEARCH_DEPTH:-}" "${MAX_MACRO_DEPTH:-}" "${MAX_TYPE_DEPTH:-}"
     } | sha256sum
@@ -42,7 +53,10 @@ if [[ -e $WORK/inputs.sha256 && $(cat "$WORK/inputs.sha256") != "$hash" ]]; then
     exit 1
 fi
 printf '%s\n' "$hash" > "$WORK/inputs.sha256"
-printf 'core %s\n' "$root/library/core/src/lib.rt" > "$manifest"
+for name in "${names[@]}"; do
+    deps=$(sed -En 's|^ *(deps = \[)?"//library/([a-z_]+)".*|\2|p' "$root/library/$name/BUILD.bazel" | xargs)
+    echo "$name $root/library/$name/src/lib.rt $deps"
+done > "$manifest"
 "$root/reference/mounts/generate.sh" --check
 "$root/bootstrap/mounts/generate.sh"
 
@@ -59,5 +73,5 @@ if grep -Eq 'assemble.sh|^# MIR,|^rm ' "$WORK/naming.sh"; then
 fi
 # shellcheck disable=SC1090
 source "$WORK/naming.sh"
-python3 "$tools/compact_index.py" "$WORK" "$out"
+python3 "$tools/compact_index.py" "$WORK" "$out" "${names[@]}"
 echo "core index: $out"
