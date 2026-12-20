@@ -466,15 +466,18 @@ and operating system APIs may still be missing or target-specific.
 ### Upstream application checks
 
 From this source directory, run `bash tests/first-programs.sh /absolute/path/to/bin/rattle-native`
-with the 0.15+ standard library bundle on AArch64. This optional integration test
+with the 0.16+ standard library bundle on AArch64. This optional integration test
 builds the unmodified [fraction arithmetic](../../../tests/first_programs/fraction_arithmetic),
-[sequences](../../../tests/first_programs/sequences) and
-[lunar lander](../../../tests/first_programs/lunar_lander) programs. Their
-standard output matched all 320, 360 and 521 bytes of the respective
+[sequences](../../../tests/first_programs/sequences),
+[lunar lander](../../../tests/first_programs/lunar_lander) and
+[shape report](../../../tests/first_programs/shape_report) programs. Their
+standard output matched all 320, 360, 521 and 229 bytes of the respective
 upstream fixtures. The sequence example exercises opaque iterator returns
 and associated types. The lander uses `Vec<Box<dyn Pilot>>`, defaults and
 overrides of trait methods, and mutable dynamic receivers. To run just
 one test, append its directory name, e.g. `lunar_lander`.
+The optional `bank` and `matrix_product` cases also check the error
+formatter and the intentional panic path respectively.
 These checks can take several minutes and require the source checkout.
 
 ## Full Sculta-Rattle CLI with a staged front end
