@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: Apache-2.0
+use core::intrinsics::{borrowing_sub, carrying_add, carrying_mul_add,
+    overflowing_add, overflowing_mul, overflowing_sub};
+
+struct Pair<A, B> {
+    low: A,
+    high: B,
+}
+
+fn main() -> u8 {
+    let top = 18446744073709551615u64;
+    let hi = 9223372036854775807i64;
+    let lo = -hi - 1;
+    let a = carrying_add::<u64, Pair<u64,bool>>(top, 0, true);
+    if a.low != 0 || !a.high { return 1; }
+    let b = borrowing_sub::<u64, Pair<u64,bool>>(0, 0, true);
+    if b.low != top || !b.high { return 2; }
+    let c = overflowing_add::<i64, Pair<i64,bool>>(hi, 1);
+    if c.low != lo || !c.high { return 3; }
+    let d = overflowing_mul::<i64, Pair<i64,bool>>(lo, -1);
+    if d.low != lo || !d.high { return 4; }
+    let e = overflowing_sub::<i8, Pair<i8,bool>>(-124, 8);
+    if e.low != 124 || !e.high { return 5; }
+    let f = overflowing_mul::<i16, Pair<i16,bool>>(-13, 19);
+    if f.low != -247 || f.high { return 6; }
+    let g = carrying_mul_add::<u64, Pair<u64,u64>>(top, top, top, top);
+    if g.low != top || g.high != top { return 7; }
+    let h = carrying_mul_add::<i64, Pair<u64,i64>>(lo, 2, -4, 3);
+    if h.low != top || h.high != -2 { return 8; }
+    let j = carrying_mul_add::<i16, Pair<u16,i16>>(-3, 4, -2, 1);
+    if j.low != 65523 || j.high != -1 { return 9; }
+    67
+}

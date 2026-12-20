@@ -44,6 +44,8 @@ If you move the binary, set `RATTLE_A64_ROOT` to this directory.
   conversions. See [bitops.rt](examples/bitops.rt) and [saturated.rt](examples/saturated.rt).
   The native runtime uses addresses for exposed pointers. It does not
   track provenance or validate arbitrary pointer accesses.
+  [wide.rt](examples/wide.rt) exercises overflow flags, carry-in, borrow-in
+  and two-word products of signed and unsigned integers up to 64 bits.
 - Reachability and monomorphization for direct calls and statically resolved
   methods, including array destructors. The worklist stops at 2048 instances.
   Dynamic dispatch and indirect calls are unsupported.

@@ -9,6 +9,8 @@ use crate::frame::{self, Frame};
 use crate::mir::{Arg, Body, Expr, Function, Place, Program, Res, Stmt, Ty};
 use std::collections::BTreeMap;
 
+mod integer;
+
 const RET: u32 = 0xd65f03c0;
 const TRAP: u32 = 0; // UDF #0, for invalid operations and unreachable MIR.
 const EQ: u32 = 0;
@@ -497,6 +499,10 @@ impl Lower<'_> {
                 )?;
                 self.binary(op, mode, t)?;
             }
+            Expr::Wide(op, pair, ref args) => {
+                Self::require(pair, dst)?;
+                return self.wide(i, op, pair, args);
+            }
             Expr::Fused(t, x, y, z) => {
                 Self::require(dst, t)?;
                 Self::require(self.arg(x, 9)?, t)?;
@@ -553,105 +559,6 @@ impl Lower<'_> {
         self.a.emit(0xd4000001); // svc #0
         self.a.emit(0xb13ffc1f); // cmn x0,#4095
         self.a.emit(0x9a9f3009); // csel x9,x0,xzr,lo
-    }
-    // Keep the input sign extended for signed comparisons. Once a negative
-    // number has been clamped to zero, both interpretations agree.
-    fn clamp(&mut self, src: Ty, dst: Ty) -> Res<()> {
-        if !src.integer() || !dst.integer() {
-            return Err("expected integers for clamp".into());
-        }
-        if src.signed() && (!dst.signed() || src.bits() > dst.bits()) {
-            let low = if dst.signed() {
-                u64::MAX << (dst.bits() - 1)
-            } else {
-                0
-            };
-            self.a.imm(11, low);
-            self.a.emit(0xeb0b013f); // cmp x9,x11
-            self.a.emit(0x9a89b169); // csel x9,x11,x9,lt
-        }
-        let magnitude = |t: Ty| t.bits() - u32::from(t.signed());
-        if magnitude(src) > magnitude(dst) {
-            self.a.imm(11, (1u64 << magnitude(dst)) - 1);
-            self.a.emit(0xeb0b013f);
-            self.a
-                .emit(if src.signed() { 0x9a89c169 } else { 0x9a898169 }); // gt / hi
-        }
-        Ok(())
-    }
-    fn bit_unary(&mut self, t: Ty, op: u64) -> Res<()> {
-        if !t.integer() {
-            return Err("expected integer for bit operation".into());
-        }
-        let padding = 64 - t.bits();
-        normalize(self.a, 9, Ty(t.bits() as u16));
-        if op == 49 {
-            self.a.emit(0x9e670130); // fmov d16,x9
-            self.a.emit(0x0e205a10); // cnt v16.8b,v16.8b
-            self.a.emit(0x0e31ba10); // addv b16,v16.8b
-            self.a.emit(0x0e013e09); // umov w9,v16.b[0]
-            return Ok(());
-        }
-        if op != 47 {
-            self.a.emit(if op == 50 { 0xdac00d29 } else { 0xdac00129 }); // rev or rbit
-            if padding != 0 {
-                self.a.emit(0xd340fd29 | padding << 16); // lsr x9,x9,#padding
-            }
-        }
-        if matches!(op, 47 | 48) {
-            self.a.emit(0xdac01129); // clz x9,x9
-            if padding != 0 {
-                self.a.emit(0xd1000129 | padding << 10); // subtract padding, even on zero
-            }
-        }
-        Ok(())
-    }
-    fn saturating_integer(&mut self, op: u64, t: Ty) -> Res<()> {
-        if !t.integer() || !matches!(op, 1..=3) {
-            return Err("unsupported saturating arithmetic".into());
-        }
-        let instruction = match op {
-            1 => 0xab0a0129, // adds
-            2 => 0xeb0a0129, // subs
-            _ => 0x9b0a7d29, // mul
-        };
-        if !t.signed() && op == 2 {
-            self.a.emit(instruction);
-            self.a.emit(0x9a8933e9); // csel x9,xzr,x9,cc
-            return Ok(());
-        }
-        if t.bits() < 64 {
-            // Even the full product of two 32-bit inputs fits in a register.
-            self.a.emit(instruction);
-            return self.clamp(if t.signed() { Ty(164) } else { Ty(64) }, t);
-        }
-        if t.signed() {
-            // On signed overflow, the sign of the first operand chooses
-            // which endpoint to use, except that a product uses both signs.
-            if op == 3 {
-                self.a.emit(0xca0a012b); // eor x11,x9,x10
-                self.a.emit(0x937ffd6b); // asr x11,x11,#63
-            } else {
-                self.a.emit(0x937ffd2b); // asr x11,x9,#63
-            }
-            self.a.imm(12, i64::MAX as u64);
-            self.a.emit(0xca0c016b); // eor x11,x11,x12
-        } else {
-            self.a.imm(11, u64::MAX);
-        }
-        if op == 3 {
-            self.a
-                .emit(if t.signed() { 0x9b4a7d2c } else { 0x9bca7d2c }); // smulh/umulh
-            self.a.emit(instruction);
-            self.a
-                .emit(if t.signed() { 0xeb89fd9f } else { 0xf100019f }); // compare high half
-            self.a.emit(0x9a891169); // csel x9,x11,x9,ne
-        } else {
-            self.a.emit(instruction);
-            self.a
-                .emit(if t.signed() { 0x9a896169 } else { 0x9a892169 }); // vs / cs
-        }
-        Ok(())
     }
     fn binary(&mut self, op: u64, mode: u64, t: Ty) -> Res<()> {
         if t.float() {

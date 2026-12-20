@@ -150,6 +150,13 @@ mod _ (ty : M.Ty → Words) (env : Environment) (callee : M.FunctionRef → Opti
   order M.acquire_release = 0
   order M.seq_cst = 1
 
+  abbrev wide : M.WideOp → ℕ
+  wide M.overflowing_add = 1
+  wide M.overflowing_sub = 2
+  wide M.overflowing_mul = 3
+  wide M.widening_mul = 4
+  wide M.widening_carryless_mul = 5
+
   abbrev expr : M.Rvalue → Words
   expr (M.operand a) = 1 ∷ arg a
   expr (M.unary M.neg t a) = 2 ∷ (ty t ++ arg a)
@@ -217,7 +224,8 @@ mod _ (ty : M.Ty → Words) (env : Environment) (callee : M.FunctionRef → Opti
   expr (M.saturating_cast s t a) = 53 ∷ (ty s ++ ty t ++ arg a)
   expr (M.intrinsic M.expose_provenance [ p ]) = 20 ∷ arg p
   expr (M.intrinsic M.with_exposed_provenance [ n ]) = 54 ∷ arg n
-  expr (M.intrinsic (M.wide _ _) _) = [ 903 ]
+  expr (M.intrinsic (M.wide op pair) args) =
+      57 ∷ wide op ∷ (ty pair ++ (length args ∷ flat_map arg args))
   expr (M.intrinsic _ _) = [ 904 ]
   expr (M.size_from _) = [ 905 ]
   expr (M.align_from _) = [ 906 ]

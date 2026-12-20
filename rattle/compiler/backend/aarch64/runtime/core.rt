@@ -48,6 +48,26 @@ pub mod process {
 pub trait Clone { fn clone(&self) -> Self; }
 // Signatures adapted from library/core/src/intrinsics.rt (Anthropic PBC).
 pub mod intrinsics {
+    #[intrinsic = "overflowing_add"]
+    pub fn overflowing_add<T, Pair>(left: T, right: T) -> Pair;
+
+    #[intrinsic = "overflowing_sub"]
+    pub fn overflowing_sub<T, Pair>(left: T, right: T) -> Pair;
+
+    #[intrinsic = "overflowing_mul"]
+    #[lang = "overflowing_mul"]
+    pub fn overflowing_mul<T, Pair>(left: T, right: T) -> Pair;
+
+    #[intrinsic = "overflowing_add"]
+    pub fn carrying_add<T, Pair>(left: T, right: T, carry: bool) -> Pair;
+
+    #[intrinsic = "overflowing_sub"]
+    pub fn borrowing_sub<T, Pair>(left: T, right: T, borrow: bool) -> Pair;
+
+    /// `Pair` has the low half of `left * right + carry + term`, which is unsigned, and then the high half.
+    #[intrinsic = "widening_mul"]
+    pub fn carrying_mul_add<T, Pair>(left: T, right: T, carry: T, term: T) -> Pair;
+
     #[intrinsic = "select"]
     pub fn select<T>(condition: bool, if_true: T, if_false: T) -> T;
     #[intrinsic = "transmute"]

@@ -77,3 +77,4 @@ check saturated 61
 printf 'ABCdefgh' > "$work/scatter"
 check iov 65 < "$work/scatter"
 printf 'defghABC' | cmp - "$work/iov.out"
+check wide 67
