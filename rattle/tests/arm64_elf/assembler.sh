@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Copyright 2026 Anthropic PBC
+# SPDX-License-Identifier: Apache-2.0
+# Run from rattle/ after arm64-elf.sh compiler, using its real object, std and
+# assembler crates. The stage0 Mac test still has its own stand-ins.
+set -euo pipefail
+export RATTLE_STACK_BYTES=${RATTLE_STACK_BYTES:-67108864}
+target=${RATTLE_TARGET:-aarch64-android}
+work=$(realpath "${RATTLE_WORK:-$PWD/build/$target}")
+seed=$(realpath "${RATTLE_SEED:?set RATTLE_SEED to the ARM64 compiler}")
+testdir=compiler/backend/arm64/assembler/tests/stage0
+graph="$work/assembler-test.crates"
+cat "$work/compiler.crates" > "$graph"
+printf 'asmcheck %s/%s/app/main.rt core assembler object std\n' "$PWD" "$testdir" >> "$graph"
+python3 tools/arm64-port/W8.4/selfbuild.py build --rattle "$PWD" \
+    --crates "$graph" --stage1 "$seed" --store "$work/assembler-test" \
+    --target asmcheck --compile-target "$target" --jobs "${JOBS:-2}" --link
+exe=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["linked"])' \
+    "$work/assembler-test/last-build.json")
+status=0
+"$exe" || status=$?
+if [[ $status -ne 42 ]]; then
+    echo "ARM64 assembler test expected 42, got $status" >&2
+    exit 1
+fi
+echo 'ARM64 assembler passed (39 instructions, 5 fixups and joined code)'

@@ -1,30 +1,35 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Modified for the ARMv8-A Android/Linux port.
 
-//! The front-end check of the assembler through stage0, on stand-ins for std, object and limits: every
-//! public method, every slot form and every lowering in machine.rt. stage0 writes x86 code, so this
-//! doesn't run on the Mac; where it runs, it exits with 42 if the plan's case gives the words that
-//! tests/ref/ref.c gives and clang reproduces, and otherwise with the number of the first part that failed.
+//! Run this program on ARM64 with tests/arm64_elf/assembler.sh. Compare the real assembler's
+//! instructions and fixups with plan.s assembled for ARMv8-A. The stage0 front-end check on
+//! stand-ins also uses this source. Successful execution returns 42.
 
 use assembler::{
     Address, AluOp, Assembler, Condition, FloatOp, Instruction, LockedOp, Precision, Register, RelativeOp,
     Rounding, Source, Width, Xmm,
 };
-use object::Symbol;
+use object::{Runtime, Symbol};
 
-/// tests/ref's plan.expect: the words of `plan`.
-const PLAN: [u32; 35] = [
-    0xeb01001f, 0x54ffffe1, 0x17fffffe, 0x94000000, 0x10ffff86, 0x90000006, 0x910000c6, 0xeb01001f, 0x54000343,
-    0xd503201f, 0x14000018, 0x100002e6, 0xd503201f, 0x100002b0, 0xd503201f, 0x9100021f, 0x1e612000, 0xda9f73f0,
-    0xd500405f, 0xba000609, 0x540001c0, 0xd503201f, 0x54000186, 0xd503201f, 0x54000041, 0x14000000, 0x54000047,
-    0x14000000, 0xab010000, 0xd500401f, 0x54000089, 0xd503201f, 0x54000049, 0x14000000, 0xd65f03c0,
+/// The .text section of plan.s, little endian.
+const PLAN: [u32; 39] = [
+    0xeb01001f, 0x54ffffe1, 0x17fffffe, 0x94000000, 0x10ffff86, 0x90000006, 0x910000c6, 0xeb01001f,
+    0x540003c3, 0xd503201f, 0x1400001c, 0x10000366, 0xd503201f, 0x10000330, 0xd503201f, 0x9100021f,
+    0x1e612000, 0xd53b4210, 0x12030610, 0x52ba0011, 0x1a906230, 0xd51b4210, 0x54000200, 0xd503201f,
+    0x540001c6, 0xd503201f, 0x54000041, 0x14000000, 0x54000047, 0x14000000, 0xab010000, 0xd53b420f,
+    0x520301ef, 0xd51b420f, 0x54000089, 0xd503201f, 0x54000049, 0x14000000, 0xd65f03c0,
 ];
 
-/// Its relocations' offsets.
-const PLAN_RELOCATIONS: [u32; 5] = [0x0c, 0x14, 0x64, 0x6c, 0x84];
+/// The ELF ADRP and ADD at 0x14 and 0x18 form a single AdrpAdd fixup.
+const PLAN_RELOCATIONS: [u32; 5] = [0x0c, 0x14, 0x6c, 0x74, 0x94];
 
 fn symbol(id: u32) -> Symbol {
-    Symbol { id }
+    Symbol::Runtime(match id {
+        1 => Runtime::Start,
+        2 => Runtime::Settings,
+        _ => Runtime::Panic,
+    })
 }
 
 fn word_at(bytes: &[u8], at: usize) -> u32 {
@@ -187,7 +192,7 @@ fn joining() -> bool {
     again.clear();
     again.emit(Instruction::Ret);
     let one = again.finish_short();
-    short.bytes().len() == joined.bytes().len() && one.bytes().len() == 4 && assembler::TARGET.len() == 13
+    short.bytes().len() == joined.bytes().len() && one.bytes().len() == 4 && Instruction::WRITES_A64
 }
 
 fn main() -> u8 {

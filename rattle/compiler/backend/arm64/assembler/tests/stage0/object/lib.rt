@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Modified for the ARMv8-A Android/Linux port.
 
 //! A stand-in for //compiler/backend/object with the names and signatures the assembler uses, for the
 //! front-end check through stage0. Nothing runs it.
@@ -16,8 +17,15 @@ pub enum Field {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub struct Symbol {
-    pub id: u32,
+pub enum Runtime {
+    Start,
+    Settings,
+    Panic,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Symbol {
+    Runtime(Runtime),
 }
 
 pub struct Relocation<Target> {
