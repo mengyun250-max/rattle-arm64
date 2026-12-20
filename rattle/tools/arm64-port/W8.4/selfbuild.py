@@ -39,6 +39,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 
 VERSION = "selfbuild-3"  # 2: symbolic links in the key; 3: dependencies' output hashes in the key (early cutoff)
@@ -200,8 +201,20 @@ class Store:
     def meta(self, name, key):
         try:
             with open(self.meta_path(name, key)) as f:
-                return json.load(f)
+                meta = json.load(f)
+            if (not isinstance(meta, dict) or meta.get("crate") != name or meta.get("key") != key
+                    or not isinstance(meta.get("steps"), dict)
+                    or not all(isinstance(r, dict) and isinstance(r.get("inputs", {}), dict)
+                               and all(isinstance(d, dict) and all(isinstance(v, str) for v in d.values())
+                                       for d in r.get("inputs", {}).values())
+                               and (r.get("status") != 0 or isinstance(r.get("sha256"), str))
+                               for r in meta["steps"].values())):
+                raise ValueError("malformed crate record")
+            return meta
         except FileNotFoundError:
+            return None
+        except (ValueError, UnicodeError):
+            log("invalid metadata for %s %s, discarding entry" % (name, key))
             return None
 
     def write_meta(self, name, key, meta):
@@ -223,7 +236,9 @@ class Store:
         """Measured times per (crate, step): the last ok run of each in this store."""
         out = {}
         for e in self.events():
-            if e.get("event") == "end" and e.get("status") == 0:
+            if (e.get("event") == "end" and e.get("status") == 0
+                    and isinstance(e.get("wall"), (int, float))
+                    and isinstance(e.get("crate"), str) and isinstance(e.get("step"), str)):
                 out[(e["crate"], e["step"])] = e
         return out
 
@@ -237,10 +252,17 @@ class Store:
             paths.append(self.log_path)
         for p in paths:
             if os.path.exists(p):
-                with open(p) as f:
+                with open(p, "rb") as f:
                     for line in f:
                         if line.strip():
-                            yield json.loads(line)
+                            # A killed writer can leave a truncated timing event.
+                            # Outputs and their checksums live in separate records.
+                            try:
+                                event = json.loads(line)
+                            except (ValueError, UnicodeError):
+                                continue
+                            if isinstance(event, dict):
+                                yield event
 
 
 def parse_ignored(specs):
@@ -505,9 +527,9 @@ class Build:
         if any(meta["steps"].get(s, {}).get("status") is not None for s in self.steps_of(c.name)):
             why = self.check_cached(c, meta)
         if why:
-            self.problems.append((c.name, "*", "STALE: built against other interfaces than its dependencies have now: " + why))
             log("STALE %s (key %s): %s" % (c.name, key, why))
             if not self.args.rebuild_stale:
+                self.problems.append((c.name, "*", "STALE: built against other interfaces than its dependencies have now: " + why))
                 for s in self.steps_of(c.name):
                     self.state[(c.name, s)] = "fail"
                 return
@@ -516,7 +538,7 @@ class Build:
         for s in self.steps_of(c.name):
             rec = meta["steps"].get(s)
             out = self.store.output(c.name, key, s)
-            if rec and rec.get("status") == 0 and os.path.exists(out) and sha256_file(out) == rec.get("sha256"):
+            if rec and rec.get("status") == 0 and os.path.isfile(out) and not os.path.islink(out) and sha256_file(out) == rec.get("sha256"):
                 self.state[(c.name, s)] = "ok"
                 self.out_hash[(c.name, s)] = rec["sha256"]
             elif rec and rec.get("status") not in (None, 0) and rec.get("deterministic") and not self.args.retry_failed:
@@ -544,9 +566,8 @@ class Build:
     def launch(self, name, step):
         c = self.crates[name]
         key = self.keys[name]
-        tmp = os.path.join(self.store.path, "tmp", "%s.%s.%s" % (name, key, step))
-        shutil.rmtree(tmp, ignore_errors=True)
-        os.makedirs(tmp)
+        # An orphan from an interrupted invocation must not write the next one's files.
+        tmp = tempfile.mkdtemp(prefix="%s.%s.%s." % (name, key, step), dir=os.path.join(self.store.path, "tmp"))
         cmd = self.command(c, step, tmp)
         inputs = self.dep_inputs(c)
         with open(os.path.join(tmp, "cmd.json"), "w") as f:
@@ -575,9 +596,9 @@ class Build:
         rss = ru.ru_maxrss * (1 if sys.platform == "darwin" else 1024)
         rec = {"status": code, "wall": round(wall, 2), "user": round(ru.ru_utime, 2), "sys": round(ru.ru_stime, 2),
                "maxrss": rss, "inputs": inputs, "cmd": self.command(self.crates[name], step, "OUT")}
-        if code == 0 and not os.path.exists(produced):
+        if code == 0 and (not os.path.isfile(produced) or os.path.islink(produced) or not os.path.getsize(produced)):
             code = rec["status"] = 1
-            stderr += "\n[selfbuild] exit 0 but no output file"
+            stderr += "\n[selfbuild] exit 0 but no complete output file"
         meta = self.store.meta(name, key) or {"crate": name, "key": key, "steps": {}}
         meta.update(own=self.own[name], key_inputs=self.key_inputs[name])
         if code == 0:
@@ -645,6 +666,17 @@ class Build:
             sys.exit(130)
         signal.signal(signal.SIGTERM, stop)
         signal.signal(signal.SIGINT, stop)
+        if a.progress_seconds:
+            def progress(signum, frame):
+                counts = {s: 0 for s in STEPS}
+                for (name, step), state in tuple(self.state.items()):
+                    if state == "ok":
+                        counts[step] += 1
+                msg = "ARM64 progress " + ", ".join("%s %d/%d" % (s, counts[s], len(names))
+                                                      for s in self.steps)
+                os.write(2, ("%s, active %d\n" % (msg, len(self.running))).encode())
+            signal.signal(signal.SIGALRM, progress)
+            signal.setitimer(signal.ITIMER_REAL, a.progress_seconds, a.progress_seconds)
         try:
             while True:
                 # Open gates and resolve cached crates; propagate failures.
@@ -690,9 +722,12 @@ class Build:
                 if pid in self.running:
                     self.finish(pid, status, ru)
         finally:
+            if a.progress_seconds:
+                signal.setitimer(signal.ITIMER_REAL, 0)
             self.kill_all()
             self.slot.give()
-        link_status = self.link() if a.link and not self.problems else None
+        complete = all(self.state.get((n, s)) == "ok" for n in names for s in self.steps_of(n))
+        link_status = self.link() if a.link and complete and not self.problems else None
         return self.report(link_status)
 
     def link(self):
@@ -702,13 +737,24 @@ class Build:
             return None
         name = top[0]
         objs = sorted((n for n in self.names), key=lambda n: n + ".object")
-        h = hashlib.sha256((VERSION + self.tool_hash + name + " ".join(self.keys[n] for n in objs)).encode()).hexdigest()[:20]
+        if any((n, "object") not in self.out_hash for n in objs):
+            self.problems.append((name, "link", "link requires every object step"))
+            return None
+        link_inputs = [VERSION, self.tool_hash, name, self.args.compile_target, LIBRARY_CRATES,
+                       [(n, self.keys[n], self.out_hash[(n, "object")]) for n in objs]]
+        h = hashlib.sha256(json.dumps(link_inputs).encode()).hexdigest()[:20]
         out = os.path.join(self.store.path, "link", h, name)
-        if os.path.exists(out):
-            log("link %s: cached %s" % (name, out))
-            return out
-        tmp = out + ".tmp"
+        stamp = out + ".sha256"
+        if os.path.isfile(out) and not os.path.islink(out) and os.path.isfile(stamp):
+            with open(stamp, "rb") as f:
+                expected = f.read(66).strip()
+            if os.access(out, os.X_OK) and sha256_file(out).encode() == expected:
+                log("link %s: verified cached %s" % (name, out))
+                return out
+            log("link %s: checksum mismatch, relinking" % name)
         os.makedirs(os.path.dirname(out), exist_ok=True)
+        scratch = tempfile.mkdtemp(prefix="link.", dir=os.path.dirname(out))
+        tmp = os.path.join(scratch, name)
         cmd = [self.stage1, "link", "--library-crates", LIBRARY_CRATES, "--crate-name", name, "--output", tmp,
                "--unproved"] + (["--target", self.args.compile_target] if self.args.compile_target else []) + \
             [self.store.output(n, self.keys[n], "object") for n in objs]
@@ -727,11 +773,16 @@ class Build:
         self.store.event(event="end", crate=name, step="link", key=h, status=code, wall=round(time.time() - start, 2),
                          user=round(ru.ru_utime, 2), sys=round(ru.ru_stime, 2), maxrss=rss)
         log("link %s: exit %d, %.1f s, RSS %s" % (name, code, time.time() - start, human(rss)))
-        if code != 0 or not os.path.exists(tmp):
-            self.problems.append((name, "link", text[-2000:]))
+        if code != 0 or not os.path.isfile(tmp) or not os.path.getsize(tmp):
+            self.problems.append((name, "link", text[-2000:] or "linker did not produce a file"))
+            shutil.rmtree(scratch)
             return None
+        os.chmod(tmp, 0o755)
+        with open(tmp + ".sha256", "w") as f:
+            f.write(sha256_file(tmp) + "\n")
         os.replace(tmp, out)
-        os.chmod(out, 0o755)
+        os.replace(tmp + ".sha256", stamp)
+        shutil.rmtree(scratch)
         return out
 
     def report(self, linked):
@@ -756,8 +807,10 @@ class Build:
                    "problems": [{"crate": c, "step": s, "text": t} for c, s, t in self.problems],
                    "linked": linked, "keys": {n: self.keys.get(n) for n in names},
                    "adopted": [{"crate": n, "from": k, "steps": st} for n, k, st in self.adopted]}
-        with open(os.path.join(self.store.path, "last-build.json"), "w") as f:
+        manifest = os.path.join(self.store.path, "last-build.json")
+        with open(manifest + ".tmp", "w") as f:
             json.dump(summary, f, indent=1)
+        os.replace(manifest + ".tmp", manifest)
         for r in rows:
             how = "adopted" if r["how"] == "cached" and any(x[0] == r["crate"] for x in self.adopted) else r["how"]
             print("%-20s L%-2d %-8s %-7s %s" % (r["crate"], r["level"], (r["key"] or "-")[:8], how, r["verdict"]))
@@ -766,7 +819,7 @@ class Build:
         ok = sum(r["verdict"] == "ok" for r in rows)
         print("ok %d / %d; ran %d steps; adopted %d crates from selfbuild-2; linked: %s" % (
             ok, len(rows), len(self.ran), len(self.adopted), linked))
-        return 0 if ok == len(rows) else 1
+        return 0 if ok == len(rows) and not self.problems else 1
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -1082,6 +1135,8 @@ def main():
     ap.add_argument("--slot-poll", type=float, default=10, help="seconds between tries to take the slot")
     ap.add_argument("--yield-every", type=int, default=0, help="seconds: then drain, release the slot, pause")
     ap.add_argument("--yield-pause", type=int, default=30)
+    ap.add_argument("--progress-seconds", type=int, default=0,
+                    help="periodically report completed steps on Linux, 0 disables")
     ap.add_argument("--max-hours", type=float, default=0, help="start no step after this long")
     ap.add_argument("--link", action="store_true", help="link the binary crate when every object is built")
     ap.add_argument("--ignore-dep", action="append", metavar="CRATE:DEP[:STEP]",
@@ -1106,6 +1161,8 @@ def main():
     ap.add_argument("--graph-dir", help="predict: the folder of graph.json and regions.py "
                     "(default: RATTLE/tools/arm64-port/graph)")
     args = ap.parse_args()
+    if args.jobs < 1 or args.progress_seconds < 0:
+        ap.error("jobs must be positive and progress-seconds must be nonnegative")
     args.rattle = os.path.abspath(args.rattle)
     if args.relative_sources:
         args.adopt = False  # legacy keys represent absolute source paths
