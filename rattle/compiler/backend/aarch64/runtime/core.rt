@@ -192,3 +192,18 @@ pub mod operations {
     #[intrinsic = "spin_loop"]
     pub fn spin_loop();
 }
+
+// Minimal SIMD signatures from library/core/src/{simd,intrinsics}.rt.
+// Only byte lanes of length 16 and 32 have a native lowering.
+pub mod simd {
+    #[lang = "simd"]
+    pub struct Simd<T, const N: usize>;
+    #[intrinsic = "simd_from_array"]
+    pub fn from_array<T, const N: usize>(lanes: [T; N]) -> Simd<T, N>;
+    #[intrinsic = "simd_splat"]
+    pub fn splat<T, const N: usize>(value: T) -> Simd<T, N>;
+    #[intrinsic = "simd_eq"]
+    pub fn equal<T, U, const N: usize>(a: Simd<T, N>, b: Simd<T, N>) -> Simd<U, N>;
+    #[intrinsic = "simd_to_bitmask"]
+    pub fn mask<T, const N: usize>(a: Simd<T, N>) -> u64;
+}

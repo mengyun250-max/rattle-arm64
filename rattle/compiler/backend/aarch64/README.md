@@ -124,7 +124,8 @@ The full application and its standard-library calls are outside this check.
 这是实验性的 Rattle ARM64 移植。可在 Linux ARM64 环境直接运行生成的
 ELF 程序。请只编译可信源码，并显式传入 `--unproved`。目前可运行的范围
 见 `examples/` 和 `tests/`。已编译并运行原版 Sculta-Rattle 0.1.0 的
-`src/main.rt`。Rattle 编写的子集代码生成器已能从自身的 MIR 重建自己。
+`src/main.rt`。Rattle 编写的代码生成器已能从自身的 MIR 重建自己，并能编译上述完整应用。
+发行包增加 `--rattle-backend` 可选参数，默认保留 Rust 后端。
 完整标准库、完整编译器自举和 ARM 机器码证明仍待完成。
 
 ## Distributing a Linux ARM64 build
@@ -310,8 +311,9 @@ Keep the cache private. It contains program text and trusted, unverified
 intermediates. An exclusive lock serializes writers. Restart the same command
 to resume. The tool keys results by the worker, AnTT sources, index, driver
 query and staged script. Remove the cache when done, or choose a fresh path
-when changing a checkout. The Rattle front end still runs in AnTT and the
-ARM instruction selector is written in Rust.
+when changing a checkout. The Rattle front end still runs in AnTT. The
+default ARM instruction selector is written in Rust. See below for the
+self-compiled alternative.
 
 ## Native ELF writer and linker in Rattle
 
@@ -353,7 +355,7 @@ self-hosting remains open.
 
 ## Native MIR compiler in Rattle
 
-[bootstrap/seed.rt](bootstrap/seed.rt) is a separate, deliberately small
+[bootstrap/seed.rt](bootstrap/seed.rt) is a separate native
 AArch64 compiler for a subset of the same wire format. It reads decimal
 MIR words from stdin and emits a static ELF on stdout. It implements its
 own frame layout, instruction selector, branch relocation and ELF writer.
@@ -376,18 +378,43 @@ or build each generation manually.
     "$work/calls"
     echo "$?"    # 73
 
-The second and third executables were byte-identical on the test host. The
-first generation uses the default Rust backend. The front end still uses
-AnTT. This fixed point covers the MIR compiler only. No assumption about
-the correctness of its generated code follows from byte equality.
+The second and third executables were byte-identical on the test host.
+Starting from the previous 0.7.0 Rattle compiler instead of the Rust backend
+also led to the same second executable. This fixed point covers the MIR
+compiler only. The reference source front end is still AnTT. Byte equality
+alone does not establish the correctness of the generated machine code.
 
-This subset accepts scalars through 64 bits, pointer dereferences, numeric
-casts, branches, blocks, loops, direct calls, lexical storage and the system
-operations it needs. It has no static data segments, aggregate types,
-floating point, atomics or standard library support. Use the default backend
-for Sculta-Rattle. It requires less than 32 MiB of decimal input, up to
-2048 functions and 4096 slots per frame. A diagnostic on stderr gives
-three numbers, the reason (also the exit code), offending value and input
-byte offset. See the corresponding fail call in the source. The driver
-stages output privately and only installs a successful ARM64 ELF. Invalid
-input can still trap. No safety or semantic checks are promised.
+In an extracted 0.8.0 bundle, choose the native Rattle backend explicitly.
+
+    work=$(mktemp -d)
+    ./bin/rattle-aarch64 --unproved --rattle-backend examples/lanes.rt -o "$work/lanes"
+    "$work/lanes"
+    echo "$?"  # 83
+    ./bin/rattle-aarch64 --unproved --core-index ./core-index --extern std \
+        --stage0-libs --staged "$work/cache" --rattle-backend \
+        /path/to/sculta-rattle/src/main.rt -o "$work/sculta-rattle-native"
+    "$work/sculta-rattle-native" box 2 3 4 > "$work/box.obj"
+
+The launcher sets RATTLE_A64_SEED to its copy of bin/rattle-a64-seed.
+There is no silent fallback. Without --codegen or --rattle-backend the
+default code generator is still Rust. The native backend accepts static
+initializers and pointer fixups, 128-bit integers, scalar floats, structs,
+tuples, arrays, enums, function pointers, byte SIMD, memory and atomic
+intrinsics, and the Linux interface used by Sculta-Rattle. Its direct
+compilation of all 1,416 reachable Sculta-Rattle function instances
+produced an executable matching the 11 OBJ cases and error test above.
+Its file layout and instruction sequences differ from the default backend.
+
+The Rattle compiler reserves a 192 MiB anonymous mapping and touches pages
+as needed. It accepts less than 32 MiB of decimal input, up to 2048 functions
+and 4096 eight-byte slots per frame. Text, read-only data and writable data
+each have a 16 MiB address range. Type descriptors for local layouts are
+reused between functions. Anonymous mapping, instruction cache behavior
+and the generated ELF have only been exercised on Linux AArch64.
+
+This is a trusted internal format. The Rattle path does not repeat all Rust
+decoder checks. Its diagnostic on stderr gives three numbers, the reason
+(also the exit code), offending value and decimal-stream byte offset. See
+the corresponding fail call in the source. The driver stages output privately
+and installs only successful outputs with an AArch64 ELF header. Invalid
+input may still trap. No safety or semantic checks are promised.

@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: Apache-2.0
+// Exercise each end of each 128-bit register and the lane numbering.
+use core::simd::{Simd, equal, from_array, mask, splat};
+
+fn main() -> u8 {
+    let lanes: Simd<u8, 32> = from_array([
+        7, 2, 3, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7,
+        7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 7,
+    ]);
+    let hits: Simd<i8, 32> = equal(lanes, splat(7u8));
+    if mask(hits) == 0x80018001 { 83 } else { 1 }
+}

@@ -11,13 +11,14 @@ use std::{
 };
 
 const USAGE: &str =
-    "rattle-aarch64 --unproved [--modules] [--core-index DIR [--stage0-libs [--staged DIR]]] [--extern NAME] [--elf-writer PATH | --linker PATH | --codegen PATH] [--crate NAME=ROOT.rt[,DEP...]] INPUT.rt -o OUTPUT
+    "rattle-aarch64 --unproved [--modules] [--core-index DIR [--stage0-libs [--staged DIR]]] [--extern NAME] [--elf-writer PATH | --linker PATH | --codegen PATH | --rattle-backend] [--crate NAME=ROOT.rt[,DEP...]] INPUT.rt -o OUTPUT
 rattle-aarch64 --unproved --emit-wire INPUT.rt
-rattle-aarch64 --unproved --from-wire INPUT.mir [--elf-writer PATH | --linker PATH | --codegen PATH] -o OUTPUT
+rattle-aarch64 --unproved --from-wire INPUT.mir [--elf-writer PATH | --linker PATH | --codegen PATH | --rattle-backend] -o OUTPUT
 
 Experimental Linux AArch64 target for trusted programs. No ARM proof.
 --stage0-libs trusts indexed library bodies as in the upstream bootstrap.
---codegen PATH sends MIR directly to a trusted executable built from bootstrap/seed.rt.
+--rattle-backend selects the bundled Rattle MIR compiler (RATTLE_A64_SEED).
+--codegen PATH sends MIR directly to a trusted native code generator.
 --staged DIR caches trusted MIR and uses rattle-antt-query and Python 3.11+.
 RATTLE_A64_QUERY selects the path of the optional query executable.
 ANTT selects the AnTT executable. RATTLE_A64_ROOT selects the backend directory.";
@@ -301,6 +302,12 @@ fn run() -> Res<()> {
             Some("--stage0-libs") if !stage0 => stage0 = true,
             Some("--staged") if stage_dir.is_none() => {
                 stage_dir = Some(PathBuf::from(args.next().ok_or("missing stage directory")?));
+            }
+            Some("--rattle-backend") if writer.is_none() => {
+                writer = Some(PathBuf::from(env::var_os("RATTLE_A64_SEED").ok_or(
+                    "no bundled Rattle backend, set RATTLE_A64_SEED or use --codegen PATH",
+                )?));
+                codegen = true;
             }
             Some("--codegen") if writer.is_none() => {
                 writer = Some(PathBuf::from(

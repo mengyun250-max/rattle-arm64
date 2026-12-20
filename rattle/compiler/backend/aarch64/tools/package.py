@@ -95,7 +95,7 @@ if args.elf_writer:
     optional.append("  cmp ./bin/rattle-a64-elf ./second")
 if args.seed:
     add("bin/rattle-a64-seed", args.seed, True)
-    optional.append("  ./bin/rattle-aarch64 --unproved --codegen ./bin/rattle-a64-seed "
+    optional.append("  ./bin/rattle-aarch64 --unproved --rattle-backend "
                     "examples/calls.rt -o ./native-calls")
     optional.append('  ./native-calls; echo "$?"  # 73')
 if args.query_worker:
@@ -109,6 +109,9 @@ set -eu
 base=$(dirname "$(dirname "$(readlink -f "$0")")")
 export RATTLE_A64_ROOT="$base/rattle/compiler/backend/aarch64"
 export ANTT="$base/bin/antt"
+if [ -x "$base/bin/rattle-a64-seed" ]; then
+    export RATTLE_A64_SEED="$base/bin/rattle-a64-seed"
+fi
 if [ -x "$base/bin/rattle-antt-query" ]; then
     export RATTLE_A64_QUERY="$base/bin/rattle-antt-query"
 fi

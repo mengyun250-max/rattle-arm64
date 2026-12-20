@@ -75,6 +75,7 @@ check pages 49
 check atomics 55
 check wait 77
 check bitops 59
+check lanes 83
 check saturated 61
 printf 'ABCdefgh' > "$work/scatter"
 check iov 65 < "$work/scatter"
