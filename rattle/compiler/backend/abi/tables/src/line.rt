@@ -2,6 +2,21 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Assembles a listing.
+//!
+//! The listings are x86 code (`assembly/src/Compile.antt`): every frame lies just below `rsp`, a
+//! caller writes its callee's arguments below its own `rsp`, and the callee finds them past the
+//! return address that `call` pushed, so its `[rsp - 8]` is its caller's `[rsp - 16]`. An `attempt`
+//! keeps the callee's `rsp` in `rdx`, and `unwind` returns from that call with `mov rsp, rdx; ret`.
+//!
+//! On A64 (`Instruction::WRITES_A64`) a `bl` pushes nothing, and sp can't stand in for `rsp`, which
+//! moves by 8 where sp must stay 16-aligned. So there the listings keep their stack through `rbp`
+//! (x29), which no listing names: each `rsp` in an instruction becomes `rbp`. `Call` and `Ret` push
+//! and pop the return address at `rbp` as x86's do, so every offset, and the `rsp` that `unwind`
+//! returns to, mean what they mean on x86. An entrance saves x29 and x30 as `open_frame` does, sets
+//! `rbp` to its x86 `rsp`, and moves sp below all the stack that the runtime may use, so that a
+//! signal never lands on it. `r10`, which no listing names either, carries the return address. And
+//! since A64 doesn't order loads as x86 does, a load of a word from the cache, a table or a recipe
+//! is followed by a fence there. x86's code is the same as before.
 
 ghost { from Rattle.assembler.specs.Assembler use AddsAtMost, Appends, Meets, Nothing };
 ghost { from Rattle.assembler.specs.Labels use IsComplete };
@@ -13,15 +28,29 @@ ghost {
 ghost { from Rattle.tables.specs.Listings use AreListed, IsListed, IsListing, limit_value };
 ghost { from native.List use get_elem? as slice_get };
 
-use assembler::{Assembler, Instruction, Label, RelativeOp, Unbound};
+use crate::reserve::stack_reserve;
+use assembler::{
+    Address, Assembler, Instruction, Label, Register, RelativeOp, Source, Unbound, Width,
+};
 use limits::CompilationConfig;
 use object::{Code, Runtime, Symbol};
 use table_listings::{Limit, Line};
 
+/// How a listing is called, which only A64 needs to know.
+#[derive(Clone, Copy)]
+pub enum Kind {
+    /// Compiled code calls it: one of `Listings.antt`'s `entered`.
+    Entrance,
+    /// Another listing calls it.
+    Procedure,
+    /// Compiled code calls it, and it neither calls nor names `rsp`: `stubs.rt`'s.
+    Leaf,
+}
+
 /// One for each number that a line can name.
 const MAX_LABELS: usize = 256;
 
-pub fn assemble(lines: &[Line], config: CompilationConfig) -> Code
+pub fn assemble(lines: &[Line], config: CompilationConfig, kind: Kind) -> Code
     requires { IsLabeled lines.now }
     ensures { Meets result (IsListing config lines.now) }
 {
@@ -30,7 +59,12 @@ pub fn assemble(lines: &[Line], config: CompilationConfig) -> Code
     let mut unbound = Vec::new();
 
     name_all(&mut asm, &mut named, &mut unbound, lines);
-    add_all(&mut asm, &named, &mut unbound, lines, config);
+    if Instruction::WRITES_A64 {
+        if let Kind::Entrance = kind {
+            enter_a64(&mut asm);
+        }
+    }
+    add_all(&mut asm, &named, &mut unbound, lines, config, kind);
     asm.finish_short()
 }
 
@@ -78,6 +112,7 @@ fn add_all(
     unbound: &mut Vec<Unbound>,
     lines: &[Line],
     config: CompilationConfig,
+    kind: Kind,
 )
     requires named { HasNamed asm.old named.now unbound.old lines.now }
     requires aimed { are_aimed (binds lines.now) lines.now ≡ true }
@@ -86,7 +121,7 @@ fn add_all(
     ensures complete { IsComplete asm.new }
 {
     for line in lines {
-        add(asm, named, unbound, *line, config);
+        add(asm, named, unbound, *line, config, kind);
     }
 }
 
@@ -96,6 +131,7 @@ fn add(
     unbound: &mut Vec<Unbound>,
     line: Line,
     config: CompilationConfig,
+    kind: Kind,
 )
     requires aimed {
         (numbers : List ℕ) × (is_aimed numbers line ≡ true) × AreNamed asm.old named.now numbers
@@ -112,6 +148,9 @@ fn add(
         → Awaits asm.new named.now unbound.new (binds rest)
     }
 {
+    if Instruction::WRITES_A64 && has_stack(kind) && add_a64(asm, line, kind) {
+        return;
+    }
     match line {
         Line::Emit(instruction) => asm.emit(instruction),
         Line::Refer(op, index) => asm.refer(op, Symbol::Runtime(Runtime::Table(index))),
@@ -143,4 +182,164 @@ fn label(named: &[Option<Label>], number: u8) -> Label
     ensures { result ≡ label_of named.now number }
 {
     named[number as usize].unwrap()
+}
+
+// ---- A64. The module's head says why; x86 never comes here.
+
+/// What an entrance adds before its first line: stp x29, x30, [sp, #-16]!; mov x29, sp, as
+/// `open_frame` gives. Then `rbp` goes a word below that frame record and plays x86's `rsp` after
+/// the `call`: no listing reads or writes that word, or anything above it, and an entrance's `ret`
+/// is the frame's. sp goes `stack_reserve` bytes below the record, past the most that the runtime
+/// uses (x86 reserves that much below its `rsp`, and the record and the word add 24 bytes here; a
+/// stack on aarch64-macos keeps more than that below its limit, for C).
+fn enter_a64(asm: &mut Assembler) {
+    let frame = Instruction::open_frame();
+    asm.emit(frame[0]);
+    asm.emit(frame[1]);
+    asm.emit(Instruction::Lea(Register::Rbp, at(Register::Rbp, -8)));
+    let below = stack_reserve() as i32;
+    asm.emit(Instruction::Lea(Register::Rsp, at(Register::Rsp, -below)));
+}
+
+/// Whether A64 gives the listing `rbp` for `rsp`: not a leaf, which has no stack.
+fn has_stack(kind: Kind) -> bool {
+    match kind {
+        Kind::Leaf => false,
+        _ => true,
+    }
+}
+
+/// Adds a line that A64 writes its own way, or gives false for one that `add` writes as on x86.
+fn add_a64(asm: &mut Assembler, line: Line, kind: Kind) -> bool {
+    match line {
+        Line::Emit(instruction) => {
+            emit_a64(asm, instruction, kind);
+            true
+        }
+        Line::Refer(op, index) => {
+            if let RelativeOp::Call = op {
+                call_a64(asm, index);
+                return true;
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+/// x86's `call`: `rbp` goes down a word, which gets the address after the jump.
+fn call_a64(asm: &mut Assembler, index: u8) {
+    let back = asm.new_label();
+    asm.emit(Instruction::Lea(Register::Rbp, at(Register::Rbp, -8)));
+    asm.jump(RelativeOp::LoadAddress(Register::R10), back.label());
+    asm.emit(Instruction::Store(Width::Bits64, at(Register::Rbp, 0), Register::R10));
+    asm.refer(RelativeOp::Jump, Symbol::Runtime(Runtime::Table(index)));
+    asm.bind(back);
+}
+
+fn emit_a64(asm: &mut Assembler, instruction: Instruction, kind: Kind) {
+    match instruction {
+        Instruction::Ret => ret_a64(asm, kind),
+        Instruction::Mov(r, Source::Mem(from)) => {
+            asm.emit(Instruction::Mov(stack(r), Source::Mem(on_stack(from))));
+            if !is_rsp(from.base) {
+                // The fence's second word: dmb ish. ldar would need the word aligned, and recipes
+                // aren't.
+                asm.emit(Instruction::fence(from)[1]);
+            }
+        }
+        _ => asm.emit(with_stack(instruction)),
+    }
+}
+
+/// x86's `ret`, which pops the return address. An entrance's, where `rbp` is back where it began,
+/// goes up to the frame record, restores x29, x30 and sp as `close_frame` does, and returns.
+fn ret_a64(asm: &mut Assembler, kind: Kind) {
+    match kind {
+        Kind::Entrance => {
+            asm.emit(Instruction::Lea(Register::Rbp, at(Register::Rbp, 8)));
+            let frame = Instruction::close_frame();
+            asm.emit(frame[0]);
+            asm.emit(frame[1]);
+            asm.emit(Instruction::Ret);
+        }
+        Kind::Procedure => {
+            asm.emit(Instruction::Mov(Register::R10, Source::Mem(at(Register::Rbp, 0))));
+            asm.emit(Instruction::Lea(Register::Rbp, at(Register::Rbp, 8)));
+            asm.emit(Instruction::JumpIndirect(Register::R10));
+        }
+        Kind::Leaf => asm.emit(Instruction::Ret),
+    }
+}
+
+fn at(base: Register, offset: i32) -> Address {
+    Address { base, offset }
+}
+
+fn is_rsp(r: Register) -> bool {
+    match r {
+        Register::Rsp => true,
+        _ => false,
+    }
+}
+
+/// `rbp` for `rsp`.
+fn stack(r: Register) -> Register {
+    match r {
+        Register::Rsp => Register::Rbp,
+        _ => r,
+    }
+}
+
+fn on_stack(address: Address) -> Address {
+    at(stack(address.base), address.offset)
+}
+
+fn stack_source(from: Source) -> Source {
+    match from {
+        Source::Reg(r) => Source::Reg(stack(r)),
+        Source::Mem(address) => Source::Mem(on_stack(address)),
+        Source::Imm(n) => Source::Imm(n),
+    }
+}
+
+/// The instruction with `rbp` for each `rsp` it names.
+fn with_stack(instruction: Instruction) -> Instruction {
+    match instruction {
+        Instruction::Mov(r, from) => Instruction::Mov(stack(r), stack_source(from)),
+        Instruction::MovAbs(r, n) => Instruction::MovAbs(stack(r), n),
+        Instruction::Lea(r, address) => Instruction::Lea(stack(r), on_stack(address)),
+        Instruction::LeaWide(r, n) => Instruction::LeaWide(stack(r), n),
+        Instruction::Load(r, width, from) => Instruction::Load(stack(r), width, on_stack(from)),
+        Instruction::Store(width, to, r) => Instruction::Store(width, on_stack(to), stack(r)),
+        Instruction::ZeroExtend(r, width) => Instruction::ZeroExtend(stack(r), width),
+        Instruction::SignExtend(r, width) => Instruction::SignExtend(stack(r), width),
+        Instruction::Alu(op, r, from) => Instruction::Alu(op, stack(r), stack_source(from)),
+        Instruction::Imul(r, from) => Instruction::Imul(stack(r), stack_source(from)),
+        Instruction::Mul(r) => Instruction::Mul(stack(r)),
+        Instruction::Div(r) => Instruction::Div(stack(r)),
+        Instruction::Idiv(r) => Instruction::Idiv(stack(r)),
+        Instruction::Shift(op, r) => Instruction::Shift(op, stack(r)),
+        Instruction::ShiftImm(op, r, n) => Instruction::ShiftImm(op, stack(r), n),
+        Instruction::Rorx(r, n) => Instruction::Rorx(stack(r), n),
+        Instruction::Set(condition, r) => Instruction::Set(condition, stack(r)),
+        Instruction::Cmov(condition, r, from) => {
+            Instruction::Cmov(condition, stack(r), stack(from))
+        }
+        Instruction::Bits(op, r, from) => Instruction::Bits(op, stack(r), stack(from)),
+        Instruction::Locked(op, width, address, r) => {
+            Instruction::Locked(op, width, on_stack(address), stack(r))
+        }
+        Instruction::ToXmm(x, r) => Instruction::ToXmm(x, stack(r)),
+        Instruction::FromXmm(precision, r, x) => Instruction::FromXmm(precision, stack(r), x),
+        Instruction::IntToFloat(precision, x, r) => Instruction::IntToFloat(precision, x, stack(r)),
+        Instruction::FloatToInt(precision, r, x) => Instruction::FloatToInt(precision, stack(r), x),
+        Instruction::LoadWide(address) => Instruction::LoadWide(on_stack(address)),
+        Instruction::StoreWide(address) => Instruction::StoreWide(on_stack(address)),
+        Instruction::EqualWide(address) => Instruction::EqualWide(on_stack(address)),
+        Instruction::SignsWide(r) => Instruction::SignsWide(stack(r)),
+        Instruction::CallIndirect(r) => Instruction::CallIndirect(stack(r)),
+        Instruction::JumpIndirect(r) => Instruction::JumpIndirect(stack(r)),
+        _ => instruction,
+    }
 }

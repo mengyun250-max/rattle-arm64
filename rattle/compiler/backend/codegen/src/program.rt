@@ -157,6 +157,44 @@ pub(crate) fn link_with_libc(
     linked.map_err(|error| BuildError::Link(error))
 }
 
+/// Like [`link_hosted`], for a program on arm64 macOS that calls C or that C calls back, which has no
+/// image and no join: the macOS runtime (`Starter::MacosArm64`, whose start is C's `main`) made
+/// hosted, so that it calls hosted's `_hosted_main`, which calls `main`. The whole Mach-O object is
+/// written, which `ld` links with the foreign code, the C shim and libSystem: each foreign function
+/// that `objects` use is an undefined `_name`, and each export that `hosted::mach_exports` defined
+/// (`objects` has it) an external `_NAME`. A library isn't supported here; the caller refuses it.
+#[never_panics]
+pub fn link_hosted_mach_object(
+    mut objects: Vec<Object>,
+    main_crate: &str,
+    limits: CompilationConfig,
+    config: RuntimeConfig,
+    foreign_stack: u64,
+    pool: &Pool,
+) -> Result<Rope, BuildError> {
+    let fills = hosted_fills(objects.as_slice(), true)?;
+    let reserve = hosted_reserve(foreign_stack)?;
+    let (entry, calls) = (hosted::entry(), Calls::all());
+    let standalone = unproved_runtime(
+        entry,
+        Starter::MacosArm64,
+        &calls,
+        &fills,
+        limits,
+        config,
+        reserve,
+    );
+    objects.append(&mut hosted::runtime(
+        &standalone,
+        declare_main(main_crate),
+        reserve as i32,
+    ));
+
+    let linked = link::link_macho_object(&objects, pool);
+    std::mem::forget(objects);
+    linked.map_err(|error| BuildError::Link(error))
+}
+
 /// A library has no `main`, so nothing would fill its statics. Its copies just go unused.
 #[never_panics]
 fn hosted_fills(objects: &[Object], has_main: bool) -> Result<Fills, BuildError>
@@ -169,10 +207,37 @@ fn hosted_fills(objects: &[Object], has_main: bool) -> Result<Fills, BuildError>
     fills::unproved(&[])
 }
 
+/// What a link writes.
+#[derive(Clone, Copy)]
+enum Format {
+    /// A static ELF executable for x86-64 Linux. The next link may patch it.
+    Elf,
+    /// A Mach-O object for arm64 macOS (see [`link::link_macho_object`]), which a script links with
+    /// the C shim and the macOS runtime's C half (compiler/backend/runtime/darwin):
+    /// `cc prog.o shim.o threads.o -o prog`. `ld` signs that executable, and a patch would break the
+    /// signature, so each link writes the whole object.
+    MachObject,
+}
+
+impl Format {
+    /// On macOS, `ld` makes the runtime's start, `_main`, the entry, so libSystem calls it as C's
+    /// `main(argc, argv, envp)`, with envp in x2. `Starter::MacosArm64` is the start for that (the
+    /// runtime's `macos_arm64` module), which needs the A64 `assembler` crate.
+    #[never_panics]
+    fn starter(self) -> Starter {
+        match self {
+            Format::Elf => Starter::Linux,
+            Format::MachObject => Starter::MacosArm64,
+        }
+    }
+}
+
 /// A program that is linked again after each edit. The linker's theorem doesn't cover its patches.
+/// A Mach-O object for macOS is never patched.
 #[derive(Drop)]
 pub struct Program {
     main: Declaration,
+    format: Format,
     limits: CompilationConfig,
     config: RuntimeConfig,
     /// What `runtime` makes before `main`.
@@ -186,8 +251,29 @@ pub struct Program {
 impl Program {
     #[never_panics]
     pub fn new(main_crate: &str, limits: CompilationConfig, config: RuntimeConfig) -> Self {
+        Program::with_format(main_crate, limits, config, Format::Elf)
+    }
+
+    /// For arm64 macOS: each link gives the whole Mach-O object, as [`Update::Whole`].
+    #[never_panics]
+    pub fn new_mach_object(
+        main_crate: &str,
+        limits: CompilationConfig,
+        config: RuntimeConfig,
+    ) -> Self {
+        Program::with_format(main_crate, limits, config, Format::MachObject)
+    }
+
+    #[never_panics]
+    fn with_format(
+        main_crate: &str,
+        limits: CompilationConfig,
+        config: RuntimeConfig,
+        format: Format,
+    ) -> Self {
         Program {
             main: declare_main(main_crate),
+            format,
             limits,
             config,
             fills: Fills::new(),
@@ -195,6 +281,12 @@ impl Program {
             runtime: Vec::new(),
             relinker: Relinker::new(),
         }
+    }
+
+    /// Whether a later link may patch what this one wrote, so that the file is worth keeping.
+    #[never_panics]
+    pub fn patches(&self) -> bool {
+        matches!(self.format, Format::Elf)
     }
 
     #[never_panics]
@@ -211,7 +303,7 @@ impl Program {
         let (main, reserve) = (self.main.clone(), tables::stack_reserve());
         self.runtime = link::share(unproved_runtime(
             main,
-            Starter::Linux,
+            self.format.starter(),
             &Calls::all(),
             &fills,
             self.limits,
@@ -240,7 +332,11 @@ impl Program {
         }
 
         objects.append(&mut self.runtime.clone());
-        match self.relinker.link_shared(&objects, pool) {
+        let linked = match self.format {
+            Format::Elf => self.relinker.link_shared(&objects, pool),
+            Format::MachObject => whole_mach_object(&objects, pool),
+        };
+        match linked {
             Ok(update) => Ok(update),
             // Nothing is pruned here, so what a `main` would bring may be missed first.
             Err(link::Error::Undefined(_)) if !define(&objects, self.main.symbol()) => Err(
@@ -249,6 +345,13 @@ impl Program {
             Err(error) => Err(BuildError::Link(error)),
         }
     }
+}
+
+/// The relinker isn't used, since nothing patches the object.
+#[never_panics]
+fn whole_mach_object(objects: &[Arc<Object>], pool: &Pool) -> Result<Update, link::Error> {
+    let all = link::unshare(objects);
+    link::link_macho_object(&all, pool).map(|file| Update::Whole(file))
 }
 
 #[never_panics]

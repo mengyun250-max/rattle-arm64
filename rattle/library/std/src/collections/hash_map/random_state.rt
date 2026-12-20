@@ -4,8 +4,8 @@
 //! A builder of hashers that has random keys.
 
 use crate::fmt::{self, Debug, Formatter};
-use crate::os::linux;
 use core::hash::{BuildHasher, BuildHasherDefault, DefaultHasher, FoldState};
+use crate::sys;
 
 const INTERRUPTED: isize = -4;
 
@@ -31,7 +31,7 @@ impl RandomState {
 fn random_key() -> u64 {
     loop {
         let mut bytes = [0; 8];
-        match linux::getrandom(&mut bytes, 0) {
+        match sys::getrandom(&mut bytes, 0) {
             8 => return u64::from_le_bytes(bytes),
             INTERRUPTED => {}
             _ => abort(),

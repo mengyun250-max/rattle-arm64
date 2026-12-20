@@ -1,8 +1,10 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
 
-//! Classifies a type, as the System V ABI for x86-64 does.
+//! Classifies a type, as the System V ABI for x86-64 does, and for Apple's arm64 convention
+//! ([`crate::aapcs`]) also says whether it is an integer or an aggregate of floats.
 
+use crate::aapcs::{self, Arg, Kind, Members};
 use layout::{Concrete, Layout, Shape, Types, View};
 use mir::{Declaration, Ty};
 
@@ -32,6 +34,12 @@ pub struct Value {
     pub(crate) is_bool: bool,
     /// It is a slice's address, which C may leave null if the slice is empty.
     pub(crate) starts_slice: bool,
+    /// A scalar, or an enum with no fields: on Apple's stack it takes only its own bytes.
+    pub(crate) is_scalar: bool,
+    /// It is `()`, which as a parameter of an import marks where the variadic arguments start.
+    pub(crate) is_unit: bool,
+    /// The scalars in it, for a value of up to `aapcs::MAX_HOMOGENEOUS` bytes.
+    pub(crate) members: Members,
 }
 
 impl Value {
@@ -44,6 +52,9 @@ impl Value {
             is_signed: false,
             is_bool: false,
             starts_slice: false,
+            is_scalar: true,
+            is_unit: false,
+            members: Members::mixed(),
         }
     }
 
@@ -58,14 +69,38 @@ impl Value {
             is_signed: is_signed(types, view),
             is_bool: matches!(view, View::Scalar(Ty::Bool)),
             starts_slice: false,
+            is_scalar: is_scalar(types, ty, view),
+            is_unit: matches!(view, View::Scalar(Ty::Unit)),
+            members: Members::new(),
         };
         if value.align > 16 {
             return None;
         }
         if !value.is_large() {
             value.classify(types, ty)?;
+        } else if value.size <= aapcs::MAX_HOMOGENEOUS && value.classify(types, ty).is_none() {
+            // Only Apple's convention asks, and only whether it is an aggregate of floats.
+            value.members = Members::mixed();
         }
         Some(value)
+    }
+
+    /// What Apple's arm64 convention asks about it.
+    pub(crate) fn apple(self) -> Arg {
+        let kind = if self.is_float {
+            Kind::Float
+        } else if self.is_scalar {
+            Kind::Integer
+        } else if self.size > aapcs::MAX_HOMOGENEOUS {
+            Kind::Composite
+        } else {
+            self.members.kind(self.size)
+        };
+        Arg {
+            size: self.size,
+            align: self.align,
+            kind,
+        }
     }
 
     pub fn is_large(self) -> bool {
@@ -107,6 +142,7 @@ impl Value {
         if size == 0 {
             return;
         }
+        self.members.add(offset, size, matches!(class, Class::Float));
         if offset < 8 {
             self.classes.0 = merge(self.classes.0, class);
         }
@@ -139,6 +175,27 @@ fn add_fields(shape: &Shape, start: u64, out: &mut Vec<(u64, Concrete)>) -> Opti
         }
     }
     Some(())
+}
+
+/// An enum with no fields is a number to C.
+fn is_scalar(types: &Types<'_>, ty: Concrete, view: View) -> bool {
+    match view {
+        View::Scalar(_) => true,
+        View::Instance(_) => match types.try_shape(ty) {
+            Some(shape) => has_no_fields(shape),
+            None => false,
+        },
+        _ => false,
+    }
+}
+
+fn has_no_fields(shape: &Shape) -> bool {
+    'variants: for variant in 0..shape.variant_count() {
+        if shape.field_count(variant) != Some(0) {
+            return false;
+        }
+    }
+    true
 }
 
 fn is_float(view: View) -> bool {

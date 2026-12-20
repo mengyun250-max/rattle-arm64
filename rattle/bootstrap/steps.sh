@@ -6,9 +6,13 @@
 # Each compiler runs under $RUN_UNDER, if that is set. That has to let it write only to its stage's folder,
 # and end all of its processes before it returns.
 
-export LC_ALL=C PATH=$PWD/build/cargo/release:$PATH CARGO_TARGET_DIR=$PWD/build/cargo
+# On macOS, the GNU tools come first on the PATH, and antt is built for the machine itself, in build/cargo-mac.
+darwin=$([ "$(uname -s)" != Darwin ] || echo yes)
+[ -z "$darwin" ] || source "$PWD/bootstrap/mac-env.sh"
+export LC_ALL=C PATH=$PWD/build/cargo${darwin:+-mac}/release:$PATH CARGO_TARGET_DIR=$PWD/build/cargo
 RUSTFLAGS=$(grep -o -- '-C[^"]*' bazel/rust.bzl | xargs)
-export RUSTFLAGS RUSTC_WRAPPER=$PWD/bootstrap/for-musl.sh
+export RUSTFLAGS
+[ "$darwin" ] || export RUSTC_WRAPPER=$PWD/bootstrap/for-musl.sh
 unset CARGO_ENCODED_RUSTFLAGS
 # These would choose another antt, or other limits than the compiler's.
 unset ANTT TIME MAX_TYPE_DEPTH SEARCH_DEPTH MAX_MACRO_DEPTH
@@ -25,9 +29,24 @@ root() {
   ls "${1%:*}"/src/{lib,main}.rt "build/${1%:*}/src/lib.rt" 2> /dev/null || true
 }
 
+# RATTLE_TARGET is the target that the compilers built here write code for: x86_64-linux (the default) or
+# aarch64-macos, whose A64 assembler, with the same crate name and API, takes the x86 one's place.
+assembler() {
+  case ${RATTLE_TARGET:-x86_64-linux} in
+    x86_64-linux) echo compiler/backend/x86/assembler ;;
+    aarch64-macos) echo compiler/backend/arm64/assembler ;;
+    *) echo "error: RATTLE_TARGET is x86_64-linux or aarch64-macos, not $RATTLE_TARGET" >&2; exit 2 ;;
+  esac
+}
+
+# With UNPROVED set, a dependency marked `# specs only` in the build file is left out: only the crate's
+# specs and proofs name it, and an unproved build reads neither.
 dependencies() {
+  local assembler
+  assembler=$(assembler) || return
   [ "$1" = library/core ] || echo library/core
-  sed -En 's|^ *(deps = \[)?"//([^"]*).*|\2|p' "${1%:*}/BUILD.bazel"
+  sed -En "${UNPROVED:+/# specs only\$/d; }"'s|^ *(deps = \[)?"//([^"]*).*|\2|p' "${1%:*}/BUILD.bazel" |
+    sed "s|^compiler/backend/x86/assembler\$|$assembler|"
 }
 
 # Lists a crate and all those below it, each after its dependencies.
@@ -52,7 +71,13 @@ require_same_crates() {
 
 # build_antt OPTION... Cargo runs in antt's folder, which chooses the toolchain.
 # Its copy of antt's lock file changes only in the allocator.
+# On macOS it is built for the machine itself, with no musl and with antt's own allocator and lock file,
+# since the image's allocator is only for x86-64 Linux.
 build_antt() {
+  if [ "$darwin" ]; then
+    env -C ../antt cargo build --release --package antt --target-dir "$PWD/build/cargo-mac" "$@"
+    return
+  fi
   install -D -m 644 ../antt/Cargo.lock build/cargo/antt/Cargo.lock
   env -C ../antt cargo build --release --package antt --target $musl "$@" \
     --config "resolver.lockfile-path='$PWD/build/cargo/antt/Cargo.lock'" \
@@ -129,15 +154,50 @@ hash_logic() {
     done
 }
 
-# compile_with_antt OUTPUT. Each job takes up to 4 GiB.
+# The KiB of memory that a new process could take: Linux's MemAvailable, or on macOS the pages that are
+# free, inactive, speculative or purgeable.
+available_memory() {
+  if [ -r /proc/meminfo ]; then
+    awk '/^MemAvailable/ { print $2 }' /proc/meminfo
+  else
+    vm_stat | awk -v page="$(/usr/sbin/sysctl -n hw.pagesize)" \
+      '/^Pages (free|inactive|speculative|purgeable):/ { pages += $NF } END { printf "%d\n", pages * page / 1024 }'
+  fi
+}
+
+# How many processors this process may use.
+processors() {
+  if [ "$darwin" ]; then /usr/sbin/sysctl -n hw.activecpu; else nproc; fi
+}
+
+# Lists a crate and all those below it as `crates` does, but those that use the assembler, the A64 one's own
+# crates, or the hash of the compiler's sources, come after all the others: the code each target writes is in
+# those, and the hash changes with every source. So a stage0 WORK made for one target, or before a change in
+# one of those crates, keeps the steps of the front end for another (see stage0-cache.sh).
+target_late() (
+  declare -A late
+  local crate dependency first=() last=()
+  for crate in $(crates "$1"); do
+    case $crate in "$(assembler)" | compiler/backend/arm64/* | compiler/cli/source-hash:*) late[$crate]=yes ;; esac
+    for dependency in $(dependencies "$crate"); do
+      [ -z "${late[$dependency]:-}" ] || late[$crate]=yes
+    done
+    if [ "${late[$crate]:-}" ]; then last+=("$crate"); else first+=("$crate"); fi
+  done
+  printf '%s\n' "${first[@]}" "${last[@]}"
+)
+
+# compile_with_antt OUTPUT. Each job takes up to 4 GiB. Stage 1 is unproved, so it leaves out what
+# only specs use.
 compile_with_antt() {
-  local crate dependency fit
-  for crate in $(crates compiler/cli/bootstrap); do
+  local crate dependency fit UNPROVED=1
+  assembler > /dev/null
+  for crate in $(target_late compiler/cli/bootstrap); do
     echo "$(name "$crate") $PWD/$(root "$crate")" $(for dependency in $(dependencies "$crate"); do name "$dependency"; done)
   done > "$1.crates"
 
-  fit=$(awk '/^MemAvailable/ { print ($2 < 4.3e6 ? 1 : int($2 / 4.3e6)) }' /proc/meminfo)
-  JOBS=${JOBS:-$((fit < $(nproc) ? fit : $(nproc)))} WORK=$PWD/$1.work SKIPPED=$PWD/bootstrap/skipped UNCOMPILED=$PWD/bootstrap/uncompiled \
+  fit=$(available_memory | awk '{ print ($1 < 4.3e6 ? 1 : int($1 / 4.3e6)) }')
+  JOBS=${JOBS:-$((fit < $(processors) ? fit : $(processors)))} WORK=$PWD/$1.work SKIPPED=$PWD/bootstrap/skipped UNCOMPILED=$PWD/bootstrap/uncompiled \
     reference/stage0/stage0.sh --unproved "$1.crates" "$1"
 }
 
@@ -166,16 +226,18 @@ source_step() {
   step "$@" "${options[@]}" "$(root "$3")"
 }
 
-# compile COMPILER FOLDER CRATE [STEP]. Each crate waits only for the interfaces of those before it.
+# compile COMPILER FOLDER CRATE [STEP]. Each crate waits only for the interfaces of those before it, which
+# one run writes (`--codegen-output` wants the name .rtc).
 compile() {
-  local crate job jobs=()
+  local crate job jobs=() layouts
   for crate in $(crates "$3"); do
     echo "  $(name "$crate")"
     source_step "$1" "$2" "$crate" "${4:-object}" &
     jobs+=($!)
-    source_step "$1" "$2" "$crate" interface &
-    source_step "$1" "$2" "$crate" codegen-interface
-    wait $!
+    layouts=$2/$(name "$crate")
+    source_step "$1" "$2" "$crate" interface --codegen-output "$layouts.rtc"
+    require_plain_files "$layouts.rtc"
+    mv --no-target-directory "$layouts.rtc" "$layouts.codegen-interface"
   done
   for job in "${jobs[@]}"; do wait "$job"; done
 }
@@ -193,7 +255,7 @@ optimize() {
   compile "$1" "$2" compiler/cli/rattle bodies
 
   for crate in $(crates compiler/cli/rattle); do
-    [ ${#jobs[@]} -lt "$(nproc)" ] || { wait "${jobs[0]}"; jobs=("${jobs[@]:1}"); }
+    [ ${#jobs[@]} -lt "$(processors)" ] || { wait "${jobs[0]}"; jobs=("${jobs[@]:1}"); }
     optimize_crate "$1" "$2" "$crate" "${@:3}" &
     jobs+=($!)
   done

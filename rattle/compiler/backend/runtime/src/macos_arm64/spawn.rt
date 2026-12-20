@@ -1,0 +1,79 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Starting a thread with pthreads, as abi/ffi/hosted's routines.rt does on Linux.
+//!
+//! `_spawn` passes darwin/threads.c's `rattle_darwin_spawn` what it needs to map the thread's
+//! region, with a 16 KiB guard below it, and to start a detached pthread there. That thread calls
+//! `enter`, the second half of the routine, as a C function on its own small stack: `enter` moves to
+//! the region's stack, sets the limit and the thread pointer, and calls the entry. When the entry
+//! returns, `enter` goes back to the pthread's stack and returns, and threads.c unmaps the region.
+//!
+//! The region is laid out as on x86: `reserve` bytes, the stack, and the thread locals, which start
+//! zeroed. The thread pointer in x28 is the distance from a thread local's symbol to this thread's
+//! copy: the stack's end rounded up to the locals' alignment, less `Marker::FirstLocal`.
+
+use super::encode::{self, FP, SP};
+use super::routines;
+use super::start::{self, STACK_SIZE};
+use super::words::{Jump, Target, Words};
+
+pub const SPAWN: &str = "rattle_darwin_spawn";
+
+/// `fn(entry: fn(*mut u8), argument: *mut u8, size: u64) -> bool`, which is false if the region
+/// can't be mapped or pthreads refuses. A size of 0 means the default. A function pointer points to
+/// a descriptor, just after the address of its code.
+pub fn spawn(reserve: u64) -> Words {
+    let mut w = Words::new();
+    let enter = w.label();
+    routines::open_frame(&mut w);
+
+    // rattle_darwin_spawn(entry, argument, size, enter, reserve, locals_size, default_size).
+    w.jump(Jump::Adr(3), enter);
+    w.constant(4, reserve);
+    w.address(9, Target::LocalsEnd);
+    w.address(10, Target::LocalsStart);
+    w.put(encode::sub_reg(5, 9, 10));
+    w.address(9, Target::Settings);
+    w.put(encode::ldr_x(6, 9, STACK_SIZE));
+    w.call(Target::Foreign(SPAWN));
+    routines::close_frame(&mut w);
+
+    w.bind(enter);
+    enter_code(&mut w);
+    w.finish();
+    w
+}
+
+/// `enter(top, limit, entry, argument)`, an AAPCS function that threads.c calls on the pthread's
+/// stack. `top` is where the region's stack ends and its locals begin; `limit` is the region's
+/// start plus the reserve.
+fn enter_code(w: &mut Words) {
+    start::open_c_frame(w);
+    w.put(encode::mov_sp(22, SP));
+    w.put(encode::mov_reg(23, 2));
+    w.put(encode::mov_reg(24, 3));
+
+    // x28 = top rounded up to LocalsAlign - LoadAddress, less FirstLocal.
+    w.address(9, Target::LocalsAlign);
+    w.address(10, Target::LoadAddress);
+    w.put(encode::sub_reg(9, 9, 10));
+    w.put(encode::sub_imm(11, 9, 1));
+    w.put(encode::add_reg(11, 0, 11));
+    w.put(encode::udiv(11, 11, 9));
+    w.put(encode::mul(11, 11, 9));
+    w.address(10, Target::FirstLocal);
+    w.put(encode::sub_reg(28, 11, 10));
+
+    w.put(encode::mov_reg(27, 1));
+    w.put(encode::and_align16(0, 0));
+    w.put(encode::mov_sp(SP, 0));
+    w.put(encode::movz(FP, 0, 0));
+
+    // The callee finds its generic arguments through x7 (r10), at the descriptor.
+    w.put(encode::mov_reg(0, 24));
+    w.put(encode::mov_reg(7, 23));
+    w.put(encode::ldur_x(6, 7, -8));
+    w.put(encode::blr(6));
+    start::close_c_frame(w);
+}

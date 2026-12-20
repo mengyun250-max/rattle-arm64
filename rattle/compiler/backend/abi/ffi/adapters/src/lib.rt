@@ -6,23 +6,25 @@
 //!
 //! This crate has no spec, and the theorem about executables doesn't cover what it makes.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 #![total]
 #![never_panics]
 
+mod aapcs;
 mod classes;
 mod code;
 mod plan;
 mod pointers;
 
 use base::{ItemId, Name};
-pub use code::{RED_ZONE_BYTES, bound_floats};
+pub use code::{RED_ZONE_BYTES, bound_floats, bound_floats_for};
 use foreign::{Crossing, Role};
 use layout::{ItemMap, Types};
 use limits::CompilationConfig;
 use mir::PackedDeclaration;
 use object::{Contents, Declaration, Definition, Object, Symbol, foreign_id};
 use plan::Plan;
+pub use plan::Convention;
 use std::collections::HashSet;
 
 /// This function's values take more than `MAX_TYPE_BYTES` together, or C can't pass one.
@@ -81,12 +83,22 @@ pub fn needs_image(objects: &[Object]) -> Option<Name> {
 /// Adds an object of adapters, and makes each `extern "C" fn` pointer point to code.
 #[partial]
 pub fn add(objects: Vec<Object>, limits: CompilationConfig) -> Result<Vec<Object>, Error> {
+    add_for(objects, limits, Convention::SysV)
+}
+
+/// The same, for the target's C convention.
+#[partial]
+pub fn add_for(
+    objects: Vec<Object>,
+    limits: CompilationConfig,
+    convention: Convention,
+) -> Result<Vec<Object>, Error> {
     let (all, items) = (crossings(&objects), declared_items(&objects, limits));
     let mut types = Types::new(&items);
 
     let (mut adapters, mut imports) = (Vec::new(), vec![enter()]);
     for crossing in &all {
-        adapters.push(define(&mut types, crossing)?);
+        adapters.push(define_for(&mut types, crossing, convention)?);
         if let Some(name) = imported_name(crossing) {
             imports.push(Declaration::foreign(name.as_str()));
         }
@@ -121,12 +133,21 @@ fn declare_functions(objects: &[Object], crossings: &[Crossing]) -> Vec<Declarat
 
 #[partial]
 pub fn define(types: &mut Types<'_>, crossing: &Crossing) -> Result<Definition, Error> {
-    adapter(types, crossing).ok_or(Error(crossing.name().clone()))
+    define_for(types, crossing, Convention::SysV)
 }
 
 #[partial]
-fn adapter(types: &mut Types<'_>, crossing: &Crossing) -> Option<Definition> {
-    let plan = Plan::new(types, crossing)?;
+pub fn define_for(
+    types: &mut Types<'_>,
+    crossing: &Crossing,
+    convention: Convention,
+) -> Result<Definition, Error> {
+    adapter(types, crossing, convention).ok_or(Error(crossing.name().clone()))
+}
+
+#[partial]
+fn adapter(types: &mut Types<'_>, crossing: &Crossing, convention: Convention) -> Option<Definition> {
+    let plan = Plan::new_for(types, crossing, convention)?;
     let code = match crossing.role() {
         Role::Import | Role::ShimImport => {
             code::call(&plan, Some(foreign_id(crossing.symbol()?.as_str())))?

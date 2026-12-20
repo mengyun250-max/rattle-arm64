@@ -1,0 +1,113 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! The start: `ld` makes it the entry, `_main`, so dyld calls it as C's `main(argc, argv, envp,
+//! apple)`. It keeps what C's caller needs, lets darwin/threads.c's `rattle_darwin_start` copy the
+//! inputs, ignore SIGPIPE and map a stack with a 16 KiB guard below it, and runs Rattle's `main` on
+//! that stack. Then it goes back to the C stack and returns `main`'s `u8`, so that libSystem exits
+//! with it.
+//!
+//! The tables are made between the two halves, by `Fills::make_tables` through the `assembler` crate,
+//! which is the A64 one in an aarch64-macos build.
+
+use super::encode::{self, EQ, FP, LR, SP};
+use super::words::{Jump, Target, Words};
+
+/// Offsets into `Runtime::Settings`, as in the x86 runtime's thread.rt: where the space for tables
+/// starts, and its size.
+pub const TABLES_START: u32 = 0;
+
+pub const TABLES_SIZE: u32 = 8;
+
+/// threads.c writes the default size of a thread's stack here.
+pub const STACK_SIZE: u32 = 16;
+
+/// x29 and x30, then x19-x28.
+pub const SAVED_BYTES: i64 = 96;
+
+/// Saves x19-x30 as C needs them kept, and points x29 at the frame.
+pub fn open_c_frame(w: &mut Words) {
+    w.put(encode::stp_pre(FP, LR, SP, -SAVED_BYTES));
+    w.put(encode::mov_sp(FP, SP));
+    for pair in 0..5u32 {
+        w.put(encode::stp(19 + 2 * pair, 20 + 2 * pair, SP, 16 + 16 * pair as i64));
+    }
+}
+
+/// Goes back to the C stack that x22 holds, puts back x19-x30, and returns.
+pub fn close_c_frame(w: &mut Words) {
+    w.put(encode::mov_sp(SP, 22));
+    for pair in 0..5u32 {
+        w.put(encode::ldp(19 + 2 * pair, 20 + 2 * pair, SP, 16 + 16 * pair as i64));
+    }
+    w.put(encode::ldp_post(FP, LR, SP, SAVED_BYTES));
+    w.put(encode::RET);
+}
+
+/// Up to the tables. x0-x2 are still `main`'s argc, argv and envp. Leaves sp on the Rattle stack,
+/// x27 at its limit (`reserve` bytes above its lowest byte), x28 = 0 (the main thread's locals are
+/// the image's), x29 = 0 (the end of a backtrace) and the C stack in x22. The space for tables
+/// starts `tables_offset` bytes into the settings (the x86 runtime's `slots::END`).
+pub fn head(default_stack: u64, tables: u64, reserve: u64, tables_offset: u32) -> Words {
+    let mut w = Words::new();
+    let mapped = w.label();
+    open_c_frame(&mut w);
+
+    // rattle_darwin_start(argc, argv, envp, bounds, settings, default_stack, reserve) gives the
+    // stack's top in x0, or 0, and its limit in x1.
+    w.address(3, Target::InputBounds);
+    w.address(4, Target::Settings);
+    w.put(encode::mov_reg(23, 4));
+    w.constant(5, default_stack);
+    w.constant(6, reserve);
+    w.call(Target::Foreign("rattle_darwin_start"));
+    w.jump(Jump::Cbnz(0), mapped);
+    w.branch(Target::Overflow);
+    w.bind(mapped);
+
+    w.put(encode::add_imm(9, 23, tables_offset));
+    w.put(encode::str_x(9, 23, TABLES_START));
+    w.constant(10, tables);
+    w.put(encode::str_x(10, 23, TABLES_SIZE));
+
+    w.put(encode::mov_sp(22, SP));
+    w.put(encode::mov_sp(SP, 0));
+    w.put(encode::mov_reg(27, 1));
+    w.put(encode::movz(28, 0, 0));
+    w.put(encode::movz(FP, 0, 0));
+    fill_in_pointers(&mut w);
+    w.finish();
+    w
+}
+
+/// After the tables: calls `main`, whose `u8` is in x6, and returns it to C.
+pub fn tail() -> Words {
+    let mut w = Words::new();
+    w.call(Target::Main);
+    w.put(encode::and_low_byte(0, 6));
+    close_c_frame(&mut w);
+    w.finish();
+    w
+}
+
+/// Each entry of the linker's list has three words: where the pointer goes, a tag, and what it
+/// points to, the first and last counted from the load address. A Mach-O object's list is empty,
+/// since dyld fills those pointers in; the loop stays for a linker that makes one.
+pub fn fill_in_pointers(w: &mut Words) {
+    let next = w.label();
+    let done = w.label();
+    w.address(9, Target::LoadAddress);
+    w.address(10, Target::PointersStart);
+    w.address(11, Target::PointersEnd);
+    w.bind(next);
+    w.put(encode::cmp_reg(10, 11));
+    w.jump(Jump::BCond(EQ), done);
+    w.put(encode::ldr_x(12, 10, 0));
+    w.put(encode::ldr_x(13, 10, 16));
+    w.put(encode::add_reg(12, 12, 9));
+    w.put(encode::add_reg(13, 13, 9));
+    w.put(encode::str_x(13, 12, 0));
+    w.put(encode::add_imm(10, 10, 24));
+    w.jump(Jump::B, next);
+    w.bind(done);
+}

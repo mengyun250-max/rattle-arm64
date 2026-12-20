@@ -1,0 +1,122 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Branches, exceptions, hints, barriers and the system registers. A distance is the field that `imm`
+//! makes of it, counted from this instruction.
+
+use crate::{Cond, LR, Size, cond_bits, field, reg, sf};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Jump {
+    Br,
+    Blr,
+    Ret,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Trap {
+    Svc,
+    Hvc,
+    Brk,
+    Hlt,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Barrier {
+    Dsb,
+    Dmb,
+    Isb,
+}
+
+/// The options of a barrier: the inner shareable domain for loads, stores or both, and the whole system.
+pub const ISHLD: u32 = 0x9;
+pub const ISHST: u32 = 0xA;
+pub const ISH: u32 = 0xB;
+pub const SY: u32 = 0xF;
+
+/// System registers, as o0:op1:CRn:CRm:op2 in 15 bits.
+pub const NZCV: u32 = 0x5A10;
+pub const FPCR: u32 = 0x5A20;
+pub const FPSR: u32 = 0x5A21;
+pub const TPIDR_EL0: u32 = 0x5E82;
+pub const CNTVCT_EL0: u32 = 0x5F02;
+
+/// B, or BL where `link`. `offset` is the 26-bit field from `imm::branch26`.
+pub fn branch(link: bool, offset: u32) -> u32 {
+    (if link { 0x9400_0000 } else { 0x1400_0000 }) | field(offset, 26)
+}
+
+/// `offset` is the 19-bit field from `imm::branch19`.
+pub fn branch_cond(cond: Cond, offset: u32) -> u32 {
+    0x5400_0000 | field(offset, 19) << 5 | cond_bits(cond)
+}
+
+/// CBZ, or CBNZ where `nonzero`.
+pub fn compare_branch(s: Size, nonzero: bool, rt: u32, offset: u32) -> u32 {
+    let op = if nonzero { 0x3500_0000 } else { 0x3400_0000 };
+    sf(s) | op | field(offset, 19) << 5 | reg(rt)
+}
+
+/// TBZ, or TBNZ where `nonzero`. `bit` is 0 to 63, and `offset` the 14-bit field from `imm::branch14`.
+pub fn test_branch(nonzero: bool, rt: u32, bit: u32, offset: u32) -> u32 {
+    let op = if nonzero { 0x3700_0000 } else { 0x3600_0000 };
+    let b = field(bit, 6);
+    op | (b >> 5) << 31 | field(b, 5) << 19 | field(offset, 14) << 5 | reg(rt)
+}
+
+pub fn branch_reg(op: Jump, rn: u32) -> u32 {
+    let bits = match op {
+        Jump::Br => 0xD61F_0000,
+        Jump::Blr => 0xD63F_0000,
+        Jump::Ret => 0xD65F_0000,
+    };
+    bits | reg(rn) << 5
+}
+
+pub fn ret() -> u32 {
+    branch_reg(Jump::Ret, LR)
+}
+
+pub fn exception(op: Trap, imm16: u32) -> u32 {
+    let bits = match op {
+        Trap::Svc => 0xD400_0001,
+        Trap::Hvc => 0xD400_0002,
+        Trap::Brk => 0xD420_0000,
+        Trap::Hlt => 0xD440_0000,
+    };
+    bits | field(imm16, 16) << 5
+}
+
+/// Permanently undefined: the word is its constant.
+pub fn udf(imm16: u32) -> u32 {
+    field(imm16, 16)
+}
+
+/// NOP is 0, YIELD 1.
+pub fn hint(n: u32) -> u32 {
+    0xD503_201F | field(n, 7) << 5
+}
+
+pub fn nop() -> u32 {
+    hint(0)
+}
+
+/// ISB takes SY.
+pub fn barrier(op: Barrier, option: u32) -> u32 {
+    let bits = match op {
+        Barrier::Dsb => 0xD503_309F,
+        Barrier::Dmb => 0xD503_30BF,
+        Barrier::Isb => 0xD503_30DF,
+    };
+    bits | field(option, 4) << 8
+}
+
+/// MRS.
+pub fn system_read(rt: u32, sysreg: u32) -> u32 {
+    0xD530_0000 | field(sysreg, 15) << 5 | reg(rt)
+}
+
+/// MSR.
+pub fn system_write(sysreg: u32, rt: u32) -> u32 {
+    0xD510_0000 | field(sysreg, 15) << 5 | reg(rt)
+}

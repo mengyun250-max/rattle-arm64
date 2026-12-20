@@ -3,7 +3,7 @@
 use crate::fs::File;
 use crate::fs::control::to_offset;
 use crate::io::{self, Errno, Error, message};
-use crate::os::linux;
+use crate::sys;
 
 const INTERRUPTED: u16 = 4;
 const INVALID_ARGUMENT: Errno = Errno(22);
@@ -107,7 +107,7 @@ fn read_at(file: u32, buffer: &mut [u8], offset: u64) -> io::Result<usize>
     ensures same_length { length buffer.new ≡ length buffer.old }
     ensures at_most { (count : ℕ) → result ≡ Ok count → count ≤ length buffer.old }
 {
-    io::described(io::decode(linux::pread64(file, buffer, to_offset(offset)?)))
+    io::described(io::decode(sys::pread64(file, buffer, to_offset(offset)?)))
 }
 
 /// Writes the start of the bytes, and returns how many that was.
@@ -120,5 +120,5 @@ fn write_at(file: u32, bytes: &[u8], offset: u64) -> Result<usize, Errno>
     let Ok(offset) = usize::try_from(offset) else {
         return Err(INVALID_ARGUMENT);
     };
-    io::decode(linux::pwrite64(file, bytes, offset))
+    io::decode(sys::pwrite64(file, bytes, offset))
 }

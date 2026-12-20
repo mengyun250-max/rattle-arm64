@@ -1,0 +1,481 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Turns instructions and labels into A64 code, with the API of x86/assembler's `Assembler`.
+//!
+//! Jumps to labels are filled in by `finish`, relocations to symbols by the linker. A64 measures every
+//! distance from the instruction's own start, and its reach is short: a b.cond or adr reaches 1 MiB,
+//! a `b` or `bl` 128 MiB. A jump back to a bound label is as short as its distance allows. A jump
+//! forward doesn't know its distance yet, so a b.cond or adr takes a slot of two words, which `finish`
+//! fills with `b.c L; nop` or, beyond 1 MiB, `b.!c +8; b L`, and with `adr; nop` or, beyond 1 MiB, an
+//! adr of the low 12 bits and an add or sub of the 4 KiB pages, which reach 16 MiB. Slots keep every
+//! size fixed once emitted, so code that counts its own bytes stays right. A jump that can't reach
+//! makes `finish` give TooLarge.
+//!
+//! The flags (`flags.rt`) are forgotten at every label, since a jump may arrive from anywhere, after a
+//! call, and after appended code.
+//!
+//! The C twin is tests/ref/ref.c (`asm_`), whose code runs natively on this Mac, over 2 MiB both ways,
+//! and whose words clang reproduces.
+
+use crate::encode;
+use crate::flags::Flags;
+use crate::instruction::{Instruction, Register, RelativeOp};
+use crate::machine::SCRATCH;
+use arm64_encode::data::Arith;
+use arm64_encode::{Cond, SP, Size, branch, data, imm, invert};
+use limits::MAX_OFFSET;
+use object::{Code, Field, Relocation, Symbol};
+
+/// A place in the code. A jump may name it before it is bound.
+#[derive(Clone, Copy)]
+pub struct Label {
+    index: usize,
+}
+
+/// The right to bind a label. It can't be copied, and binding uses it up. A label is only a number,
+/// so another assembler that has that number open can bind it too, which does no harm.
+#[derive(Drop)]
+pub struct Unbound {
+    label: Label,
+}
+
+impl Unbound {
+    /// What a jump names.
+    #[inline(always)]
+    pub fn label(&self) -> Label {
+        self.label
+    }
+}
+
+/// There are more than `MAX_OFFSET` bytes of code, or a jump in it doesn't reach its label.
+#[derive(Clone, Copy, Debug)]
+pub struct TooLarge {}
+
+/// The words that a jump to a label not yet bound leaves for `finish`.
+#[derive(Clone, Copy)]
+enum Slot {
+    /// One word: `b`, or `bl` where it links.
+    Branch(bool),
+    /// Two words for a b.cond.
+    Condition(Cond),
+    /// Two words for an adr into this register.
+    Address(u32),
+}
+
+#[derive(Clone, Copy)]
+struct Fixup {
+    offset: u32,
+    slot: Slot,
+    label: Label,
+}
+
+#[derive(Drop)]
+pub struct Assembler {
+    bytes: Vec<u8>,
+    flags: Flags,
+    relocations: Vec<Relocation<Symbol>>,
+    fixups: Vec<Fixup>,
+    labels: Vec<Option<u32>>,
+    /// A jump back that doesn't reach, which `finish` refuses.
+    too_far: bool,
+}
+
+impl Assembler {
+    pub fn new() -> Assembler {
+        // These capacities hold a typical function without growing.
+        Assembler {
+            bytes: Vec::with_capacity(1024),
+            flags: Flags::Unknown,
+            relocations: Vec::with_capacity(16),
+            fixups: Vec::with_capacity(16),
+            labels: Vec::with_capacity(16),
+            too_far: false,
+        }
+    }
+
+    #[inline(always)]
+    pub fn emit(&mut self, instruction: Instruction) {
+        encode::encode(&mut self.bytes, &mut self.flags, instruction);
+    }
+
+    /// Emits an instruction that refers to a symbol: `b` or `bl` with a Branch26; a conditional jump
+    /// as `b.!c +8; b`, since a b.cond to another item may need a stub; an address as `adrp; add` with
+    /// an AdrpAdd. A call, or a jump that is taken, may overwrite x16, which a stub uses.
+    pub fn refer(&mut self, op: RelativeOp, symbol: Symbol) {
+        match op {
+            RelativeOp::Jump => self.branch_to(false, symbol),
+            RelativeOp::Call => {
+                self.branch_to(true, symbol);
+                self.flags = Flags::Unknown;
+            }
+            RelativeOp::JumpIf(condition) => {
+                let c = self.flags.condition(&mut self.bytes, condition);
+                self.put(branch::branch_cond(invert(c), 2));
+                self.branch_to(false, symbol);
+            }
+            RelativeOp::LoadAddress(r) => {
+                let rd = into(r);
+                self.relocate(Field::AdrpAdd, symbol);
+                self.put(data::adrp(rd, 0));
+                self.put(data::arith_imm(Size::X, Arith::Add, rd, rd, 0));
+                self.into_sp(r);
+            }
+        }
+    }
+
+    /// Emits an instruction that refers to a label.
+    pub fn jump(&mut self, op: RelativeOp, label: Label) {
+        match op {
+            RelativeOp::Jump => self.branch_to_label(false, label),
+            RelativeOp::Call => {
+                self.branch_to_label(true, label);
+                self.flags = Flags::Unknown;
+            }
+            RelativeOp::JumpIf(condition) => {
+                let c = self.flags.condition(&mut self.bytes, condition);
+                self.condition_to_label(c, label);
+            }
+            RelativeOp::LoadAddress(r) => {
+                self.address_of_label(into(r), label);
+                self.into_sp(r);
+            }
+        }
+    }
+
+    pub fn new_label(&mut self) -> Unbound {
+        let index = self.labels.len();
+        self.labels.push(None);
+        Unbound {
+            label: Label { index },
+        }
+    }
+
+    /// A new label before the next instruction, for jumps back to it.
+    pub fn label_here(&mut self) -> Label {
+        let index = self.labels.len();
+        self.labels.push(Some(nearest_offset(self.bytes.len())));
+        self.flags = Flags::Unknown;
+        Label { index }
+    }
+
+    /// Puts a label before the next instruction. Later jumps can still name it.
+    pub fn bind(&mut self, unbound: Unbound) {
+        self.place(unbound.label);
+    }
+
+    fn place(&mut self, label: Label) {
+        self.labels[label.index] = Some(nearest_offset(self.bytes.len()));
+        self.flags = Flags::Unknown;
+    }
+
+    /// Empties it, and keeps its buffers.
+    pub fn clear(&mut self) {
+        self.bytes.clear();
+        self.flags = Flags::Unknown;
+        self.relocations.clear();
+        self.fixups.clear();
+        self.labels.clear();
+        self.too_far = false;
+    }
+
+    /// Copies the code out and fills in its jumps. Every label that a jump names must be bound.
+    pub fn finish(&self) -> Result<Code, TooLarge> {
+        if !is_short(self.bytes.len()) || self.too_far {
+            return Err(TooLarge {});
+        }
+        let mut bytes = copied(&self.bytes);
+        if !with_jumps(&mut bytes, &self.fixups, &self.labels) {
+            return Err(TooLarge {});
+        }
+        Ok(Code::new(bytes, copied(&self.relocations)))
+    }
+
+    /// The same for code whose size is known. On A64 that also means its jumps reach, which holds
+    /// for any code under 1 MiB; otherwise this panics.
+    pub fn finish_short(&self) -> Code {
+        match self.finish() {
+            Ok(code) => code,
+            Err(_) => panic!("assembler: code too large to finish"),
+        }
+    }
+
+    /// Finishes this code with `rest` after it, so that a prologue can be written after its body.
+    /// Each has its own labels.
+    pub fn finish_before(&mut self, rest: &Assembler) -> Result<Code, TooLarge> {
+        self.append(&rest.finish()?);
+        self.finish()
+    }
+
+    /// Appends finished code. Its relocations move with it, and nothing is known of the flags after it.
+    pub fn append(&mut self, code: &Code) {
+        let start = self.bytes.len();
+        self.bytes.extend_from_slice(code.bytes());
+
+        if is_short(self.bytes.len()) {
+            push_shifted(&mut self.relocations, code.relocations(), start as u32);
+        }
+        self.flags = Flags::Unknown;
+    }
+
+    // ---- Emitting
+
+    #[inline(always)]
+    fn put(&mut self, word: u32) {
+        self.bytes.extend_from_slice(&word.to_le_bytes());
+    }
+
+    fn here(&self) -> u32 {
+        nearest_offset(self.bytes.len())
+    }
+
+    fn relocate(&mut self, field: Field, symbol: Symbol) {
+        if is_short(self.bytes.len()) {
+            let at = self.here();
+            self.relocations.push(Relocation::new(at, field, symbol));
+        }
+    }
+
+    /// A `b` or `bl` to the symbol, which the linker fills in or sends to a stub.
+    fn branch_to(&mut self, link: bool, symbol: Symbol) {
+        self.relocate(Field::Branch26, symbol);
+        self.put(branch::branch(link, 0));
+    }
+
+    /// After a LoadAddress into rsp, which went to x16: mov sp, x16.
+    fn into_sp(&mut self, r: Register) {
+        if let Register::Rsp = r {
+            self.put(data::arith_imm(Size::X, Arith::Add, SP, SCRATCH, 0));
+        }
+    }
+
+    /// Leaves a slot for `finish`, which fills in its words.
+    fn note(&mut self, slot: Slot, label: Label) {
+        if is_short(self.bytes.len()) {
+            let offset = self.here();
+            self.fixups.push(Fixup { offset, slot, label });
+        }
+    }
+
+    fn target(&self, label: Label) -> Option<u32> {
+        match self.labels.get(label.index) {
+            Some(&Some(offset)) => Some(offset),
+            _ => None,
+        }
+    }
+
+    fn branch_to_label(&mut self, link: bool, label: Label) {
+        match self.target(label) {
+            Some(target) => {
+                let mut word = branch::branch(link, 0);
+                match branch_word(link, distance(self.here(), target)) {
+                    Some(it) => word = it,
+                    None => self.too_far = true,
+                }
+                self.put(word);
+            }
+            None => {
+                self.note(Slot::Branch(link), label);
+                self.put(branch::branch(link, 0));
+            }
+        }
+    }
+
+    fn condition_to_label(&mut self, c: Cond, label: Label) {
+        match self.target(label) {
+            Some(target) => {
+                let words = condition_words(c, distance(self.here(), target), false);
+                self.put_words(words);
+            }
+            None => {
+                self.note(Slot::Condition(c), label);
+                self.put(branch::nop());
+                self.put(branch::nop());
+            }
+        }
+    }
+
+    fn address_of_label(&mut self, rd: u32, label: Label) {
+        match self.target(label) {
+            Some(target) => {
+                let words = address_words(rd, distance(self.here(), target), false);
+                self.put_words(words);
+            }
+            None => {
+                self.note(Slot::Address(rd), label);
+                self.put(branch::nop());
+                self.put(branch::nop());
+            }
+        }
+    }
+
+    fn put_words(&mut self, words: Words) {
+        if !words.reaches {
+            self.too_far = true;
+        }
+        self.put(words.first);
+        if words.count == 2 {
+            self.put(words.second);
+        }
+    }
+}
+
+/// The register that a LoadAddress writes: x16 for rsp, which `into_sp` then moves.
+fn into(r: Register) -> u32 {
+    match r {
+        Register::Rsp => SCRATCH,
+        _ => encode::number(r),
+    }
+}
+
+/// One or two words of a jump, and whether it reaches.
+#[derive(Clone, Copy)]
+struct Words {
+    first: u32,
+    second: u32,
+    count: u32,
+    reaches: bool,
+}
+
+/// The distance from `from` to `to`, both offsets of at most `MAX_OFFSET`.
+fn distance(from: u32, to: u32) -> i64 {
+    to as i64 - from as i64
+}
+
+fn branch_word(link: bool, d: i64) -> Option<u32> {
+    match imm::branch26(d) {
+        Some(field) => Some(branch::branch(link, field)),
+        None => None,
+    }
+}
+
+/// `b.c` where it reaches, and a nop after it in a slot; else `b.!c +8; b`, whose `b` is 4 bytes
+/// further on.
+fn condition_words(c: Cond, d: i64, slot: bool) -> Words {
+    if let Some(near) = imm::branch19(d) {
+        let count = if slot { 2 } else { 1 };
+        return Words {
+            first: branch::branch_cond(c, near),
+            second: branch::nop(),
+            count,
+            reaches: true,
+        };
+    }
+    match imm::branch26(d - 4) {
+        Some(far) => Words {
+            first: branch::branch_cond(invert(c), 2),
+            second: branch::branch(false, far),
+            count: 2,
+            reaches: true,
+        },
+        None => Words {
+            first: branch::nop(),
+            second: branch::nop(),
+            count: 2,
+            reaches: false,
+        },
+    }
+}
+
+/// `adr` where it reaches, and a nop after it in a slot; else `adr` of the low 12 bits, then the 4 KiB
+/// pages added or taken away, within 16 MiB.
+fn address_words(rd: u32, d: i64, slot: bool) -> Words {
+    if let Some(near) = imm::adr(d) {
+        let count = if slot { 2 } else { 1 };
+        return Words {
+            first: data::adr(rd, near),
+            second: branch::nop(),
+            count,
+            reaches: true,
+        };
+    }
+    let low = (d.cast_unsigned() & 4095) as i64;
+    let pages = (d - low) / 4096;
+    let first = data::adr(rd, low as u32);
+    if pages >= 0 && pages < 4096 {
+        let second = data::arith_imm(Size::X, Arith::Add, rd, rd, 4096 | pages as u32);
+        return Words { first, second, count: 2, reaches: true };
+    }
+    if pages < 0 && pages > -4096 {
+        let second = data::arith_imm(Size::X, Arith::Sub, rd, rd, 4096 | (-pages) as u32);
+        return Words { first, second, count: 2, reaches: true };
+    }
+    Words {
+        first,
+        second: branch::nop(),
+        count: 2,
+        reaches: false,
+    }
+}
+
+/// Fills in every slot, or gives false where one doesn't reach.
+fn with_jumps(bytes: &mut [u8], fixups: &[Fixup], labels: &[Option<u32>]) -> bool {
+    for fixup in fixups {
+        if !fill(bytes, *fixup, bound_offset(labels, fixup.label)) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Fills in a slot, or gives false where it doesn't reach.
+fn fill(bytes: &mut [u8], fixup: Fixup, target: u32) -> bool {
+    let d = distance(fixup.offset, target);
+    let at = fixup.offset as usize;
+    match fixup.slot {
+        Slot::Branch(link) => match branch_word(link, d) {
+            Some(word) => {
+                write(bytes, at, word);
+                true
+            }
+            None => false,
+        },
+        Slot::Condition(c) => write_words(bytes, at, condition_words(c, d, true)),
+        Slot::Address(rd) => write_words(bytes, at, address_words(rd, d, true)),
+    }
+}
+
+fn write_words(bytes: &mut [u8], at: usize, words: Words) -> bool {
+    if words.reaches {
+        write(bytes, at, words.first);
+        write(bytes, at + 4, words.second);
+    }
+    words.reaches
+}
+
+fn write(bytes: &mut [u8], at: usize, word: u32) {
+    bytes[at..at + 4].copy_from_slice(&word.to_le_bytes());
+}
+
+fn copied<T: Copy>(items: &[T]) -> Vec<T> {
+    let mut copy = Vec::with_capacity(items.len());
+    copy.extend_from_copies(items);
+    copy
+}
+
+fn push_shifted(out: &mut Vec<Relocation<Symbol>>, relocations: &[Relocation<Symbol>], start: u32) {
+    for relocation in relocations {
+        let offset = start as usize + relocation.offset() as usize;
+        out.push(Relocation::new(offset as u32, relocation.field(), relocation.target()));
+    }
+}
+
+fn bound_offset(labels: &[Option<u32>], label: Label) -> u32 {
+    match labels.get(label.index) {
+        Some(&Some(offset)) => offset,
+        _ => panic!("assembler: a jump names a label that wasn't bound"),
+    }
+}
+
+/// Longer code can't be finished, so nothing is noted past this.
+fn is_short(len: usize) -> bool {
+    len <= MAX_OFFSET as usize
+}
+
+fn nearest_offset(len: usize) -> u32 {
+    if is_short(len) {
+        len as u32
+    } else {
+        MAX_OFFSET
+    }
+}

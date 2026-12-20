@@ -1,0 +1,44 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What the functions of `impl Instruction` in `src/instruction.rt` give: the forms that differ
+-- between the targets, with the names of x86/assembler's `specs/Targets.antt`, so that a spec above
+-- either crate can name them. These are A64's.
+--
+-- That module also has `Pair`, `pair_then` and `as_pair`, the same text on both targets. They need
+-- this crate's `Draft`, `Appends`, `Is` and `◌▹◌`, that is a `specs/Assembler.antt` whose `Is i`
+-- is the bytes of this crate's `encode`. This crate has none yet (its BUILD says so), so they wait
+-- for it; nothing stands in for them here. See tools/arm64-port/W5.D/REVIEW.md.
+
+from Rattle.assembler.types use
+    Fence, Imm, Lea, LoadAcquire, Mov, PopFrame, PushFrame, Rax, Rbp, Rsp, StoreRelease,
+    instruction-Address as Address, instruction-Instruction as Instruction,
+    instruction-Register as Register, instruction-Width as Width
+from RattleIntegers.Integer use pos
+from std.Bool use Bool, true
+from std.List use List, [], ◌∷◌
+
+-- `Instruction::WRITES_A64`.
+abbrev pub writes_a64 : Bool
+writes_a64 = true
+
+-- `ldar`.
+abbrev pub load_acquire : Register → Width → Address → Instruction
+load_acquire r width from = LoadAcquire r width from
+
+-- `stlr`.
+abbrev pub store_release : Width → Address → Register → Instruction
+store_release width to r = StoreRelease width to r
+
+-- `mov x6, #0; dmb ish`. The first keeps x86's change of `rax`, which no code reads.
+abbrev pub fence : Address → List Instruction
+fence at = [ Mov Rax (Imm (pos 0)), Fence at ]
+
+-- `stp x29, x30, [sp, #-16]!; mov x29, sp`. As on x86, the saved `rbp` is at `rbp`, the return
+-- address at `rbp + 8` and the arguments from `rbp + 16`; `rsp` is left at `rbp`.
+abbrev pub open_frame : List Instruction
+open_frame = [ PushFrame, Lea Rbp (record { base = Rsp; offset = pos 0 }) ]
+
+-- `mov sp, x29; ldp x29, x30, [sp], #16`.
+abbrev pub close_frame : List Instruction
+close_frame = [ Lea Rsp (record { base = Rbp; offset = pos 0 }), PopFrame ]

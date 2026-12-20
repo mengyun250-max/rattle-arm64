@@ -4,7 +4,7 @@ use core::mem::ManuallyDrop;
 use crate::fmt::{self, Debug, Formatter};
 use crate::io::{self, Error};
 use crate::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, RawFd};
-use crate::os::linux;
+use crate::sys;
 
 const F_DUPFD_CLOEXEC: u32 = 1030;
 
@@ -36,7 +36,7 @@ impl OwnedFd {
     #[never_panics]
     #[unconfined]
     pub(super) fn copy_of(descriptor: u32) -> io::Result<OwnedFd> {
-        OwnedFd::from_answer(linux::fcntl_dupfd_cloexec(descriptor, F_DUPFD_CLOEXEC, FIRST_COPY))
+        OwnedFd::from_answer(sys::fcntl_dupfd_cloexec(descriptor, F_DUPFD_CLOEXEC, FIRST_COPY))
     }
 
     #[partial]
@@ -52,7 +52,7 @@ impl Drop for OwnedFd {
     #[never_panics]
     #[unconfined]
     fn drop(&mut self) {
-        unsafe { linux::close(self.descriptor) };
+        unsafe { sys::close(self.descriptor) };
     }
 }
 

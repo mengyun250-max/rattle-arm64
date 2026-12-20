@@ -5,6 +5,8 @@
 //!
 //! An explicit discriminant is the number that the encoding uses.
 
+ghost { use Rattle.assembler.specs.Targets as targets };
+
 #[derive(Clone, Copy)]
 pub enum Register {
     Rax = 0,
@@ -215,4 +217,75 @@ pub enum Instruction {
     Syscall,
     /// Tells the processor that this is a spin loop.
     Pause,
+}
+
+/// The forms that differ between the targets. The A64 `assembler` has the same names, so the code
+/// above either crate is the same; there they give instructions that only that crate has.
+impl Instruction {
+    /// Whether this crate writes A64 code rather than x86-64; it writes x86-64 code, for
+    /// x86_64-linux. A build links one of the two `assembler` crates, and the driver refuses a
+    /// session target that the linked one can't encode, so this is how the code above it knows the
+    /// session's target.
+    pub const WRITES_A64: bool = false;
+
+    /// A `Load` that is also an acquire: no later load or store comes before it. x86 orders every
+    /// load so.
+    pub fn load_acquire(r: Register, width: Width, from: Address) -> Instruction
+        ensures { result ≡ targets.load_acquire r width from }
+    {
+        Instruction::Load(r, width, from)
+    }
+
+    /// A `Store` that is also a release: no earlier load or store comes after it. x86 orders every
+    /// store so.
+    pub fn store_release(width: Width, to: Address, r: Register) -> Instruction
+        ensures { result ≡ targets.store_release width to r }
+    {
+        Instruction::Store(width, to, r)
+    }
+
+    /// Orders every earlier load and store before every later one: `mov eax, 0; lock xadd [at],
+    /// al`, which leaves the byte as it was, and changes `rax` and the flags.
+    pub fn fence(at: Address) -> [Instruction; 2]
+        ensures { result ≡ targets.fence at }
+    {
+        [
+            Instruction::Mov(Register::Rax, Source::Imm(0)),
+            Instruction::Locked(LockedOp::Add, Width::Bits8, at, Register::Rax),
+        ]
+    }
+
+    /// Saves the caller's `rbp` and points `rbp` at it, with the return address at `rbp + 8` and
+    /// the arguments on the stack from `rbp + 16`: `mov [rsp - 8], rbp; lea rbp, [rsp - 8]`. The
+    /// code sets `rsp` before it reads it again, since A64 leaves it elsewhere.
+    pub fn open_frame() -> [Instruction; 2]
+        ensures { result ≡ targets.open_frame }
+    {
+        let saved = Address {
+            base: Register::Rsp,
+            offset: -8,
+        };
+        [
+            Instruction::Store(Width::Bits64, saved, Register::Rbp),
+            Instruction::Lea(Register::Rbp, saved),
+        ]
+    }
+
+    /// Undoes `open_frame`, so that `Ret` returns: `lea rsp, [rbp + 8]; mov rbp, [rbp]`.
+    pub fn close_frame() -> [Instruction; 2]
+        ensures { result ≡ targets.close_frame }
+    {
+        let returns = Address {
+            base: Register::Rbp,
+            offset: 8,
+        };
+        let saved = Address {
+            base: Register::Rbp,
+            offset: 0,
+        };
+        [
+            Instruction::Lea(Register::Rsp, returns),
+            Instruction::Mov(Register::Rbp, Source::Mem(saved)),
+        ]
+    }
 }

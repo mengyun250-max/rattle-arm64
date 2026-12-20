@@ -4,9 +4,9 @@
 //! What a crate or a module says of itself, and the settings that follow from that.
 //!
 //! ```text
-//! #![edition = "2026"]         // only in a crate's root
-//! #![targets("x86_64-linux")]  // likewise
-//! #![dialect(Rust)]            // in any module
+//! #![edition = "2026"]                          // only in a crate's root
+//! #![targets("x86_64-linux", "aarch64-macos")]  // likewise
+//! #![dialect(Rust)]                             // in any module
 //! ```
 
 ghost {
@@ -47,9 +47,10 @@ impl Edition {
     }
 
     /// The edition fixes these, so a new compiler never makes an old crate claim another target.
+    /// A crate that names none is built for either, so its dependencies have to support both.
     fn default_targets(self) -> Vec<BuildTarget> {
         match self {
-            Edition::Year2026 => vec![BuildTarget::X64Linux],
+            Edition::Year2026 => vec![BuildTarget::X64Linux, BuildTarget::Arm64Macos],
         }
     }
 }
@@ -166,12 +167,15 @@ impl CrateSettings {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum BuildTarget {
     X64Linux,
+    /// Apple silicon, with macOS.
+    Arm64Macos,
 }
 
 impl BuildTarget {
-    fn named(name: &str) -> Option<BuildTarget> {
+    pub fn named(name: &str) -> Option<BuildTarget> {
         match name {
             "x86_64-linux" => Some(BuildTarget::X64Linux),
+            "aarch64-macos" => Some(BuildTarget::Arm64Macos),
             _ => None,
         }
     }
@@ -179,6 +183,31 @@ impl BuildTarget {
     pub fn name(self) -> &'static str {
         match self {
             BuildTarget::X64Linux => "x86_64-linux",
+            BuildTarget::Arm64Macos => "aarch64-macos",
+        }
+    }
+
+    /// What `cfg(target_arch = "..")` holds for.
+    pub fn arch(self) -> &'static str {
+        match self {
+            BuildTarget::X64Linux => "x86_64",
+            BuildTarget::Arm64Macos => "aarch64",
+        }
+    }
+
+    /// What `cfg(target_os = "..")` holds for.
+    pub fn os(self) -> &'static str {
+        match self {
+            BuildTarget::X64Linux => "linux",
+            BuildTarget::Arm64Macos => "macos",
+        }
+    }
+
+    /// What `cfg(target_vendor = "..")` holds for.
+    pub fn vendor(self) -> &'static str {
+        match self {
+            BuildTarget::X64Linux => "unknown",
+            BuildTarget::Arm64Macos => "apple",
         }
     }
 }
@@ -420,6 +449,7 @@ impl Encode for BuildTarget {
     fn encode(&self, out: &mut Encoder) {
         match self {
             BuildTarget::X64Linux => 0u8.encode(out),
+            BuildTarget::Arm64Macos => 1u8.encode(out),
         }
     }
 
@@ -427,6 +457,7 @@ impl Encode for BuildTarget {
     fn decode(input: &mut Decoder<'_>) -> Result<Self, DecodeError> {
         match u8::decode(input)? {
             0 => Ok(BuildTarget::X64Linux),
+            1 => Ok(BuildTarget::Arm64Macos),
             _ => Err(input.error(DecodeErrorKind::InvalidValue)),
         }
     }

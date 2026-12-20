@@ -61,6 +61,24 @@ impl<'a> Layout<'a> {
         })
     }
 
+    /// Like `new_in`, but with pages of `page` bytes, a power of two from `section::PAGE_BYTES` up,
+    /// such as `section::MACOS_PAGE_BYTES`.
+    #[partial]
+    pub fn new_paged(objects: &'a [Object], page: u64, pool: &Pool) -> Result<Self, Error> {
+        let (measure, outcome) = Measure::of_paged(objects, page);
+        if let Err(refused) = outcome {
+            Table::alone(measure.items.as_slice(), &measure.sizes)?;
+            return Err(refused);
+        }
+        let Measure { sizes, items } = measure;
+        let table = Table::new(items.as_slice(), &sizes, pool)?;
+        Ok(Layout {
+            table,
+            sizes,
+            items,
+        })
+    }
+
     /// A symbol that is defined twice before the item that is refused is the first error.
     fn measure(objects: &'a [Object]) -> Result<Measure<'a>, Error>
         ensures ok {

@@ -1,0 +1,35 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! aarch64-macos, random bytes: Linux's `getrandom` over libSystem's `getentropy`, which gives at most 256
+//! bytes a call and never blocks once the system is up (Rust's std on macOS uses it too, or `CCRandomGenerateBytes`).
+
+use super::{L_EINVAL, failed};
+
+const MOST: usize = 256;
+
+/// GRND_NONBLOCK (1), GRND_RANDOM (2) and GRND_INSECURE (4) ask nothing that getentropy doesn't give.
+const L_GRND_ALL: u32 = 7;
+
+unsafe extern "C" {
+    #[partial]
+    fn getentropy(buffer: *mut u8, size: usize) -> i32;
+}
+
+/// Fills all of `buffer`, 256 bytes at a time, and answers its length.
+#[partial]
+pub(crate) fn getrandom(buffer: &mut [u8], flags: u32) -> isize {
+    if flags & !L_GRND_ALL != 0 {
+        return -L_EINVAL;
+    }
+    let size = buffer.len();
+    let mut done = 0;
+    while done < size {
+        let part = if size - done < MOST { size - done } else { MOST };
+        if unsafe { getentropy(buffer[done..].as_mut_ptr(), part) } < 0 {
+            return failed();
+        }
+        done += part;
+    }
+    size as isize
+}

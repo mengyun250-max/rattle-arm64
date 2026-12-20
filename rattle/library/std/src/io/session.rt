@@ -4,6 +4,7 @@
 use core::marker::Owns;
 use crate::intrinsics;
 use crate::io::{self, Errno, decode};
+use crate::sys;
 
 /// Standard output, as a session of its own. So each thread that has one can print, in any order.
 /// This is for a program that claims what it prints. Any other uses `Stdout`.
@@ -57,7 +58,7 @@ impl StdoutSession {
     {
         let len = bytes.len();
         let start = io::start_for(bytes.as_ptr(), len);
-        decode(unsafe { intrinsics::write(1, start, len) })
+        decode(unsafe { sys::raw::write(1, start, len) })
     }
 
     /// Gives the session up, with no system call. Unlike a drop, this says that it made no other call.
@@ -128,7 +129,7 @@ impl StdinSession {
     {
         let len = buffer.len();
         let start = io::start_for(buffer.as_mut_ptr(), len);
-        decode(unsafe { intrinsics::read(0, start, len) })
+        decode(unsafe { sys::raw::read(0, start, len) })
     }
 
     /// Gives the session up, with no system call. Unlike a drop, this says that it made no other call.

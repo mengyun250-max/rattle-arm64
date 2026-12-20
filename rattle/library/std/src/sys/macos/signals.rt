@@ -1,0 +1,215 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! aarch64-macos, signals: Linux's `signalfd` and `rt_sigprocmask` over a kqueue and `pthread_sigmask`.
+//!
+//! `std::signal::Signals` blocks its signals and reads them from a descriptor. Darwin has no signalfd, so
+//! that descriptor is a kqueue with an EVFILT_SIGNAL filter for each signal. Such a filter sees every attempt
+//! to deliver its signal to the process, even a blocked or an ignored one (kqueue(2)), and the kqueue is ready
+//! to read (by poll or kevent) while one is waiting, as a signalfd is. Reading one takes it: `read_signal`
+//! waits in kevent, then takes the signal off the pending set with sigwait, if it is pending there.
+//!
+//! std passes Linux's numbers and its 64-bit sets, in which signal n is bit n - 1. Darwin's numbers differ
+//! (USR1 is 30, USR2 31, CHLD 20, ...) and its `sigset_t` is 32 bits; `darwin_number` is the shim's
+//! `signal_from_lx`.
+
+use super::{L_EFAULT, L_EINVAL, failed};
+use crate::io;
+use crate::sys::darwin;
+
+const L_SIG_BLOCK: u32 = 0;
+const L_SFD_CLOEXEC: u32 = 0o2000000;
+const L_SFD_NONBLOCK: u32 = 0o4000;
+const L_NEW_DESCRIPTOR: u32 = 0xffff_ffff;
+
+const SIG_BLOCK: i32 = 1;
+const EVFILT_SIGNAL: i16 = -6;
+const EV_ADD: u16 = 0x1;
+const F_SETFD: i32 = 2;
+const F_GETFL: i32 = 3;
+const F_SETFL: i32 = 4;
+const FD_CLOEXEC: i32 = 1;
+
+/// `struct kevent`, 32 bytes on arm64.
+#[derive(Clone, Copy)]
+#[repr(C)]
+struct Event {
+    ident: u64,
+    filter: i16,
+    flags: u16,
+    fflags: u32,
+    data: i64,
+    udata: u64,
+}
+
+const NO_EVENT: Event = Event { ident: 0, filter: 0, flags: 0, fflags: 0, data: 0, udata: 0 };
+
+unsafe extern "C" {
+    #[partial]
+    fn kqueue() -> i32;
+
+    #[partial]
+    fn kevent(queue: i32, changes: *const Event, change_count: i32, events: *mut Event, event_count: i32, timeout: *const darwin::Timespec) -> i32;
+
+    #[partial]
+    fn pthread_sigmask(how: i32, set: *const u32, old: *mut u32) -> i32;
+
+    #[partial]
+    fn sigpending(set: *mut u32) -> i32;
+
+    #[partial]
+    fn sigwait(set: *const u32, signal: *mut i32) -> i32;
+}
+
+/// Darwin's number for Linux's signal, or 0 for one that Darwin lacks (STKFLT, PWR, the real-time ones).
+fn darwin_number(linux: u32) -> u32 {
+    match linux {
+        1 => 1,
+        2 => 2,
+        3 => 3,
+        4 => 4,
+        5 => 5,
+        6 => 6,
+        7 => 10,
+        8 => 8,
+        9 => 9,
+        10 => 30,
+        11 => 11,
+        12 => 31,
+        13 => 13,
+        14 => 14,
+        15 => 15,
+        17 => 20,
+        18 => 19,
+        19 => 17,
+        20 => 18,
+        21 => 21,
+        22 => 22,
+        23 => 16,
+        24 => 24,
+        25 => 25,
+        26 => 26,
+        27 => 27,
+        28 => 28,
+        29 => 23,
+        31 => 12,
+        _ => 0,
+    }
+}
+
+/// Linux's number for Darwin's signal, or 0.
+fn linux_number(darwin: u32) -> u32 {
+    let mut linux = 1;
+    while linux < 32 {
+        if darwin_number(linux) == darwin {
+            return linux;
+        }
+        linux += 1;
+    }
+    0
+}
+
+/// Darwin's set for Linux's 8 bytes.
+fn darwin_set(linux: &[u8]) -> u32 {
+    let mut set: u32 = 0;
+    let mut linux_number = 1;
+    while linux_number < 32 {
+        let index = (linux_number - 1) as usize;
+        if linux[index / 8] & (1 << (index % 8)) != 0 {
+            let number = darwin_number(linux_number);
+            if number != 0 {
+                set |= 1 << (number - 1);
+            }
+        }
+        linux_number += 1;
+    }
+    set
+}
+
+/// Linux's `signalfd4` for a new descriptor: a kqueue that watches each signal of the set.
+#[partial]
+pub(crate) fn signalfd4(descriptor: u32, set: &[u8], size: usize, flags: u32) -> isize {
+    if descriptor != L_NEW_DESCRIPTOR || size != 8 || flags & !(L_SFD_CLOEXEC | L_SFD_NONBLOCK) != 0 {
+        return -L_EINVAL;
+    }
+    if set.len() < 8 {
+        return -L_EFAULT;
+    }
+    let signals = darwin_set(set);
+    let queue = unsafe { kqueue() };
+    if queue < 0 {
+        return failed();
+    }
+    let mut number = 1;
+    while number < 32 {
+        if signals & (1 << (number - 1)) != 0 {
+            let mut change = NO_EVENT;
+            change.ident = number as u64;
+            change.filter = EVFILT_SIGNAL;
+            change.flags = EV_ADD;
+            if unsafe { kevent(queue, &raw const change, 1, core::ptr::null_mut(), 0, core::ptr::null()) } < 0 {
+                let result = failed();
+                unsafe { darwin::close(queue) };
+                return result;
+            }
+        }
+        number += 1;
+    }
+    if flags & L_SFD_CLOEXEC != 0 {
+        unsafe { darwin::fcntl_set(queue, F_SETFD, (), FD_CLOEXEC) };
+    }
+    if flags & L_SFD_NONBLOCK != 0 {
+        let now = unsafe { darwin::fcntl_get(queue, F_GETFL) };
+        unsafe { darwin::fcntl_set(queue, F_SETFL, (), now | darwin::O_NONBLOCK) };
+    }
+    queue as isize
+}
+
+/// Linux's `rt_sigprocmask(SIG_BLOCK, set, NULL, 8)`, for this thread (which, before any other starts, is
+/// the process's mask that new threads copy).
+#[partial]
+pub(crate) fn rt_sigprocmask_block(how: u32, set: &[u8], old: usize, size: usize) -> isize {
+    if how != L_SIG_BLOCK || old != 0 || size != 8 {
+        return -L_EINVAL;
+    }
+    if set.len() < 8 {
+        return -L_EFAULT;
+    }
+    let signals = darwin_set(set);
+    let error = unsafe { pthread_sigmask(SIG_BLOCK, &raw const signals, core::ptr::null_mut()) };
+    if error != 0 {
+        return -(darwin::linux_errno(error) as isize);
+    }
+    0
+}
+
+/// What `io::read` gives from a signalfd, from the kqueue: it waits for one of its signals and puts the
+/// start of Linux's `signalfd_siginfo`, the signal's Linux number as a u32, into `details`, answering 128.
+#[partial]
+pub(crate) fn read_signal(queue: u32, details: &mut [u8]) -> Result<usize, io::Errno> {
+    if details.len() < 128 {
+        return Err(io::Errno(L_EINVAL as u16));
+    }
+    let mut event = NO_EVENT;
+    let got = unsafe { kevent(queue as i32, core::ptr::null(), 0, &raw mut event, 1, core::ptr::null()) };
+    if got < 0 {
+        return Err(io::Errno((-failed()) as u16));
+    }
+    if got == 0 {
+        return Err(io::Errno(11));
+    }
+    let number = event.ident as u32;
+    let mut pending: u32 = 0;
+    if unsafe { sigpending(&raw mut pending) } == 0 && pending & (1 << (number - 1)) != 0 {
+        let only: u32 = 1 << (number - 1);
+        let mut taken: i32 = 0;
+        unsafe { sigwait(&raw const only, &raw mut taken) };
+    }
+    let mut index = 0;
+    while index < 128 {
+        details[index] = 0;
+        index += 1;
+    }
+    details[..4].copy_from_slice(&linux_number(number).to_le_bytes());
+    Ok(128)
+}

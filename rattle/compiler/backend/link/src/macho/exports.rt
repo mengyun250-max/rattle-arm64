@@ -1,0 +1,182 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! LEB128 numbers, and the export trie that dyld reads (`LC_DYLD_INFO_ONLY`'s export area).
+//!
+//! The trie has one byte on each edge. Its nodes are in preorder: a node is the size of its
+//! terminal information as a ULEB (0 if no name ends there), that information (the flags and the
+//! address, from the image's header, as ULEBs), its count of children, and for each child the edge's
+//! byte, a zero and the child's offset in the trie, as a ULEB. The offsets' sizes depend on the
+//! offsets, so the layout is repeated until it stays the same; each round can only push nodes
+//! further, so this ends.
+
+pub fn put_uleb(out: &mut Vec<u8>, value: u64) {
+    let mut rest = value;
+    loop {
+        let low = (rest & 0x7f) as u8;
+        rest >>= 7;
+        if rest == 0 {
+            out.push(low);
+            return;
+        }
+        out.push(low | 0x80);
+    }
+}
+
+pub fn put_sleb(out: &mut Vec<u8>, value: i64) {
+    let mut rest = value;
+    loop {
+        let low = (rest & 0x7f) as u8;
+        rest >>= 7;
+        if (rest == 0 && low & 0x40 == 0) || (rest == -1 && low & 0x40 != 0) {
+            out.push(low);
+            return;
+        }
+        out.push(low | 0x80);
+    }
+}
+
+pub fn uleb_bytes(value: u64) -> u64 {
+    let mut rest = value >> 7;
+    let mut count = 1;
+    while rest != 0 {
+        rest >>= 7;
+        count += 1;
+    }
+    count
+}
+
+/// A name that the image exports, with its flags (0, or 1 for a thread-local) and its offset from
+/// the image's header.
+#[derive(Drop)]
+pub struct Export {
+    pub name: Vec<u8>,
+    pub flags: u64,
+    pub address: u64,
+}
+
+#[derive(Drop)]
+struct Node {
+    /// The export whose name ends here.
+    terminal: Option<usize>,
+    /// Each edge's byte and child.
+    children: Vec<(u8, usize)>,
+}
+
+/// The trie of `exports`, which are sorted by name with no name twice. It is padded to 8 bytes.
+pub fn trie(exports: &[Export]) -> Result<Vec<u8>, String> {
+    let nodes = build(exports)?;
+    let mut offsets = vec![0u64; nodes.len()];
+    loop {
+        let mut at = 0u64;
+        let mut moved = false;
+        for index in 0..nodes.len() {
+            if offsets[index] != at {
+                offsets[index] = at;
+                moved = true;
+            }
+            at += node_bytes(&nodes[index], exports, offsets.as_slice());
+        }
+        if !moved {
+            break;
+        }
+    }
+
+    let mut out = Vec::new();
+    for node in nodes.iter() {
+        match node.terminal {
+            Some(index) => {
+                let export = &exports[index];
+                put_uleb(&mut out, uleb_bytes(export.flags) + uleb_bytes(export.address));
+                put_uleb(&mut out, export.flags);
+                put_uleb(&mut out, export.address);
+            }
+            None => out.push(0),
+        }
+        out.push(node.children.len() as u8);
+        for &(byte, child) in node.children.iter() {
+            out.push(byte);
+            out.push(0);
+            put_uleb(&mut out, offsets[child]);
+        }
+    }
+    let padded = (out.len() + 7) / 8 * 8;
+    out.resize(padded, 0);
+    Ok(out)
+}
+
+fn node_bytes(node: &Node, exports: &[Export], offsets: &[u64]) -> u64 {
+    let mut bytes = match node.terminal {
+        Some(index) => {
+            let export = &exports[index];
+            let information = uleb_bytes(export.flags) + uleb_bytes(export.address);
+            uleb_bytes(information) + information
+        }
+        None => 1,
+    };
+    bytes += 1;
+    for &(_, child) in node.children.iter() {
+        bytes += 2 + uleb_bytes(offsets[child]);
+    }
+    bytes
+}
+
+/// The nodes in preorder. A node is the prefix of `depth` bytes that the names in `low..high`
+/// share; since they are sorted, only the first may end there.
+fn build(exports: &[Export]) -> Result<Vec<Node>, String> {
+    let mut nodes: Vec<Node> = Vec::new();
+    // What is left to place: the names' range, the depth, and the parent's edge (node, edge).
+    let mut stack: Vec<(usize, usize, usize, Option<(usize, usize)>)> = Vec::new();
+    if !exports.is_empty() {
+        stack.push((0, exports.len(), 0, None));
+    } else {
+        nodes.push(Node {
+            terminal: None,
+            children: Vec::new(),
+        });
+    }
+    while let Some((low, high, depth, parent)) = stack.pop() {
+        let index = nodes.len();
+        if let Some((node, edge)) = parent {
+            nodes[node].children[edge].1 = index;
+        }
+        let mut first = low;
+        let mut terminal = None;
+        if exports[low].name.len() == depth {
+            terminal = Some(low);
+            first += 1;
+        }
+        // The children, each a run of names with the same next byte.
+        let mut runs: Vec<(u8, usize, usize)> = Vec::new();
+        let mut start = first;
+        while start < high {
+            let name = &exports[start].name;
+            if name.len() <= depth {
+                return Err(String::from("two exports have the same name"));
+            }
+            let byte = name[depth];
+            let mut end = start + 1;
+            while end < high && exports[end].name.len() > depth && exports[end].name[depth] == byte {
+                end += 1;
+            }
+            runs.push((byte, start, end));
+            start = end;
+        }
+        if runs.len() > 255 {
+            return Err(String::from("an export trie node has more than 255 children"));
+        }
+        let mut children = Vec::with_capacity(runs.len());
+        for &(byte, _, _) in runs.iter() {
+            children.push((byte, 0usize));
+        }
+        nodes.push(Node { terminal, children });
+        // The first child is placed next, so it is pushed last.
+        let mut edge = runs.len();
+        while edge > 0 {
+            edge -= 1;
+            let (_, run_low, run_high) = runs[edge];
+            stack.push((run_low, run_high, depth + 1, Some((index, edge))));
+        }
+    }
+    Ok(nodes)
+}

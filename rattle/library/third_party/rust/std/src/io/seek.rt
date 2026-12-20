@@ -6,7 +6,7 @@ use crate::io::adapters::widen;
 use crate::io::{ErrorKind, Result};
 use crate::object::MutDyn;
 use crate::os::fd::checked;
-use crate::os::linux;
+use crate::sys;
 
 const SEEK_SET: u32 = 0;
 
@@ -69,7 +69,7 @@ pub(crate) fn seek_descriptor(file: u32, position: SeekFrom) -> Result<u64> {
     let Ok(offset) = isize::try_from(offset) else {
         return Err(ErrorKind::InvalidInput.into())
     };
-    Ok(widen(checked(linux::lseek(file, offset.cast_unsigned(), origin))?))
+    Ok(widen(checked(sys::lseek(file, offset.cast_unsigned(), origin))?))
 }
 
 // ---- Pointers

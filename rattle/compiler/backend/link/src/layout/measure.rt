@@ -47,6 +47,17 @@ impl<'a> Measure<'a> {
         (measure, outcome)
     }
 
+    /// Like `of`, with pages of `page` bytes.
+    pub fn of_paged(objects: &'a [Object], page: u64) -> (Self, Result<(), Error>) {
+        let batches = contents::batches(objects);
+        let mut measure = Measure {
+            sizes: Sizes::paged(page),
+            items: Vec::with_capacity(definition_count(batches.as_slice())),
+        };
+        let outcome = measure.add_batches(batches.as_slice());
+        (measure, outcome)
+    }
+
     fn add_batches(&mut self, batches: &[&'a [Definition]]) -> Result<(), Error>
         requires { IsMeasured self.old }
         ensures measured { IsMeasured self.new }

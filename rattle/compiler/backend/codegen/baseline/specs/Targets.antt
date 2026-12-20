@@ -1,0 +1,217 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The code of the places where the targets differ (`src/target.rt` and its callers), for whichever
+-- `assembler` the build links. It is stated through `Rattle.assembler.specs.Targets`, which each
+-- assembler has, so the same fragment is x86-64's or A64's code.
+--
+-- On x86-64 these are the fragments of `x64_refinement` that the generator met before it asked the
+-- assembler for its forms. The lemmas below say so; the x86 proofs need only those.
+--
+-- On A64 they say which instructions the generator appends, and no more. `Is i` there would be the
+-- bytes of the A64 `encode`, and the A64 assembler has no spec of that yet. What the code does is a
+-- question for a model of A64 (M7). See tools/arm64-port/W5.D/REVIEW.md.
+
+from Prim.Native.Nat use ℕ, ◌^◌, ◌≤◌
+from Rattle.assembler.specs.Assembler use
+    Appends, Binds, Draft, Fragment, Given, Is, Nothing, RefersToLabel, RefersToSymbol, When,
+    WithLabel, ◌▹◌
+from Rattle.assembler.specs.Instructions use
+    Add, Address, Alu, Bits16, Bits32, Bits8, Imm, Imul, Jump, JumpIndirect, Lea, Load, LoadAddress,
+    Locked, LockedOp, Mem, Mov, Rax, Rbp, Rcx, Rdi, Reg, Register, Ret, Rsi, Rsp, Store, Width
+from Rattle.assembler.specs.Lemmas.Appends use weaken
+from Rattle.assembler.specs.Targets use
+    Pair, close_frame, fence, load_acquire, open_frame, pair_then, store_release, writes_a64
+from Rattle.object.types use symbol-Symbol as Symbol
+from Rattle.x64_refinement.specs.Internal.Call use Leave
+from Rattle.x64_refinement.specs.Internal.Codegen use CheckStack, LowerStack, StoreWord, small
+from Rattle.x64_refinement.specs.Internal.Frame use above, below, tables_home
+from Rattle.x64_refinement.specs.Internal.Memory.Routines use
+    Align, CompareRoutine, DifferingBytes, IfBlockFits, OnceEqual, OrderWords, PassBlock, PassMany,
+    Way, WhileEqual
+from Rattle.x64_refinement.specs.Internal.Startup use StartAll, StartupCode
+from Rattle.x64_refinement.specs.Internal.Statement.Cases use JumpToEntry
+from RattleIntegers.Integer use pos, ℤ
+from RattleLanguage.Syntax use FunctionId
+from std.Bool use cond, false, not
+from std.List use List
+from std.Path use refl, ◌≡◌
+
+-- ## The fragments, for either target
+
+-- `prologue.rt`'s `open_frame`: `OpenFrameOf`.
+abbrev pub OpenFrameOn : (size : ℕ) → Fragment
+OpenFrameOn size = Pair open_frame ▹ Is (Lea Rax (below Rbp size)) ▹ LowerStack Rax
+
+-- `thunks.rt`'s `open_frame`: `OpensFrame`.
+abbrev pub OpensFrameOn : (size : ℕ) → Fragment
+OpensFrameOn size =
+    Given (size ≤ 2 ^ 31) (Pair open_frame ▹ Is (Lea Rsp (below Rbp size)) ▹ CheckStack)
+
+-- `call/results.rt`'s `leave`, and the end of `thunks.rt`'s: `Leave`.
+abbrev pub LeaveOn : Fragment
+LeaveOn = Pair close_frame ▹ Is Ret
+
+-- `statics/main_thunk.rt` on A64: `start_and_jump_a64`. x30 stays in the frame across the `bl`s
+-- of `StartAll`, and `sp` stays 16-aligned.
+abbrev pub StartupCodeA64 : FunctionId → (items : List ℕ) → Fragment
+StartupCodeA64 main items =
+    Pair open_frame
+    ▹ CheckStack
+    ▹ StartAll items
+    ▹ Pair close_frame
+    ▹ RefersToSymbol Jump (Symbol.Function main)
+
+-- `start_and_jump`, for the linked target.
+abbrev pub StartupCodeOn : FunctionId → (items : List ℕ) → Fragment
+StartupCodeOn main items = cond writes_a64 (StartupCodeA64 main items) (StartupCode main items)
+
+-- `statement/cases.rt`'s `jump_entry_size`: a `jmp rel32` on x86, a `b` on A64.
+abbrev pub jump_entry_size : ℤ
+jump_entry_size = cond writes_a64 (pos 4) (pos 5)
+
+-- `JumpToEntry`, with that size.
+abbrev pub JumpToEntryOn : Fragment
+JumpToEntryOn = WithLabel λ table.
+    RefersToLabel (LoadAddress Rcx) table
+    ▹ Is (Imul Rax (Imm jump_entry_size))
+    ▹ Is (Alu Add Rax (Reg Rcx))
+    ▹ Is (JumpIndirect Rax)
+    ▹ Binds table
+
+-- `memory/routines.rt`'s `align`: no narrow steps on A64.
+abbrev pub AlignOn : Way → Fragment
+AlignOn way = cond writes_a64 Nothing (Align way)
+
+-- `compare_routine`: no `pass_many` on A64, which would emulate `EqualWide` and `SignsWide`.
+abbrev pub CompareRoutineOn : Fragment
+CompareRoutineOn = WithLabel λ blocks. WithLabel λ words. WithLabel λ differ. WithLabel λ many.
+    IfBlockFits many
+    ▹ Binds words
+    ▹ WhileEqual differ
+    ▹ OnceEqual Bits32 differ
+    ▹ OnceEqual Bits16 differ
+    ▹ OnceEqual Bits8 differ
+    ▹ Is (Mov Rax (small 0))
+    ▹ Is Ret
+    ▹ Binds differ
+    ▹ DifferingBytes
+    ▹ OrderWords
+    ▹ Is Ret
+    ▹ Binds many
+    ▹ When (not writes_a64) PassMany
+    ▹ Binds blocks
+    ▹ PassBlock words
+    ▹ IfBlockFits blocks
+    ▹ RefersToLabel Jump words
+
+-- `intrinsic.rt`: an atomic load, a release store and a fence, at the width `w`.
+abbrev pub AtomicLoadOn : Width → Fragment
+AtomicLoadOn w = Is (load_acquire Rax w (above Rdi 0))
+
+abbrev pub ReleaseStoreOn : Width → Fragment
+ReleaseStoreOn w = Is (store_release w (above Rdi 0) Rsi)
+
+abbrev pub FenceOn : Fragment
+FenceOn = Pair (fence tables_home)
+
+-- ## On x86-64 they are the fragments of before
+
+pub writes_x86 : writes_a64 ≡ false
+writes_x86 = refl
+
+pub entry_size_x86 : jump_entry_size ≡ pos 5
+entry_size_x86 = refl
+
+-- One lemma for each helper: it gives the instructions of before.
+pub open_frame_x86 : Pair open_frame ≡ (StoreWord (below Rsp 8) Rbp ▹ Is (Lea Rbp (below Rsp 8)))
+open_frame_x86 = refl
+
+pub close_frame_x86 :
+    Pair close_frame ≡ (Is (Lea Rsp (above Rbp 8)) ▹ Is (Mov Rbp (Mem (above Rbp 0))))
+close_frame_x86 = refl
+
+pub fence_x86 : (at : Address)
+    → Pair (fence at) ≡ (Is (Mov Rax (small 0)) ▹ Is (Locked LockedOp.Add Bits8 at Rax))
+fence_x86 _ = refl
+
+pub load_acquire_x86 :
+    (r : Register) (w : Width) (from : Address) → load_acquire r w from ≡ Load r w from
+load_acquire_x86 _ _ _ = refl
+
+pub store_release_x86 :
+    (w : Width) (to : Address) (r : Register) → store_release w to r ≡ Store w to r
+store_release_x86 _ _ _ = refl
+
+-- The fragments that are equal as they stand.
+pub startup_x86 :
+    (main : FunctionId) (items : List ℕ) → StartupCodeOn main items ≡ StartupCode main items
+startup_x86 _ _ = refl
+
+pub jump_to_entry_x86 : JumpToEntryOn ≡ JumpToEntry
+jump_to_entry_x86 = refl
+
+pub align_x86 : (way : Way) → AlignOn way ≡ Align way
+align_x86 _ = refl
+
+pub compare_routine_x86 : CompareRoutineOn ≡ CompareRoutine
+compare_routine_x86 = refl
+
+pub fence_on_x86 :
+    FenceOn ≡ (Is (Mov Rax (small 0)) ▹ Is (Locked LockedOp.Add Bits8 tables_home Rax))
+fence_on_x86 = refl
+
+-- The others start with a `Pair`, which groups its two instructions apart from the rest, as two
+-- `emit`s don't. So the x86 proofs go from what `emit_pair` appends to the fragment of before.
+pub opens_x86 : {a b c : Draft} {Rest : Fragment}
+    → Appends a b (Pair open_frame)
+    → Appends b c Rest
+    → Appends a c (StoreWord (below Rsp 8) Rbp ▹ Is (Lea Rbp (below Rsp 8)) ▹ Rest)
+opens_x86 pair rest = pair_then pair rest
+
+pub closes_x86 :
+    {a b c : Draft} → Appends a b (Pair close_frame) → Appends b c (Is Ret) → Appends a c Leave
+closes_x86 pair ret = pair_then pair ret
+
+-- And what the code for either target appends is, on x86, what it appended before.
+pub open_frame_on_x86 : {a b : Draft} (size : ℕ)
+    → Appends a b (OpenFrameOn size)
+    → Appends a b (
+        StoreWord (below Rsp 8) Rbp
+        ▹ Is (Lea Rbp (below Rsp 8))
+        ▹ Is (Lea Rax (below Rbp size))
+        ▹ LowerStack Rax)
+open_frame_on_x86 _ appends = weaken appends λ at from to code. record {
+  middle = code.first.middle;
+  first = code.first.first;
+  rest = record { middle = code.middle; first = code.first.rest; rest = code.rest };
+}
+
+pub leave_on_x86 : {a b : Draft} → Appends a b LeaveOn → Appends a b Leave
+leave_on_x86 appends = weaken appends λ at from to code. record {
+  middle = code.first.middle;
+  first = code.first.first;
+  rest = record { middle = code.middle; first = code.first.rest; rest = code.rest };
+}
+
+-- `OpensFrame` of `specs/Thunks.antt`, which this module can't import, written out.
+pub opens_frame_on_x86 : {a b : Draft} (size : ℕ)
+    → Appends a b (OpensFrameOn size)
+    → Appends a b (
+        Given (size ≤ 2 ^ 31) (
+          StoreWord (below Rsp 8) Rbp
+          ▹ Is (Lea Rbp (below Rsp 8))
+          ▹ Is (Lea Rsp (below Rbp size))
+          ▹ CheckStack))
+opens_frame_on_x86 _ appends = weaken appends λ at from to given. record {
+  fact = given.fact;
+  code = record {
+    middle = given.code.first.middle;
+    first = given.code.first.first;
+    rest = record {
+      middle = given.code.middle;
+      first = given.code.first.rest;
+      rest = given.code.rest;
+    };
+  };
+}

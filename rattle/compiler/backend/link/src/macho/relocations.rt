@@ -1,0 +1,279 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Fills in or hands on each reference of a section's items.
+//!
+//! `ld` keeps each section of the object as one piece, since the object has no
+//! `MH_SUBSECTIONS_VIA_SYMBOLS`. So a branch within `__text` is filled in here. Every other
+//! reference becomes a relocation that names the target's symbol, and its field is left as zeros:
+//!
+//! | Field                  | Target                     | Relocations                                    |
+//! |------------------------|----------------------------|------------------------------------------------|
+//! | `Branch26`, `Cond19`   | code in `__text`           | none                                           |
+//! | `Branch26`             | anything else but the base | `BRANCH26`                                     |
+//! | `AdrpAdd`              | a foreign function         | `GOT_LOAD_PAGE21` and `GOT_LOAD_PAGEOFF12`; the `add` becomes an `ldr` |
+//! | `AdrpAdd`, `AdrpLdr`   | an item, marker or the base| `PAGE21` and `PAGEOFF12`, after an `ADDEND` for the base's addend |
+//! | `MovWide`, `Abs64`     | the base                   | none: the addend is a number                   |
+//! | `WordLow`, `WordHigh`  | a recipe, in `__text`      | none: a recipe's 64-bit distance, filled in    |
+//! | `WordLow`, `WordHigh`  | an item in another section | `SUBTRACTOR` (the user) and `UNSIGNED` of 8 bytes |
+//! | a pointer in a static  | any                        | `UNSIGNED` of 8 bytes, which hold the addend   |
+//!
+//! The rest can't be written as a Mach-O object, and are `Error::Malformed`, or `Error::TooFar` for
+//! a branch that doesn't reach.
+
+use super::format::*;
+use super::symbols::{Resolver, Scope, Target};
+use crate::Error;
+use crate::section::Section;
+use object::{Definition, Field};
+
+/// The bits of each instruction that a relocation leaves as they are.
+const BRANCH_KEEP: u32 = 0xfc00_0000;
+const CONDITION_KEEP: u32 = 0xff00_001f;
+const ADRP_KEEP: u32 = 0x9f00_001f;
+const LOW12_KEEP: u32 = 0xffc0_03ff;
+const MOVE_KEEP: u32 = 0xffe0_001f;
+
+/// `ldr xd, [xn, #0]`, and the bits of an `add` or a load that name its registers.
+const LOAD_IMMEDIATE: u32 = 0xf940_0000;
+const REGISTERS: u32 = 0x3ff;
+
+/// A section's relocations.
+#[derive(Drop)]
+pub struct Relocator {
+    /// The section's address in the object.
+    start: u64,
+    pub(crate) entries: Vec<u8>,
+    pub(crate) count: u32,
+}
+
+impl Relocator {
+    pub fn new(start: u64) -> Self {
+        Relocator {
+            start,
+            entries: Vec::new(),
+            count: 0,
+        }
+    }
+
+    /// Handles the references of a code item, whose bytes are `code`, `place` bytes into
+    /// `__text`.
+    pub fn code(
+        &mut self,
+        resolver: &Resolver<'_, '_>,
+        scope: &Scope,
+        definition: &Definition,
+        code: &mut [u8],
+        place: u64,
+    ) -> Result<(), Error> {
+        for relocation in definition.contents().relocations() {
+            let target = resolver.resolve(scope, definition, relocation.target())?;
+            let offset = relocation.offset() as usize;
+            let at = place + relocation.offset() as u64;
+            match relocation.field() {
+                Field::Branch26 | Field::Branch26OrStub(_) => {
+                    self.branch(code, offset, at, target, 26, definition)?
+                }
+                Field::Cond19 | Field::Cond19OrStub(_) => {
+                    self.branch(code, offset, at, target, 19, definition)?
+                }
+                Field::AdrpAdd => self.address(code, offset, at, target, definition)?,
+                Field::AdrpLdr => {
+                    if let Target::Foreign(_) = target {
+                        // Its contents are in a library, which this doesn't reach.
+                        return Err(malformed(definition));
+                    }
+                    self.address(code, offset, at, target, definition)?
+                }
+                Field::MovWide => {
+                    let Target::Base { addend, .. } = target else {
+                        return Err(malformed(definition));
+                    };
+                    for index in 0..4usize {
+                        let chunk = (addend >> (16 * index as u32)) & 0xffff;
+                        patch(code, offset + 4 * index, MOVE_KEEP, (chunk as u32) << 5);
+                    }
+                }
+                Field::Abs64 => {
+                    // Anything but a number would need a relocation in `__text`.
+                    let Target::Base { addend, .. } = target else {
+                        return Err(malformed(definition));
+                    };
+                    code[offset..offset + 8].copy_from_slice(&addend.to_le_bytes());
+                }
+                // The two halves of a recipe's 64-bit distance to its target, from the `WordLow`'s start.
+                // A target in `__text`, which `ld` keeps as one piece, is filled in as the ELF linker does.
+                // A target in another section (a function's descriptors, in `__data`) is as far as `ld`
+                // puts it: the `WordLow` gets a `SUBTRACTOR` of the recipe's own symbol and an `UNSIGNED`
+                // of the target over all 8 bytes, which hold the addend: minus the field's offset in the
+                // recipe. Its `WordHigh`, the next 4 bytes, is part of that.
+                Field::WordLow | Field::WordHigh => {
+                    let Target::Local { section, address, symbol } = target else {
+                        return Err(malformed(definition));
+                    };
+                    if section as u8 == Section::Text as u8 {
+                        relocation.apply(code, self.start + place, address);
+                    } else if let Field::WordLow = relocation.field() {
+                        let Target::Local { symbol: own, section: own_section, .. } =
+                            resolver.resolve(scope, definition, definition.symbol())?
+                        else {
+                            return Err(malformed(definition));
+                        };
+                        if own_section as u8 != Section::Text as u8 {
+                            return Err(malformed(definition));
+                        }
+                        let addend = 0u64.wrapping_sub(relocation.offset() as u64);
+                        code[offset..offset + 8].copy_from_slice(&addend.to_le_bytes());
+                        self.add(at, own, false, 3, ARM64_RELOC_SUBTRACTOR);
+                        self.add(at, symbol, false, 3, ARM64_RELOC_UNSIGNED);
+                    }
+                }
+                _ => return Err(malformed(definition)),
+            }
+        }
+        Ok(())
+    }
+
+    /// Handles the pointers of a static, whose bytes are `data`, `place` bytes into `__data`.
+    pub fn pointers(
+        &mut self,
+        resolver: &Resolver<'_, '_>,
+        scope: &Scope,
+        definition: &Definition,
+        data: &mut [u8],
+        place: u64,
+    ) -> Result<(), Error> {
+        for pointer in definition.contents().pointers() {
+            let (symbol, addend) = match resolver.resolve(scope, definition, pointer.target())? {
+                Target::Local { symbol, .. } => (symbol, 0),
+                Target::Foreign(symbol) => (symbol, 0),
+                Target::Base { symbol, addend } => (symbol, addend),
+            };
+            let offset = pointer.offset() as usize;
+            let value = addend.wrapping_add(pointer.addend());
+            data[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+            self.add(place + pointer.offset(), symbol, false, 3, ARM64_RELOC_UNSIGNED);
+        }
+        Ok(())
+    }
+
+    /// A `b`, `bl`, `b.cond`, `cbz`, `cbnz` or literal load, whose distance has `bits` bits.
+    fn branch(
+        &mut self,
+        code: &mut [u8],
+        offset: usize,
+        at: u64,
+        target: Target,
+        bits: u32,
+        user: &Definition,
+    ) -> Result<(), Error> {
+        let symbol = match target {
+            Target::Local {
+                section, address, ..
+            } if section as u8 == Section::Text as u8 => {
+                let distance = address.wrapping_sub(self.start + at);
+                let Some(word) = branch_to(read(code, offset), distance, bits) else {
+                    return Err(too_far(user));
+                };
+                overwrite(code, offset, word);
+                return Ok(());
+            }
+            Target::Local { symbol, .. } => symbol,
+            Target::Foreign(symbol) => symbol,
+            Target::Base { .. } => return Err(too_far(user)),
+        };
+        // Only a `b` or `bl` has a relocation.
+        if bits != 26 {
+            return Err(too_far(user));
+        }
+        patch(code, offset, BRANCH_KEEP, 0);
+        self.add(at, symbol, true, 2, ARM64_RELOC_BRANCH26);
+        Ok(())
+    }
+
+    /// An `adrp` and then an `add`, load or store, which `ld` fills in from the target's address.
+    fn address(
+        &mut self,
+        code: &mut [u8],
+        offset: usize,
+        at: u64,
+        target: Target,
+        user: &Definition,
+    ) -> Result<(), Error> {
+        let (symbol, addend, page, low) = match target {
+            Target::Foreign(symbol) => {
+                // A foreign function's address is in its entry of the GOT.
+                let registers = read(code, offset + 4) & REGISTERS;
+                overwrite(code, offset + 4, LOAD_IMMEDIATE | registers);
+                (symbol, 0, ARM64_RELOC_GOT_LOAD_PAGE21, ARM64_RELOC_GOT_LOAD_PAGEOFF12)
+            }
+            Target::Local { symbol, .. } => (symbol, 0, ARM64_RELOC_PAGE21, ARM64_RELOC_PAGEOFF12),
+            Target::Base { symbol, addend } => {
+                if addend >= MAX_ADDEND {
+                    return Err(too_far(user));
+                }
+                (symbol, addend, ARM64_RELOC_PAGE21, ARM64_RELOC_PAGEOFF12)
+            }
+        };
+        patch(code, offset, ADRP_KEEP, 0);
+        patch(code, offset + 4, LOW12_KEEP, 0);
+        self.add_addend(at, addend);
+        self.add(at, symbol, true, 2, page);
+        self.add_addend(at + 4, addend);
+        self.add(at + 4, symbol, false, 2, low);
+        Ok(())
+    }
+
+    /// `at` is below `MAX_RELOCATED_SECTION_BYTES`, which the caller checks.
+    fn add(&mut self, at: u64, symbol: u32, pc_relative: bool, length: u32, kind: u32) {
+        write_relocation(&mut self.entries, at as u32, symbol, pc_relative, length, kind);
+        self.count += 1;
+    }
+
+    fn add_addend(&mut self, at: u64, addend: u64) {
+        if addend != 0 {
+            write_addend(&mut self.entries, at as u32, addend);
+            self.count += 1;
+        }
+    }
+}
+
+fn malformed(definition: &Definition) -> Error {
+    Error::Malformed(definition.declaration().name().clone())
+}
+
+fn too_far(definition: &Definition) -> Error {
+    Error::TooFar(definition.declaration().name().clone())
+}
+
+/// The branch `word` with this distance, if it reaches: `bits` is 26 for `b` and `bl`, at bit 0, or
+/// 19 for the others, at bit 5. The distance is from the instruction's start.
+fn branch_to(word: u32, distance: u64, bits: u32) -> Option<u32> {
+    let half = 1u64 << (bits + 1);
+    if distance % 4 != 0 || distance.wrapping_add(half) >= 2 * half {
+        return None;
+    }
+    let steps = (distance / 4 % (1u64 << bits)) as u32;
+    if bits == 26 {
+        Some((word & BRANCH_KEEP) | steps)
+    } else {
+        Some((word & CONDITION_KEEP) | steps << 5)
+    }
+}
+
+/// Sets the bits of the instruction at `offset` outside `keep`.
+#[inline]
+fn patch(code: &mut [u8], offset: usize, keep: u32, bits: u32) {
+    let word = read(code, offset);
+    overwrite(code, offset, (word & keep) | (bits & !keep));
+}
+
+#[inline]
+fn read(code: &[u8], offset: usize) -> u32 {
+    u32::from_le_bytes([code[offset], code[offset + 1], code[offset + 2], code[offset + 3]])
+}
+
+#[inline]
+fn overwrite(code: &mut [u8], offset: usize, word: u32) {
+    code[offset..offset + 4].copy_from_slice(&word.to_le_bytes());
+}

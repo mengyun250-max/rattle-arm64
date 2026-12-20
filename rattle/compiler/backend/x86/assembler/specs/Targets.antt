@@ -1,0 +1,80 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What the functions of `impl Instruction` in `src/instruction.rt` give: the forms that differ
+-- between the targets. The A64 `assembler` has a module of the same name, with the same names and
+-- its own forms, so a spec above either crate can name them. These are x86-64's, the instructions
+-- that the baseline generator wrote itself before it asked for them.
+
+from Rattle.assembler.specs.Assembler use Appends, Draft, Fragment, Is, ◌▹◌
+from Rattle.assembler.specs.Instructions use
+    Address, Bits64, Bits8, Imm, Instruction, Lea, Load, Locked, LockedOp, Mem, Mov, Rax, Rbp,
+    Register, Rsp, Store, Ud2, Width
+from Rattle.assembler.specs.Lemmas.Appends use weaken, ◌▸◌
+from RattleIntegers.Integer use negsuc, pos
+from native.List use get_elem?, get_or
+from std.Bool use Bool, false
+from std.List use List, [], ◌∷◌
+from std.Option use none-ne-some, some, some-injective
+from std.Path use ◌≡◌
+
+-- `Instruction::WRITES_A64`.
+abbrev pub writes_a64 : Bool
+writes_a64 = false
+
+-- x86 orders every load as an acquire, and every store as a release.
+abbrev pub load_acquire : Register → Width → Address → Instruction
+load_acquire r width from = Load r width from
+
+abbrev pub store_release : Width → Address → Register → Instruction
+store_release width to r = Store width to r
+
+-- `mov eax, 0; lock xadd [at], al`.
+abbrev pub fence : Address → List Instruction
+fence at = Mov Rax (Imm (pos 0)) ∷ Locked LockedOp.Add Bits8 at Rax ∷ []
+
+-- `mov [rsp - 8], rbp; lea rbp, [rsp - 8]`.
+abbrev pub open_frame : List Instruction
+open_frame = [ Store Bits64 (record { base = Rsp; offset = negsuc 7 }) Rbp,
+    Lea Rbp (record { base = Rsp; offset = negsuc 7 }) ]
+
+-- `lea rsp, [rbp + 8]; mov rbp, [rbp]`.
+abbrev pub close_frame : List Instruction
+close_frame = [ Lea Rsp (record { base = Rbp; offset = pos 8 }),
+    Mov Rbp (Mem (record { base = Rbp; offset = pos 0 })) ]
+
+-- What `emit_pair` in the baseline appends: the two instructions of a pair, in order.
+abbrev pub Pair : List Instruction → Fragment
+Pair pair = Is (get_or pair 0 Ud2) ▹ Is (get_or pair 1 Ud2)
+
+-- ## Lemmas
+
+-- A pair and what follows it, as a spec writes them: `Is first ▹ Is second ▹ rest`.
+pub pair_then : {a b c : Draft} {first second : Instruction} {Rest : Fragment}
+    → Appends a b (Is first ▹ Is second)
+    → Appends b c Rest
+    → Appends a c (Is first ▹ Is second ▹ Rest)
+pair_then pair rest = weaken (pair ▸ rest) λ at from to code. record {
+  middle = code.first.middle;
+  first = code.first.first;
+  rest = record { middle = code.middle; first = code.first.rest; rest = code.rest };
+}
+
+-- Two appends of one instruction each are a pair.
+pub as_pair : {a b c : Draft} {first second : Instruction}
+    → Appends a b (Is first)
+    → Appends b c (Is second)
+    → Appends a c (Pair [ first, second ])
+as_pair first second = first ▸ second
+
+-- What `emit_pair`'s two `emit`s append, from what they know of `pair[0]` and `pair[1]`.
+pub pair_of_elements : {a b c : Draft} (pair : List Instruction) {first second : Instruction}
+    → get_elem? pair 0 ≡ some first
+    → get_elem? pair 1 ≡ some second
+    → Appends a b (Is first)
+    → Appends b c (Is second)
+    → Appends a c (Pair pair)
+pair_of_elements [] at_0 _ _ _ = absurd (none-ne-some _ at_0)
+pair_of_elements [ x ] _ at_1 _ _ = absurd (none-ne-some _ at_1)
+pair_of_elements (x ∷ y ∷ rest) at_0 at_1 first second =
+    rw (some-injective _ _ at_0, some-injective _ _ at_1) (first ▸ second)

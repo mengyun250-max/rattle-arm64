@@ -4,6 +4,10 @@
 //! Makes the executable of a conditional verdict. The proved backend builds and checks it, with the adapters
 //! and the image's stubs as code that has no MIR. No theorem covers those, or the second link, which gives
 //! the same code the hosted runtime.
+//!
+//! The proved backend writes x86-64 code and the image is an ELF file, so this is for x86-64 Linux
+//! only: an arm64 macOS (aarch64-macos) program has no image, and no proved backend writes A64 yet.
+//! The adapters here are System V's for the same reason.
 
 use crate::ids::Ids;
 use crate::{axioms, bodies, config, proved};
@@ -17,6 +21,7 @@ use layout::{ItemMap, Types};
 use object::{Definition, Object, Rope};
 use pool::Pool;
 use prover::ConditionalVerdict;
+use resolve::BuildTarget;
 
 #[never_panics]
 #[unconfined]
@@ -49,6 +54,12 @@ fn executable(
     verdict: &ConditionalVerdict,
     pool: &Pool,
 ) -> Result<Rope, String> {
+    if arguments.target != BuildTarget::X64Linux {
+        return Err(format!(
+            "error: a proved program with an `--image` is for x86_64-linux, not {}",
+            arguments.target.name()
+        ));
+    }
     let Some(path) = arguments.image else {
         return Err(String::from("error: expected an `--image`"));
     };

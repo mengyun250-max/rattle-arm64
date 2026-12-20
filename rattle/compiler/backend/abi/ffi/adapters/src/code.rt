@@ -5,9 +5,13 @@
 //!
 //! The stack arguments that it was given are at `r10`, and it saves the registers in the red zone below
 //! them. From `rsp` up, its frame has the callee's stack arguments, the result, and a red zone's room.
+//!
+//! That is System V's. Apple's arm64 adapter is at the end, and is written to the same x86-shaped
+//! instructions, which the A64 assembler puts on A64 registers: C's x0 to x7 are `rdi`, `rsi`, `rdx`,
+//! `rcx`, `r8`, `r9`, `rax` and `r10`, and x8 is `r11`.
 
 use crate::classes::Value;
-use crate::plan::{FLOAT_REGISTERS, Piece, Plan, Slot, WORD_REGISTERS, aligned};
+use crate::plan::{Convention, FLOAT_REGISTERS, Piece, Plan, Slot, WORD_REGISTERS, aligned};
 use assembler::AluOp::{Add, And, Cmp};
 use assembler::Instruction::{
     Alu, CallIndirect, Cmov, FromXmm, Lea, Mov, MovAbs, Relative, Ret, SignExtend, Store, ToXmm,
@@ -39,7 +43,10 @@ const MAX_RETURNED: u64 = 56;
 
 const WIDE_RESULT: [Register; 7] = [Rax, Rdx, Rcx, Rsi, Rdi, R8, R9];
 
-const JUMP_BYTES: u32 = 5;
+/// The bytes of a jump to a symbol: a `jmp rel32` on x86, and a `b` on A64.
+fn jump_bytes() -> u32 {
+    if Instruction::WRITES_A64 { 4 } else { 5 }
+}
 
 /// An address for an empty slice of any type.
 const DANGLING: i32 = 4096;
@@ -50,8 +57,20 @@ pub fn bound_floats() -> Instruction {
     Mov(Rax, Imm(FLOAT_REGISTERS as i32))
 }
 
+/// The same for a convention. Apple's has none: there `rax` is x6, an argument, and variadic arguments
+/// are on the stack.
+pub fn bound_floats_for(convention: Convention) -> Option<Instruction> {
+    match convention {
+        Convention::SysV => Some(bound_floats()),
+        Convention::Apple => None,
+    }
+}
+
 /// Rattle calls this, and it calls a C function, or else its own first argument.
 pub fn call(plan: &Plan, callee: Option<ItemId>) -> Option<Code> {
+    if let Convention::Apple = plan.convention {
+        return apple::call(plan, callee);
+    }
     let mut adapter = Adapter::new(plan, Direction::ToC);
     adapter.save_arguments();
     adapter.open_frame()?;
@@ -69,9 +88,12 @@ pub fn call(plan: &Plan, callee: Option<ItemId>) -> Option<Code> {
 
 /// C calls this, and it calls a Rattle function.
 pub fn entry(plan: &Plan, function: ItemId) -> Option<Code> {
+    if let Convention::Apple = plan.convention {
+        return apple::entry(plan, function);
+    }
     let mut adapter = Adapter::new(plan, Direction::FromC);
     adapter.save_arguments();
-    adapter.emit(Relative(LoadAddress(R11), JUMP_BYTES));
+    adapter.emit(Relative(LoadAddress(R11), jump_bytes()));
     adapter.refer(Jump, crate::enter().symbol());
 
     adapter.open_frame()?;
@@ -148,8 +170,9 @@ impl<'a> Adapter<'a> {
             return None;
         }
 
-        self.emit(Store(Bits64, at(Rsp, -8), Rbp));
-        self.emit(Lea(Rbp, at(Rsp, -8)));
+        // On x86 `mov [rsp - 8], rbp; lea rbp, [rsp - 8]`. On A64 the record also keeps x30, which the
+        // call below overwrites.
+        self.emit_pair(Instruction::open_frame());
         self.emit(MovAbs(Rax, size.wrapping_neg()));
         self.emit(Alu(Add, Rax, Reg(Rsp)));
         self.emit(Alu(And, Rax, Imm(-16)));
@@ -229,10 +252,15 @@ impl<'a> Adapter<'a> {
             self.return_in_registers();
         }
 
-        self.emit(Lea(Rsp, at(Rbp, 8)));
-        self.emit(Mov(Rbp, Mem(at(Rbp, 0))));
+        // `lea rsp, [rbp + 8]; mov rbp, [rbp]` on x86.
+        self.emit_pair(Instruction::close_frame());
         self.emit(Ret);
         assemble(&self.steps)
+    }
+
+    fn emit_pair(&mut self, pair: [Instruction; 2]) {
+        self.emit(pair[0]);
+        self.emit(pair[1]);
     }
 
     fn return_in_memory(&mut self) {
@@ -421,4 +449,548 @@ fn xmm(index: u8) -> Xmm {
 
 fn at(base: Register, offset: i32) -> Address {
     Address { base, offset }
+}
+
+/// Apple's arm64 adapter. Where System V's uses the red zone, this one first moves `rsp` down past a save
+/// area, since nothing here promises a red zone, and there is no return address on the stack.
+///
+/// From `r10`, where the stack arguments that it was given start, down: the save area of `SAVE_BYTES`,
+/// a frame record of `rbp` and the link register, which `rbp` points at, and the frame. From `rsp` up,
+/// the frame has the callee's stack arguments, the copies of large arguments and the floats that are
+/// gathered for Rattle, and the result.
+///
+/// C calls an `extern "C" fn`'s adapter, which saves what it was given and jumps to `_enter` (with `b`,
+/// so x30 is still C's return address) with `r11` at what follows, `r10` (x7, once it is saved) at C's
+/// `sp` as it was, where C's stack arguments start, and `rsp` at the save area, a multiple of 16.
+/// `_enter` keeps x30 and `r10` in its own frame, readies the thread and calls `r11` with `r10` as it
+/// was, on this stack or on a borrowed one, so the save area is at `r10` and not at `rsp`. What follows
+/// keeps `r10` in its frame, since the Rattle function overwrites it, leaves C's result in x0 and x1
+/// (`rdi` and `rsi`) or in d0 to d3, and returns to `_enter` with `rsp` as `_enter` called it. `_enter`
+/// then sets `rsp` to `r10` and returns to C: the adapter doesn't pop the save area itself.
+///
+/// The frame record is `Instruction::open_frame`'s, which on A64 also saves x30, the link register
+/// that each call overwrites.
+mod apple {
+    use super::{DANGLING, Step, assemble, at, xmm};
+    use crate::aapcs;
+    use crate::plan::{Piece, Plan, Slot, aligned};
+    use assembler::AluOp::{Add, And, Cmp};
+    use assembler::Instruction::{
+        Alu, CallIndirect, Cmov, FromXmm, Lea, Load, Mov, MovAbs, Relative, Ret, SignExtend, Store,
+        ToXmm,
+    };
+    use assembler::Register::{R8, R9, R10, R11, R15, Rax, Rbp, Rbx, Rcx, Rdi, Rdx, Rsi, Rsp};
+    use assembler::RelativeOp::{Call, Jump, JumpIf, LoadAddress};
+    use assembler::Source::{Imm, Mem, Reg};
+    use assembler::Width::{Bits8, Bits16, Bits32, Bits64};
+    use assembler::{Address, Condition, Instruction, Precision, Register, RelativeOp, Width};
+    use base::ItemId;
+    use limits::MAX_TYPE_BYTES;
+    use object::{Code, Runtime, Symbol};
+
+    /// C's eight word registers, in order.
+    const WORDS: [Register; 8] = [Rdi, Rsi, Rdx, Rcx, R8, R9, Rax, R10];
+
+    /// Rattle's six, as on x86.
+    const OURS: [Register; 6] = [Rdi, Rsi, Rdx, Rcx, R8, R9];
+
+    const WIDE_RESULT: [Register; 7] = [Rax, Rdx, Rcx, Rsi, Rdi, R8, R9];
+
+    /// Room for `_enter`, eight word registers, eight float registers, x8 and `rbx`.
+    const SAVE_BYTES: i32 = 160;
+    const SAVED_WORDS: i32 = 16;
+    const SAVED_FLOATS: i32 = 80;
+    const SAVED_RESULT_ADDRESS: i32 = 144;
+    const SAVED_RBX: i32 = 152;
+    /// `open_frame`'s on A64: x29 and x30.
+    const RECORD_BYTES: i32 = 16;
+    /// From C, the top of the frame keeps `r10`, C's `sp`, at `rbp - 16` (and a spare word, for sp's
+    /// alignment).
+    const KEPT_BYTES: u64 = 16;
+    const KEPT_C_STACK: i32 = -16;
+
+    /// A `b` to `_enter`.
+    const JUMP_BYTES: u32 = 4;
+
+    /// Rattle gives a result of up to this many bytes back in `WIDE_RESULT`.
+    const MAX_RETURNED: u64 = 56;
+
+    /// The most bytes of a frame, or of either side's stack arguments, so that each offset fits an
+    /// instruction's 32 bits.
+    const MAX_FRAME_BYTES: u64 = 1 << 30;
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Direction {
+        ToC,
+        FromC,
+    }
+
+    #[derive(Drop)]
+    struct Adapter<'a> {
+        steps: Vec<Step>,
+        plan: &'a Plan,
+        direction: Direction,
+    }
+
+    /// Rattle calls this, and it calls a C function, or else its own first argument, from `rbx`.
+    pub fn call(plan: &Plan, callee: Option<ItemId>) -> Option<Code> {
+        let mut adapter = Adapter::new(plan, Direction::ToC);
+        adapter.save_arguments();
+        adapter.open_frame()?;
+        adapter.pass_arguments(callee.is_none());
+        match callee {
+            Some(id) => adapter.refer(Call, Symbol::Function(id)),
+            None => adapter.emit(CallIndirect(Rbx)),
+        }
+        adapter.finish()
+    }
+
+    /// C calls this, and it calls a Rattle function.
+    pub fn entry(plan: &Plan, function: ItemId) -> Option<Code> {
+        let mut adapter = Adapter::new(plan, Direction::FromC);
+        adapter.save_arguments();
+        adapter.emit(Relative(LoadAddress(R11), JUMP_BYTES));
+        adapter.refer(Jump, crate::enter().symbol());
+        adapter.open_frame()?;
+        adapter.pass_arguments(false);
+        adapter.refer(Call, Symbol::Function(function));
+        adapter.finish()
+    }
+
+    impl<'a> Adapter<'a> {
+        fn new(plan: &'a Plan, direction: Direction) -> Self {
+            Adapter {
+                steps: Vec::new(),
+                plan,
+                direction,
+            }
+        }
+
+        fn emit(&mut self, instruction: Instruction) {
+            self.steps.push(Step::Emit(instruction));
+        }
+
+        fn refer(&mut self, op: RelativeOp, symbol: Symbol) {
+            self.steps.push(Step::Refer(op, symbol));
+        }
+
+        fn emit_pair(&mut self, pair: [Instruction; 2]) {
+            self.emit(pair[0]);
+            self.emit(pair[1]);
+        }
+
+        /// Every argument register, since either side may use any, and x8 and `rbx`. `rax` is saved
+        /// before it carries the floats.
+        fn save_arguments(&mut self) {
+            self.emit(Lea(Rsp, at(Rsp, -SAVE_BYTES)));
+            'words: for index in 0..WORDS.len() {
+                self.emit(Store(Bits64, at(Rsp, SAVED_WORDS + 8 * index as i32), WORDS[index]));
+            }
+            self.emit(Store(Bits64, at(Rsp, SAVED_RESULT_ADDRESS), R11));
+            self.emit(Store(Bits64, at(Rsp, SAVED_RBX), Rbx));
+            'floats: for index in 0..8u8 {
+                self.emit(FromXmm(Precision::Double, Rax, xmm(index)));
+                self.emit(Store(Bits64, at(Rsp, SAVED_FLOATS + 8 * index as i32), Rax));
+            }
+            self.emit(Lea(R10, at(Rsp, SAVE_BYTES)));
+        }
+
+        /// The frame record, then the frame, which is checked against the stack's limit in `r15`. On A64,
+        /// `open_frame` leaves `rsp` at `rbp`.
+        fn open_frame(&mut self) -> Option<()> {
+            let kept = if self.direction == Direction::FromC { KEPT_BYTES } else { 0 };
+            let size = self
+                .result_offset()
+                .saturating_add(aligned(self.plan.returned.size))
+                .saturating_add(kept);
+            let (ours, theirs) = self.plan.arguments.stack_bytes();
+            if size > MAX_TYPE_BYTES.min(MAX_FRAME_BYTES) || ours.max(theirs) > MAX_FRAME_BYTES {
+                return None;
+            }
+            self.emit_pair(Instruction::open_frame());
+
+            // This is signed, so it also catches a frame that would start below address 0.
+            self.emit(MovAbs(Rax, size.wrapping_neg()));
+            self.emit(Alu(Add, Rax, Reg(Rbp)));
+            self.emit(Alu(And, Rax, Imm(-16)));
+            self.emit(Alu(Cmp, Rax, Reg(R15)));
+            self.refer(JumpIf(Condition::Less), Symbol::Runtime(Runtime::Overflow));
+            self.emit(Mov(Rsp, Reg(Rax)));
+            if self.direction == Direction::FromC {
+                self.emit(Store(Bits64, at(Rbp, KEPT_C_STACK), R10));
+            }
+            Some(())
+        }
+
+        /// Past the callee's stack arguments.
+        fn copies_offset(&self) -> u64 {
+            let (ours, theirs) = self.plan.arguments.stack_bytes();
+            match self.direction {
+                Direction::ToC => aligned(theirs),
+                Direction::FromC => aligned(ours),
+            }
+        }
+
+        fn result_offset(&self) -> u64 {
+            self.copies_offset().saturating_add(self.plan.copies)
+        }
+
+        /// The caller's slot, and the callee's.
+        fn slots(&self, piece: Piece) -> (Slot, Slot) {
+            match self.direction {
+                Direction::ToC => (piece.ours, piece.theirs),
+                Direction::FromC => (piece.theirs, piece.ours),
+            }
+        }
+
+        /// The callee's register for a word slot.
+        fn register(&self, slot: Slot) -> Option<Register> {
+            match (self.direction, slot) {
+                (Direction::ToC, Slot::Word(index)) => WORDS.get(index as usize).copied(),
+                (Direction::FromC, Slot::Word(index)) => OURS.get(index as usize).copied(),
+                _ => None,
+            }
+        }
+
+        /// Copies first, since they call. Then whatever `rax` carries, since to C it is x6, and then the
+        /// word registers, with `r10` last, since it has the address of the stack arguments.
+        fn pass_arguments(&mut self, callee_in_rbx: bool) {
+            let plan = self.plan;
+            'copy: for &piece in plan.arguments.as_slice() {
+                self.copy_if_needed(piece);
+            }
+            'carried: for &piece in plan.arguments.as_slice() {
+                let (_, to) = self.slots(piece);
+                if self.register(to).is_none() {
+                    self.pass(piece, Rax);
+                }
+            }
+            // `Register` has no `PartialEq`, so these match.
+            'words: for &piece in plan.arguments.as_slice() {
+                let (_, to) = self.slots(piece);
+                if let Some(register) = self.register(to) {
+                    if !matches!(register, R10) {
+                        self.pass(piece, register);
+                    }
+                }
+            }
+            if callee_in_rbx {
+                self.emit(Mov(Rbx, Mem(saved_word(0))));
+            }
+            'last: for &piece in plan.arguments.as_slice() {
+                let (_, to) = self.slots(piece);
+                if let Some(R10) = self.register(to) {
+                    self.pass(piece, R10);
+                }
+            }
+            if self.plan.returned.is_large() {
+                self.point(R11, Rsp, self.result_offset());
+            }
+        }
+
+        /// To C, a large argument that C takes by address gets a copy, and one that it takes on the
+        /// stack is copied there.
+        fn copy_if_needed(&mut self, piece: Piece) {
+            if self.direction != Direction::ToC || !piece.value.is_large() {
+                return;
+            }
+            let to = match (piece.copy, piece.theirs) {
+                (Some(offset), _) => self.copies_offset().saturating_add(offset),
+                (None, Slot::Stack(offset)) => offset,
+                _ => return,
+            };
+            self.read(Rsi, piece.ours);
+            if piece.offset > 0 {
+                self.emit(Lea(Rsi, at(Rsi, piece.offset as i32)));
+            }
+            self.point(Rdi, Rsp, to);
+            self.emit(Mov(Rdx, Imm(piece.bytes as i32)));
+            self.refer(Call, Symbol::Runtime(Runtime::Copy));
+            self.emit(Lea(R10, at(Rbp, RECORD_BYTES + SAVE_BYTES)));
+        }
+
+        /// Puts the piece's bytes in the callee's slot, by way of `carrier`.
+        fn pass(&mut self, piece: Piece, carrier: Register) {
+            let (from, to) = self.slots(piece);
+            match (self.direction, piece.copy, piece.staged) {
+                (Direction::ToC, Some(offset), _) => {
+                    // C takes the address of the copy.
+                    self.point(carrier, Rsp, self.copies_offset().saturating_add(offset));
+                }
+                (Direction::FromC, _, Some(offset)) => return self.gather(piece, carrier, offset),
+                _ if piece.value.is_large() && self.direction == Direction::ToC => {
+                    if let Slot::Stack(_) = to {
+                        return;
+                    }
+                    // A float of an aggregate, from the address that Rattle passed.
+                    self.read(carrier, from);
+                    self.emit(Load(carrier, width(piece.bytes), at(carrier, piece.offset as i32)));
+                }
+                // From C, the address of C's copy is the address that Rattle takes.
+                _ => self.load(carrier, from, piece),
+            }
+            if piece.value.starts_slice && self.direction == Direction::FromC {
+                self.emit(Mov(R11, Imm(DANGLING)));
+                self.emit(Alu(Cmp, carrier, Imm(0)));
+                self.emit(Cmov(Condition::Equal, carrier, R11));
+            }
+            self.deliver(to, carrier, piece);
+        }
+
+        /// From C, the floats of an aggregate that a word of Rattle's, or the address of a large value,
+        /// is to hold together: each goes to its place in the frame, and the last gives Rattle the word
+        /// or the address. `rax` isn't one of Rattle's arguments.
+        fn gather(&mut self, piece: Piece, carrier: Register, offset: u64) {
+            let (from, to) = self.slots(piece);
+            if let (true, Slot::Stack(at_c)) = (piece.value.is_large(), from) {
+                // All of it is on C's stack already, and Rattle takes its address there.
+                self.point(carrier, R10, at_c);
+                return self.deliver(to, carrier, piece);
+            }
+            let start = self.copies_offset().saturating_add(offset);
+            let place = at(Rsp, start.saturating_add(piece.offset) as i32);
+            let home = self.home(from);
+            self.emit(Load(Rax, width(piece.bytes), home));
+            self.emit(Store(width(piece.bytes), place, Rax));
+
+            let end = piece.offset.saturating_add(piece.bytes);
+            if piece.value.is_large() {
+                if end == piece.value.size {
+                    self.point(carrier, Rsp, start);
+                    self.deliver(to, carrier, piece);
+                }
+            } else if end % 8 == 0 || end == piece.value.size {
+                let word = start.saturating_add(piece.offset / 8 * 8);
+                self.emit(Mov(carrier, Mem(at(Rsp, word as i32))));
+                self.deliver(to, carrier, piece);
+            }
+        }
+
+        /// A piece's bytes. A small number is extended to 64 bits: C wants at least 32 bits extended,
+        /// and Rattle all 64. A bool from C is masked.
+        fn load(&mut self, to: Register, slot: Slot, piece: Piece) {
+            let home = self.home(slot);
+            let address = at(home.base, home.offset.saturating_add((piece.offset % 8) as i32));
+            let value = piece.value;
+            if value.is_bool {
+                self.emit(Load(to, Bits8, address));
+                self.emit(Alu(And, to, Imm(1)));
+            } else if value.is_scalar && value.size < 8 {
+                self.emit(Load(to, width(value.size), address));
+                if value.is_signed {
+                    self.emit(SignExtend(to, width(value.size)));
+                }
+            } else {
+                self.emit(Load(to, width(piece.bytes), address));
+            }
+        }
+
+        fn deliver(&mut self, slot: Slot, carrier: Register, piece: Piece) {
+            match slot {
+                Slot::Word(_) => {}
+                Slot::Float(index) => self.emit(ToXmm(xmm(index), carrier)),
+                Slot::Stack(offset) => {
+                    // On Apple's stack a number or a float takes only its own bytes, and another
+                    // struct a multiple of 8.
+                    let bytes = if piece.value.is_scalar || matches!(piece.bytes, 1 | 2 | 4 | 8) {
+                        piece.bytes
+                    } else {
+                        8
+                    };
+                    self.emit(Store(width(bytes), at(Rsp, offset as i32), carrier));
+                }
+            }
+        }
+
+        /// Where a word that the adapter was given lies, once it is saved.
+        fn home(&self, slot: Slot) -> Address {
+            match slot {
+                Slot::Word(index) => saved_word(index),
+                Slot::Float(index) => saved_float(index),
+                Slot::Stack(offset) => at(R10, offset as i32),
+            }
+        }
+
+        fn read(&mut self, to: Register, slot: Slot) {
+            let word = self.home(slot);
+            self.emit(Mov(to, Mem(word)));
+        }
+
+        fn point(&mut self, to: Register, base: Register, offset: u64) {
+            self.emit(Lea(to, at(base, offset as i32)));
+        }
+
+        fn finish(mut self) -> Option<Code> {
+            match self.direction {
+                Direction::ToC => self.emit(Lea(R10, at(Rbp, RECORD_BYTES + SAVE_BYTES))),
+                Direction::FromC => self.emit(Mov(R10, Mem(at(Rbp, KEPT_C_STACK)))),
+            }
+            if self.plan.float_result > 0 && self.direction == Direction::ToC {
+                self.store_float_result();
+            }
+            if self.plan.returned.is_large() {
+                self.return_in_memory();
+            } else {
+                self.return_in_registers();
+            }
+            self.emit(Mov(Rbx, Mem(saved(SAVED_RBX))));
+            // On A64 this leaves `rsp` above the record: where `save_arguments` left it for Rattle, which
+            // gets it back as it was, and where `_enter` called for C, whose `rsp` `_enter` sets.
+            self.emit_pair(Instruction::close_frame());
+            if self.direction == Direction::ToC {
+                self.emit(Lea(Rsp, at(Rsp, SAVE_BYTES)));
+            }
+            self.emit(Ret);
+            assemble(&self.steps)
+        }
+
+        /// C gave back in v registers an aggregate of floats that Rattle has as a large value: it goes
+        /// to the frame's result first.
+        fn store_float_result(&mut self) {
+            let Some(bytes) = float_bytes(self.plan) else {
+                return;
+            };
+            let base = self.result_offset();
+            'floats: for index in 0..self.plan.float_result {
+                let place = at(Rsp, base.saturating_add(index as u64 * bytes) as i32);
+                let precision = if bytes == 4 { Precision::Single } else { Precision::Double };
+                self.emit(FromXmm(precision, Rax, xmm(index)));
+                self.emit(Store(width(bytes), place, Rax));
+            }
+        }
+
+        /// The other way: from the frame's result to C's v registers.
+        fn load_float_result(&mut self) {
+            let Some(bytes) = float_bytes(self.plan) else {
+                return;
+            };
+            let base = self.result_offset();
+            'floats: for index in 0..self.plan.float_result {
+                let place = at(Rsp, base.saturating_add(index as u64 * bytes) as i32);
+                self.emit(Load(Rax, width(bytes), place));
+                self.emit(ToXmm(xmm(index), Rax));
+            }
+        }
+
+        /// A large result is in the frame, or in `WIDE_RESULT` on Rattle's side. C's goes where x8
+        /// pointed, or in v registers.
+        fn return_in_memory(&mut self) {
+            let size = self.plan.returned.size;
+            let base = self.result_offset();
+            if size <= MAX_RETURNED {
+                self.point(R11, Rsp, base);
+                'wide: for index in 0..WIDE_RESULT.len() {
+                    let word = at(R11, 8 * index as i32);
+                    match self.direction {
+                        _ if size <= 8 * index as u64 => {}
+                        Direction::ToC => self.emit(Mov(WIDE_RESULT[index], Mem(word))),
+                        Direction::FromC => self.emit(Store(Bits64, word, WIDE_RESULT[index])),
+                    }
+                }
+                if let Direction::ToC = self.direction {
+                    return;
+                }
+            }
+            if self.plan.float_result > 0 {
+                return self.load_float_result();
+            }
+            self.point(Rsi, Rsp, base);
+            self.emit(Mov(Rdi, Mem(saved(SAVED_RESULT_ADDRESS))));
+            self.emit(Mov(Rdx, Imm(size as i32)));
+            self.refer(Call, Symbol::Runtime(Runtime::Copy));
+        }
+
+        /// C's are x0, x1 and v0 to v3, and Rattle's `rax`, `rdx`, xmm0 and xmm1. The pieces go through
+        /// the frame's result, since one word of Rattle's can hold two floats of C's.
+        fn return_in_registers(&mut self) {
+            let plan = self.plan;
+            let base = self.result_offset();
+            'out: for &piece in plan.results.as_slice() {
+                let (_, from) = self.slots(piece);
+                let is_c = self.direction == Direction::ToC;
+                let carrier = result_register(from, is_c);
+                if let Slot::Float(index) = from {
+                    let precision = if piece.bytes == 4 { Precision::Single } else { Precision::Double };
+                    self.emit(FromXmm(precision, carrier, xmm(index)));
+                }
+                // Rattle's word holds all its bytes; C's register only the piece's.
+                let (offset, bytes) = if is_c {
+                    (piece.offset, piece.bytes)
+                } else {
+                    (piece.offset / 8 * 8, 8)
+                };
+                self.emit(Store(width(bytes), at(Rsp, base.saturating_add(offset) as i32), carrier));
+            }
+            'in: for &piece in plan.results.as_slice() {
+                let (to, _) = self.slots(piece);
+                let is_c = self.direction == Direction::FromC;
+                let carrier = result_register(to, is_c);
+                let place = at(Rsp, base.saturating_add(piece.offset) as i32);
+                let value = piece.value;
+                match to {
+                    Slot::Float(index) => {
+                        self.emit(Load(carrier, width(piece.bytes), place));
+                        self.emit(ToXmm(xmm(index), carrier));
+                    }
+                    // Rattle's word takes all of its bytes at once.
+                    _ if !is_c && piece.offset % 8 != 0 => {}
+                    _ if value.is_scalar && value.size < 8 => {
+                        self.emit(Load(carrier, width(value.size), place));
+                        if value.is_signed {
+                            self.emit(SignExtend(carrier, width(value.size)));
+                        }
+                    }
+                    // The word's bytes, not only the first piece's: an aggregate of f32s that C gives
+                    // back in s0 and s1 is one word of Rattle's.
+                    _ if !is_c => {
+                        let bytes = value.size.saturating_sub(piece.offset).min(8);
+                        self.emit(Load(carrier, width(bytes), place));
+                    }
+                    _ => self.emit(Load(carrier, width(piece.bytes), place)),
+                }
+            }
+        }
+    }
+
+    /// The register of a result's word, or the one that carries a float.
+    fn result_register(slot: Slot, is_c: bool) -> Register {
+        match slot {
+            Slot::Word(0) if is_c => Rdi,
+            Slot::Word(_) if is_c => Rsi,
+            Slot::Word(0) => Rax,
+            Slot::Word(_) => Rdx,
+            Slot::Float(_) | Slot::Stack(_) => Rcx,
+        }
+    }
+
+    fn float_bytes(plan: &Plan) -> Option<u64> {
+        match plan.returned.apple().kind {
+            aapcs::Kind::Floats { bytes, .. } => Some(bytes as u64),
+            _ => None,
+        }
+    }
+
+    /// The narrowest load or store that covers this many bytes, which is never more than the place
+    /// has: a struct's place on the stack is a multiple of 8 bytes.
+    fn width(bytes: u64) -> Width {
+        match bytes {
+            1 => Bits8,
+            2 => Bits16,
+            3 | 4 => Bits32,
+            _ => Bits64,
+        }
+    }
+
+    /// The save area, below `r10`.
+    fn saved(offset: i32) -> Address {
+        at(R10, offset - SAVE_BYTES)
+    }
+
+    fn saved_word(index: u8) -> Address {
+        saved(SAVED_WORDS + 8 * index as i32)
+    }
+
+    fn saved_float(index: u8) -> Address {
+        saved(SAVED_FLOATS + 8 * index as i32)
+    }
 }

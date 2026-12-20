@@ -1,0 +1,29 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Turns x86-64-shaped instructions and labels into A64 code for aarch64-macos. It has the crate name
+//! and the public API of x86/assembler, so that the backend above it is the same and a build chooses
+//! one of the two crates. Each x86 instruction becomes the A64 words that do what it does, with x86's
+//! registers on A64 ones (`encode.rt`) and x86's flags kept in NZCV (`flags.rt`).
+//!
+//! Unproved: it has no specs yet, and the arm64 port builds without proofs. The C twins under tests/
+//! are the references the code was translated from, and they run against x86 models on this Mac.
+
+#![targets("x86_64-linux", "aarch64-macos")]
+#![total]
+
+mod assembler;
+mod encode;
+mod flags;
+mod instruction;
+mod machine;
+
+pub use assembler::{Assembler, Label, TooLarge, Unbound};
+pub use instruction::{
+    Address, AluOp, BitsOp, Condition, FloatOp, Instruction, LockedOp, Precision, Register,
+    RelativeOp, Rounding, ShiftOp, Source, Width, Xmm,
+};
+
+/// The target whose code this crate writes, as `BuildTarget::name` spells it, so that a driver can
+/// refuse another.
+pub const TARGET: &str = "aarch64-macos";

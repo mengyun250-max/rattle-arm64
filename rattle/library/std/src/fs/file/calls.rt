@@ -7,6 +7,7 @@ use crate::fs::File;
 use crate::fs::file::AT_FDCWD;
 use crate::intrinsics;
 use crate::io::{self, Errno};
+use crate::sys;
 
 impl File {
     /// No claim's log has its `openat`, so only unconfined code can make one.
@@ -40,7 +41,7 @@ impl File {
     {
         let len = buffer.len();
         let start = io::start_for(buffer.as_mut_ptr(), len);
-        io::decode(unsafe { intrinsics::read(self.descriptor, start, len) })
+        io::decode(unsafe { sys::raw::read(self.descriptor, start, len) })
     }
 
     #[partial]
@@ -59,7 +60,7 @@ impl File {
     {
         let len = bytes.len();
         let start: *const u8 = io::start_for(bytes.as_ptr(), len);
-        io::decode(unsafe { intrinsics::write(self.descriptor, start, len) })
+        io::decode(unsafe { sys::raw::write(self.descriptor, start, len) })
     }
 
     #[partial]
@@ -80,7 +81,7 @@ impl File {
     {
         let start = status.as_mut_ptr();
 
-        io::decode(unsafe { intrinsics::fstat(self.descriptor, start) })
+        io::decode(unsafe { sys::raw::fstat(self.descriptor, start) })
     }
 
     #[partial]
@@ -95,7 +96,7 @@ impl File {
     {
         let descriptor = self.descriptor;
         intrinsics::forget(self);
-        io::decode(unsafe { intrinsics::close(descriptor) })
+        io::decode(unsafe { sys::raw::close(descriptor) })
     }
 }
 
@@ -112,7 +113,7 @@ pub(super) fn open_with(path: &[u8], flags: u32, mode: u32) -> Result<File, Errn
 {
     let len = path.len();
     let start = path.as_ptr();
-    let answer = unsafe { intrinsics::openat(AT_FDCWD, start, flags, mode, len) };
+    let answer = unsafe { sys::raw::openat(AT_FDCWD, start, flags, mode, len) };
     if answer < 0 {
         return Err(errno(answer));
     }

@@ -18,7 +18,7 @@ use crate::fs::{AsPath, Metadata, metadata};
 use crate::ffi::{OsString, RefOsStr};
 use crate::io::{self, Error, ErrorKind};
 use crate::os::fd::checked;
-use crate::os::linux;
+use crate::sys;
 use crate::path::{PathBuf, RefPath};
 use crate::vec::Vec;
 
@@ -31,7 +31,7 @@ const TOO_MANY_LINKS: i32 = 40;
 #[unconfined]
 pub fn hard_link<P: AsPath + Drop, Q: AsPath + Drop>(original: P, link: Q) -> io::Result<()> {
     let (original, link) = (to_string(original)?, to_string(link)?);
-    to_unit(linux::linkat(AT_FDCWD, original.as_slice(), AT_FDCWD, link.as_slice(), 0))
+    to_unit(sys::linkat(AT_FDCWD, original.as_slice(), AT_FDCWD, link.as_slice(), 0))
 }
 
 #[partial]
@@ -39,7 +39,7 @@ pub fn hard_link<P: AsPath + Drop, Q: AsPath + Drop>(original: P, link: Q) -> io
 #[unconfined]
 pub fn symlink<P: AsPath + Drop, Q: AsPath + Drop>(original: P, link: Q) -> io::Result<()> {
     let (original, link) = (to_string(original)?, to_string(link)?);
-    to_unit(linux::symlink(original.as_slice(), link.as_slice()))
+    to_unit(sys::symlink(original.as_slice(), link.as_slice()))
 }
 
 #[partial]
@@ -47,14 +47,14 @@ pub fn symlink<P: AsPath + Drop, Q: AsPath + Drop>(original: P, link: Q) -> io::
 #[unconfined]
 pub fn read_link<P: AsPath + Drop>(path: P) -> io::Result<PathBuf> {
     let (path, mut usual) = (to_string(path)?, [0; USUAL_PATH_BYTES as usize]);
-    let count = checked(linux::readlink(path.as_slice(), &mut usual, USUAL_PATH_BYTES))?;
+    let count = checked(sys::readlink(path.as_slice(), &mut usual, USUAL_PATH_BYTES))?;
     if count < usual.len() {
         return Ok(PathBuf::from(RefOsStr::from_bytes(usual.split_at(count).0)));
     }
 
     // Linux cuts a target that doesn't fit.
     let mut longest = [0; PATH_BYTES as usize];
-    let count = checked(linux::readlink(path.as_slice(), &mut longest, PATH_BYTES))?;
+    let count = checked(sys::readlink(path.as_slice(), &mut longest, PATH_BYTES))?;
     Ok(PathBuf::from(RefOsStr::from_bytes(start_of(&longest, count))))
 }
 
@@ -68,7 +68,7 @@ pub fn symlink_metadata<P: AsPath + Drop>(path: P) -> io::Result<Metadata> {
         return extended::described(answer);
     }
     let mut status = [0; STATUS_BYTES];
-    to_unit(linux::lstat(path.as_slice(), &mut status))?;
+    to_unit(sys::lstat(path.as_slice(), &mut status))?;
     Ok(Metadata::of(&status))
 }
 

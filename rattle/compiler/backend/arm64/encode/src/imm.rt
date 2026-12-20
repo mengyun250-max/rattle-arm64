@@ -1,0 +1,394 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Constants and their fields: which values an instruction can hold, as the field it holds them in, and
+//! what to do with the rest. Logical immediates, the MOVZ, MOVN and MOVK sequence of any constant, ADD
+//! and SUB constants, branch and ADR distances, load and store offsets, and FMOV constants.
+
+use crate::data::{Logic, Wide, logic_imm, move_wide};
+use crate::memory::{Bytes, scale};
+use crate::{Size, ZR, field};
+
+// ---- Bits
+
+/// All ones in the low `bits` bits, where 1 ≤ bits ≤ 64.
+pub fn ones(bits: u32) -> u64 {
+    if bits >= 64 { !0 } else { (1 << bits) - 1 }
+}
+
+/// The same for 0 ≤ bits < 64.
+pub fn low(bits: u32) -> u64 {
+    (1 << bits) - 1
+}
+
+/// The low `e` bits of x, rotated right by r, where r < e ≤ 64.
+pub fn rotate(x: u64, e: u32, r: u32) -> u64 {
+    let m = ones(e);
+    if r == 0 {
+        return x & m;
+    }
+    ((x & m) >> r | x << (e - r)) & m
+}
+
+// ---- Logical immediates
+
+/// The N:immr:imms field of a logical immediate, if `value` has one at that size. On W it is below 2^32.
+/// The field is canonical: immr is below the element.
+pub fn bitmask(value: u64, s: Size) -> Option<u32> {
+    let mut v = value;
+    if s == Size::W {
+        if v >> 32 != 0 {
+            return None;
+        }
+        v = v | v << 32;
+    }
+    if v == 0 || v == !0 {
+        return None;
+    }
+    // The smallest element whose copies make v.
+    let mut e: u32 = 64;
+    while e > 2 {
+        let half = e / 2;
+        if v.rotate_right(half) != v {
+            break;
+        }
+        e = half;
+    }
+    let elem = v & ones(e);
+    let count = elem.count_ones();
+    let r = if (elem & 1) == 0 {
+        // One run, not wrapped, from bit t.
+        let t = elem.trailing_zeros();
+        if elem >> t != ones(count) {
+            return None;
+        }
+        // It is the run at 0 rotated right by e - t; t ≥ 1, since bit 0 is clear.
+        e - t
+    } else {
+        // A run that may wrap: its low part has `start` ones, and the zeros are contiguous.
+        let start = (!elem).trailing_zeros();
+        let zeros = !elem & ones(e);
+        if zeros >> start != ones(e - count) {
+            return None;
+        }
+        count - start
+    };
+    let n = if e == 64 { 1 } else { 0 };
+    let prefix = !((e << 1) - 1) & 0x3F;
+    let imms = prefix | (count - 1);
+    Some(n << 12 | r << 6 | imms)
+}
+
+/// The value of an N:immr:imms field, if it is one at that size, as the processor reads it: immr's bits
+/// above the element are ignored.
+pub fn bitmask_value(imm: u32, s: Size) -> Option<u64> {
+    let n = field(imm >> 12, 1);
+    let immr = field(imm >> 6, 6);
+    let imms = field(imm, 6);
+    if s == Size::W && n == 1 {
+        return None;
+    }
+    let combined = n << 6 | (!imms & 0x3F);
+    if combined == 0 {
+        return None;
+    }
+    let len = 31 - combined.leading_zeros();
+    if len == 0 {
+        return None;
+    }
+    let e = 1 << len;
+    let levels = e - 1;
+    let count = imms & levels;
+    if count == levels {
+        return None;
+    }
+    let elem = rotate(ones(count + 1), e, immr & levels);
+    let mut v = elem;
+    let mut k = e;
+    while k < 64 {
+        v = v | v << k;
+        k = k * 2;
+    }
+    if s == Size::W {
+        v = v & ones(32);
+    }
+    Some(v)
+}
+
+// ---- ADD and SUB
+
+/// The sh:imm12 field of an ADD or SUB constant: below 2^12, or a multiple of 2^12 below 2^24.
+pub fn arith(value: u64) -> Option<u32> {
+    if value < 0x1000 {
+        return Some(value as u32);
+    }
+    if (value & 0xFFF) == 0 && value < 0x100_0000 {
+        return Some(0x1000 | (value >> 12) as u32);
+    }
+    None
+}
+
+/// A constant below 2^24 as two ADD or SUB fields: the high part, shifted, and then the low.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Split {
+    pub high: u32,
+    pub low: u32,
+}
+
+pub fn split_arith(value: u64) -> Option<Split> {
+    if value >= 0x100_0000 {
+        return None;
+    }
+    Some(Split {
+        high: 0x1000 | (value >> 12) as u32,
+        low: (value & 0xFFF) as u32,
+    })
+}
+
+// ---- Constants in a register
+
+/// One MOVZ, MOVN or MOVK.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct WideMove {
+    pub op: Wide,
+    pub hw: u32,
+    pub imm16: u32,
+}
+
+/// Up to four, in order: the first is MOVZ or MOVN, and the rest MOVK.
+#[derive(Clone, Copy)]
+pub struct Moves {
+    pub count: usize,
+    pub moves: [WideMove; 4],
+}
+
+/// No constant takes more words than this.
+pub const MAX_MATERIALIZE: usize = 4;
+
+/// The 16 bits of `value` at `hw`.
+pub fn half(value: u64, hw: u32) -> u32 {
+    ((value >> (hw * 16)) & 0xFFFF) as u32
+}
+
+/// The shortest MOVZ or MOVN start and the MOVKs after it that make `value`, which is below 2^32 on W.
+pub fn wide_moves(value: u64, s: Size) -> Moves {
+    let halves = if s == Size::X { 4 } else { 2 };
+    let mut zeros: u32 = 0;
+    let mut all_ones: u32 = 0;
+    let mut hw: u32 = 0;
+    while hw < halves {
+        let h = half(value, hw);
+        if h == 0 {
+            zeros += 1;
+        }
+        if h == 0xFFFF {
+            all_ones += 1;
+        }
+        hw += 1;
+    }
+    // MOVN starts from all ones and MOVZ from zeros; skip what the start already has.
+    let inverted = all_ones > zeros;
+    let skip = if inverted { 0xFFFF } else { 0 };
+    let none = WideMove {
+        op: Wide::Movk,
+        hw: 0,
+        imm16: 0,
+    };
+    let mut out = Moves {
+        count: 0,
+        moves: [none; 4],
+    };
+    hw = 0;
+    while hw < halves {
+        let h = half(value, hw);
+        if h != skip {
+            if out.count == 0 {
+                out.moves[0] = WideMove {
+                    op: if inverted { Wide::Movn } else { Wide::Movz },
+                    hw,
+                    imm16: if inverted { !h & 0xFFFF } else { h },
+                };
+            } else {
+                out.moves[out.count] = WideMove {
+                    op: Wide::Movk,
+                    hw,
+                    imm16: h,
+                };
+            }
+            out.count = out.count + 1;
+        }
+        hw += 1;
+    }
+    if out.count == 0 {
+        // All zeros or all ones.
+        out.moves[0] = WideMove {
+            op: if inverted { Wide::Movn } else { Wide::Movz },
+            hw: 0,
+            imm16: 0,
+        };
+        out.count = 1;
+    }
+    out
+}
+
+/// Writes the words that put `value` in rd (not 31) at `at`, where MAX_MATERIALIZE words are free, and
+/// answers their end: one ORR where a bitmask fits and the moves would take more, else the moves.
+pub fn materialize(rd: u32, value: u64, s: Size, out: &mut [u32], at: usize) -> usize {
+    let moves = wide_moves(value, s);
+    if moves.count > 1 {
+        if let Some(mask) = bitmask(value, s) {
+            out[at] = logic_imm(s, Logic::Orr, rd, ZR, mask);
+            return at + 1;
+        }
+    }
+    let mut i = 0;
+    while i < moves.count {
+        let m = moves.moves[i];
+        out[at + i] = move_wide(s, m.op, rd, m.hw, m.imm16);
+        i = i + 1;
+    }
+    at + moves.count
+}
+
+// ---- Distances
+
+/// Whether a signed value fits in `bits` bits, where 1 ≤ bits ≤ 63.
+pub fn fits_signed(value: i64, bits: u32) -> bool {
+    let limit = (1u64 << (bits - 1)) as i64;
+    -limit <= value && value < limit
+}
+
+/// The low `bits` bits of a signed value that fits, where 1 ≤ bits ≤ 32.
+pub fn signed_field(value: i64, bits: u32) -> u32 {
+    (value.cast_unsigned() & ones(bits)) as u32
+}
+
+/// A byte distance that is a multiple of 4, as a signed count of words in `bits` bits.
+fn words(offset: i64, bits: u32) -> Option<u32> {
+    if (offset.cast_unsigned() & 3) != 0 {
+        return None;
+    }
+    let count = offset / 4;
+    if !fits_signed(count, bits) {
+        return None;
+    }
+    Some(signed_field(count, bits))
+}
+
+/// B and BL: ±128 MiB.
+pub fn branch26(offset: i64) -> Option<u32> {
+    words(offset, 26)
+}
+
+/// B.cond, CBZ, CBNZ and LDR of a literal: ±1 MiB.
+pub fn branch19(offset: i64) -> Option<u32> {
+    words(offset, 19)
+}
+
+/// TBZ and TBNZ: ±32 KiB.
+pub fn branch14(offset: i64) -> Option<u32> {
+    words(offset, 14)
+}
+
+/// ADR: ±1 MiB, in bytes.
+pub fn adr(offset: i64) -> Option<u32> {
+    if !fits_signed(offset, 21) {
+        return None;
+    }
+    Some(signed_field(offset, 21))
+}
+
+/// ADRP at `from` to the page of `to`: ±4 GiB, in pages of 4 KiB whatever the system's pages are.
+/// Both addresses are below 2^62.
+pub fn adrp(from: u64, to: u64) -> Option<u32> {
+    let here = (from >> 12) as i64;
+    let there = (to >> 12) as i64;
+    let pages = there - here;
+    if !fits_signed(pages, 21) {
+        return None;
+    }
+    Some(signed_field(pages, 21))
+}
+
+// ---- Load and store offsets
+
+/// Which load or store form reaches base + offset, with its field.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Offset {
+    /// LDR and STR: the offset counted in the access's bytes, below 4096.
+    Scaled { imm12: u32 },
+    /// LDUR and STUR: the offset in bytes, within ±256.
+    Unscaled { imm9: u32 },
+    /// Neither: the offset goes to a register, for `memory::load_store_reg`.
+    Register,
+}
+
+/// The scaled form where the offset is a multiple of the bytes below 4096 of them, else the unscaled
+/// one within ±256, else a register. clang chooses the same.
+pub fn offset_form(offset: i64, b: Bytes) -> Offset {
+    let sc = scale(b);
+    if offset >= 0 {
+        let distance = offset.cast_unsigned();
+        if (distance & low(sc)) == 0 && distance >> sc < 4096 {
+            return Offset::Scaled {
+                imm12: (distance >> sc) as u32,
+            };
+        }
+    }
+    if fits_signed(offset, 9) {
+        return Offset::Unscaled {
+            imm9: signed_field(offset, 9),
+        };
+    }
+    Offset::Register
+}
+
+/// The imm7 field of LDP or STP at `offset`: a multiple of one register's bytes, within ±64 of them.
+pub fn pair(offset: i64, b: Bytes) -> Option<u32> {
+    let sc = scale(b);
+    if (offset.cast_unsigned() & low(sc)) != 0 {
+        return None;
+    }
+    // The offset is a multiple, so the quotient is exact.
+    let count = offset / ((1u64 << sc) as i64);
+    if !fits_signed(count, 7) {
+        return None;
+    }
+    Some(signed_field(count, 7))
+}
+
+// ---- FMOV constants
+
+/// The imm8 of FMOV (scalar, immediate) for a double's bits: ±(16 to 31)/16 × 2^(-3 to 4).
+pub fn float8(bits: u64) -> Option<u32> {
+    // The low 48 bits of the fraction are 0.
+    if (bits & ones(48)) != 0 {
+        return None;
+    }
+    let sign = (bits >> 63) as u32;
+    let exponent = ((bits >> 52) & 0x7FF) as u32;
+    let fraction = ((bits >> 48) & 0xF) as u32;
+    // The exponent is 1023 - 3 to 1023 + 4, that is 0x3FC to 0x403.
+    if exponent < 0x3FC || exponent > 0x403 {
+        return None;
+    }
+    // imm8 is sign:b:c:d:fraction, and the exponent NOT(b), then b eight times, then c:d; so b:c:d is
+    // (exponent - 0x3FC + 4) mod 8.
+    let low3 = (exponent - 0x3FC + 4) & 7;
+    Some(sign << 7 | low3 << 4 | fraction)
+}
+
+/// The same for a float's bits.
+pub fn float8_single(bits: u32) -> Option<u32> {
+    if (bits & 0x7FFFF) != 0 {
+        return None;
+    }
+    let sign = bits >> 31;
+    let exponent = (bits >> 23) & 0xFF;
+    let fraction = (bits >> 19) & 0xF;
+    if exponent < 0x7C || exponent > 0x83 {
+        return None;
+    }
+    let low3 = (exponent - 0x7C + 4) & 7;
+    Some(sign << 7 | low3 << 4 | fraction)
+}

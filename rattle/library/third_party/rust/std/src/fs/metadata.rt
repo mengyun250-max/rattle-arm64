@@ -4,7 +4,7 @@ use crate::fs::file::AT_FDCWD;
 use crate::fs::path::Terminated;
 use crate::fs::status::STATUS_BYTES;
 use crate::fs::{AsPath, File, Metadata, extended};
-use crate::intrinsics;
+use crate::sys;
 use crate::io::{self, Errno};
 
 /// Follows symbolic links.
@@ -64,7 +64,7 @@ impl File {
         let len = path.len();
         let start = path.as_ptr();
         let buffer = status.as_mut_ptr();
-        unsafe { intrinsics::newfstatat(AT_FDCWD, start, buffer, 0, len) }
+        unsafe { sys::raw::newfstatat(AT_FDCWD, start, buffer, 0, len) }
     }
 }
 

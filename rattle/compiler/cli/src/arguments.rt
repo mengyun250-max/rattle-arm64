@@ -3,8 +3,9 @@
 
 //! The command line.
 
-use driver::Tests;
+use driver::{Session, Tests};
 use limits::{CompilationConfig, EffortConfig};
+use resolve::BuildTarget;
 use runtime::RuntimeConfig;
 
 pub const USAGE: &str = "\
@@ -51,6 +52,10 @@ options:
   --edition CRATE/YEAR      the edition of that crate's `.rs` files; before 2024, some temporaries
                             end later, and nothing else changes
   --env CRATE/NAME=VALUE    what `env!(\"NAME\")` gives in that crate
+  --target NAME             x86_64-linux or aarch64-macos (default: the host). Each crate has to
+                            support it, and `cfg(target_arch)`, `cfg(target_os)` and
+                            `cfg(target_vendor)` follow it. A step that writes code also needs
+                            this compiler's assembler to encode it
   --interface FILE          the interface of a dependency
   --codegen-interface FILE  the codegen interface of a dependency
   --codegen-output FILE     where the interface step also writes the codegen interface
@@ -136,6 +141,11 @@ limits of the interpreter; the last three also hold for constants:
 options of link and verdict:
   --stack-size BYTES   the stack size to use when `ulimit -s` is too large (default: 8 MiB)
   --table-space BYTES  room for the tables that generic code builds (default: 256 MiB)
+
+options of link for aarch64-macos:
+  --executable          write the signed executable, which loads libSystem, in place of the
+                        Mach-O object that `ld` would link
+  --native-object FILE  with --executable, a Mach-O object to link in, such as the C shim's
 
 option of theorem, and of verdict with no --image:
   --processor NAME  x86-64-v3 (default) or x86-64-v4+vbmi2+vnni+vpopcntdq, which needs VBMI
@@ -229,9 +239,15 @@ pub struct Arguments<'a> {
     search_depth: u32,
     effort: EffortConfig,
     pub tests: Tests,
+    /// What the crates are built for: the given one, or else the host.
+    pub target: BuildTarget,
+    given_target: Option<BuildTarget>,
     pub if_io_tests: Vec<&'a str>,
     pub threads: Option<usize>,
     pub seed: Option<u64>,
+    /// For aarch64-macos, link writes the executable itself, with these objects.
+    pub writes_executable: bool,
+    pub native_objects: Vec<&'a str>,
 }
 
 impl<'a> Arguments<'a> {
@@ -285,9 +301,13 @@ impl<'a> Arguments<'a> {
             search_depth: limits::DEFAULT_SEARCH_DEPTH,
             effort: EffortConfig::default(),
             tests: Tests::Erased,
+            target: BuildTarget::X64Linux,
+            given_target: None,
             if_io_tests: Vec::new(),
             threads: None,
             seed: None,
+            writes_executable: false,
+            native_objects: Vec::new(),
         };
 
         let mut allows_unproved = false;
@@ -323,6 +343,8 @@ impl<'a> Arguments<'a> {
                 arguments.skips_callees = true;
             } else if word.as_str() == "--no-fallback" {
                 arguments.refuses_fallback = true;
+            } else if word.as_str() == "--executable" {
+                arguments.writes_executable = true;
             } else if let Some(value) = words.next() {
                 arguments.set(word.as_str(), value.as_str())?;
             } else {
@@ -333,6 +355,11 @@ impl<'a> Arguments<'a> {
         if arguments.crate_name.is_empty() || arguments.output.is_empty() {
             return Err(String::from("error: `--crate-name` and `--output` are required"));
         }
+        arguments.target = match arguments.given_target {
+            Some(target) => target,
+            None => host_target()?,
+        };
+        arguments.check_target()?;
         if arguments.profile.is_some() && !matches!(arguments.level(), Level::O3) {
             return Err(String::from("error: only -O3 takes a `--profile`"));
         }
@@ -349,6 +376,7 @@ impl<'a> Arguments<'a> {
             return Err(String::from("error: only `interpret` takes `--seed`"));
         }
         arguments.check_image()?;
+        arguments.check_executable()?;
         arguments.check_processor()?;
         arguments.check_mir()?;
         if arguments.is_trial && !matches!(arguments.step, Step::Theorem) {
@@ -483,6 +511,17 @@ impl<'a> Arguments<'a> {
         Ok(())
     }
 
+    /// Only a step that writes code needs the assembler. The others serve any target.
+    fn check_target(&self) -> Result<(), String> {
+        if writes_code(self.step, self.writes_mir) && !Session::can_encode(self.target) {
+            return Err(format!(
+                "error: this compiler's assembler can't write code for `{}`",
+                self.target.name()
+            ));
+        }
+        Ok(())
+    }
+
     fn check_image(&self) -> Result<(), String> {
         if self.image.is_some() && !matches!(self.step, Step::Link | Step::Verdict) {
             return Err(String::from("error: only `link` and `verdict` take an `--image`"));
@@ -493,6 +532,22 @@ impl<'a> Arguments<'a> {
             return Err(String::from(
                 "error: only a verdict with an `--image` takes an `--axiom` for foreign code",
             ));
+        }
+        Ok(())
+    }
+
+    fn check_executable(&self) -> Result<(), String> {
+        let is_mach_link = matches!(self.step, Step::Link) && self.target == BuildTarget::Arm64Macos;
+        if (self.writes_executable || !self.native_objects.is_empty()) && !is_mach_link {
+            return Err(String::from(
+                "error: only `link` for aarch64-macos takes `--executable` or `--native-object`",
+            ));
+        }
+        if !self.native_objects.is_empty() && !self.writes_executable {
+            return Err(String::from("error: `--native-object` needs `--executable`"));
+        }
+        if self.writes_executable && self.image.is_some() {
+            return Err(String::from("error: `--executable` takes no `--image`"));
         }
         Ok(())
     }
@@ -510,6 +565,7 @@ impl<'a> Arguments<'a> {
             || has_name(&self.contracts, path)
             || has_name(&self.records, path)
             || has_name(&self.bodies, path)
+            || has_name(&self.native_objects, path)
             || matches!(self.image, Some(it) if it == path)
             || matches!(self.logic_hashes, Some(it) if it == path)
             || matches!(self.profile, Some(it) if it == path)
@@ -586,6 +642,7 @@ impl<'a> Arguments<'a> {
             "--no-debug-assertions" => self.without_debug_assertions.push(parse_name(value)?),
             "--edition" => self.editions.push(parse_edition(value)?),
             "--env" => self.variables.push(parse_variable(value)?),
+            "--target" => self.given_target = Some(parse_target(value)?),
             "--output" => self.output = value,
             "--interface" => self.interfaces.push(value),
             "--codegen-interface" => self.codegen_interfaces.push(value),
@@ -595,6 +652,7 @@ impl<'a> Arguments<'a> {
             "--codegen-output" => return Err(format!("error: {value} doesn't end in `.rtc`")),
             "--if-io-tests" => self.if_io_tests.push(value),
             "--image" => self.image = Some(value),
+            "--native-object" => self.native_objects.push(value),
             "--axiom" if value.contains(".") => self.logic_axioms.push(value),
             "--axiom" => self.axioms.push(value),
             "--logic" => self.logic.push(value),
@@ -676,6 +734,27 @@ fn writes_unproved(step: Step) -> bool {
         | Step::Theorem
         | Step::Typing
         | Step::Verdict
+        | Step::TestList => false,
+    }
+}
+
+/// Whether the step writes machine code, which only the target's assembler can encode.
+fn writes_code(step: Step, writes_mir: bool) -> bool {
+    match step {
+        Step::Build | Step::Object | Step::Imports | Step::Link => true,
+        Step::Verdict => !writes_mir,
+        Step::Interface
+        | Step::CodegenInterface
+        | Step::Shims
+        | Step::Mir
+        | Step::Bodies
+        | Step::Export
+        | Step::Interpret
+        | Step::Expand
+        | Step::Logic
+        | Step::Contracts
+        | Step::Theorem
+        | Step::Typing
         | Step::TestList => false,
     }
 }
@@ -821,6 +900,22 @@ fn parse_stack_size(word: &str) -> Result<u64, String> {
         return Err(format!("error: `--stack-size` can be at most {most} bytes"));
     }
     Ok(size)
+}
+
+fn parse_target(word: &str) -> Result<BuildTarget, String> {
+    match BuildTarget::named(word) {
+        Some(target) => Ok(target),
+        None => Err(format!("error: unknown target `{word}`")),
+    }
+}
+
+/// What this compiler runs on, as its own `std` was built for.
+fn host_target() -> Result<BuildTarget, String> {
+    let name = format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS);
+    match BuildTarget::named(name.as_str()) {
+        Some(target) => Ok(target),
+        None => Err(format!("error: the host `{name}` isn't a target, so give `--target`")),
+    }
 }
 
 /// Whether it has AVX-512.

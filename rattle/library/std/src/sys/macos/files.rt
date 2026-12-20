@@ -1,0 +1,559 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! aarch64-macos, the rest of `fs` and `io`: the file calls after P5.2's (open, stat, directories),
+//! vectored and positioned IO, seeking, syncing, locks, links, permissions, owners, times, renames, terminals
+//! and descriptor copies, made with libSystem. Where Linux's and Darwin's numbers differ (AT_ flags,
+//! SEEK_DATA/SEEK_HOLE, UTIME_NOW/UTIME_OMIT, F_DUPFD_CLOEXEC, renameat2's flags), they are converted here,
+//! as the shim converted them.
+
+use super::{L_EFAULT, L_EINVAL, answer, at};
+use crate::sys::darwin;
+
+const L_ENOSYS: isize = 38;
+const L_ENAMETOOLONG: isize = 36;
+const L_EOPNOTSUPP: isize = 95;
+
+const L_AT_SYMLINK_NOFOLLOW: u32 = 0x100;
+const L_AT_REMOVEDIR: u32 = 0x200;
+const L_AT_SYMLINK_FOLLOW: u32 = 0x400;
+const L_AT_EMPTY_PATH: u32 = 0x1000;
+const L_F_DUPFD_CLOEXEC: u32 = 1030;
+const L_UTIME_NOW: u64 = 0x3fff_ffff;
+const L_UTIME_OMIT: u64 = 0x3fff_fffe;
+const L_RENAME_NOREPLACE: u32 = 1;
+const L_RENAME_EXCHANGE: u32 = 2;
+const L_RWF_HIPRI: u32 = 1;
+const L_RWF_DSYNC: u32 = 2;
+const L_RWF_SYNC: u32 = 4;
+const L_RWF_APPEND: u32 = 0x10;
+
+const AT_REMOVEDIR: i32 = 0x80;
+const AT_SYMLINK_FOLLOW: i32 = 0x40;
+const F_DUPFD_CLOEXEC: i32 = 67;
+const F_FULLFSYNC: i32 = 51;
+const SEEK_HOLE: u32 = 3;
+const SEEK_DATA: u32 = 4;
+const UTIME_NOW: i64 = -1;
+const UTIME_OMIT: i64 = -2;
+const RENAME_SWAP: u32 = 0x2;
+const RENAME_EXCL: u32 = 0x4;
+const IOV_MAX: usize = 1024;
+/// `struct termios` on arm64: four `tcflag_t`s (u64), 20 control characters, two speeds.
+const TERMIOS_BYTES: usize = 72;
+
+unsafe extern "C" {
+    #[partial]
+    fn readv(file: i32, buffers: *const u8, count: i32) -> isize;
+    #[partial]
+    fn writev(file: i32, buffers: *const u8, count: i32) -> isize;
+    #[partial]
+    fn preadv(file: i32, buffers: *const u8, count: i32, offset: i64) -> isize;
+    #[partial]
+    fn pwritev(file: i32, buffers: *const u8, count: i32, offset: i64) -> isize;
+    #[partial]
+    fn pread(file: i32, buffer: *mut u8, size: usize, offset: i64) -> isize;
+    #[partial]
+    fn pwrite(file: i32, bytes: *const u8, size: usize, offset: i64) -> isize;
+    #[partial]
+    #[link_name = "fsync"]
+    fn darwin_fsync(file: i32) -> i32;
+    #[partial]
+    #[link_name = "ftruncate"]
+    fn darwin_ftruncate(file: i32, size: i64) -> i32;
+    #[partial]
+    #[link_name = "mkdirat"]
+    fn darwin_mkdirat(directory: i32, path: *const u8, mode: u32) -> i32;
+    #[partial]
+    #[link_name = "unlinkat"]
+    fn darwin_unlinkat(directory: i32, path: *const u8, flags: i32) -> i32;
+    #[partial]
+    fn renameat(from_directory: i32, from: *const u8, to_directory: i32, to: *const u8) -> i32;
+    #[partial]
+    fn renameatx_np(from_directory: i32, from: *const u8, to_directory: i32, to: *const u8, flags: u32) -> i32;
+    #[partial]
+    #[link_name = "mkdir"]
+    fn darwin_mkdir(path: *const u8, mode: u32) -> i32;
+    #[partial]
+    #[link_name = "rmdir"]
+    fn darwin_rmdir(path: *const u8) -> i32;
+    #[partial]
+    #[link_name = "symlink"]
+    fn darwin_symlink(target: *const u8, path: *const u8) -> i32;
+    #[partial]
+    #[link_name = "linkat"]
+    fn darwin_linkat(from_directory: i32, from: *const u8, to_directory: i32, to: *const u8, flags: i32) -> i32;
+    #[partial]
+    #[link_name = "readlink"]
+    fn darwin_readlink(path: *const u8, buffer: *mut u8, size: usize) -> isize;
+
+    /// The executable's path as the process was started with it (dyld's), which may be relative or a link.
+    #[partial]
+    #[link_name = "_NSGetExecutablePath"]
+    fn executable_path(buffer: *mut u8, size: *mut u32) -> i32;
+
+    #[partial]
+    #[link_name = "realpath"]
+    fn darwin_realpath(path: *const u8, resolved: *mut u8) -> *mut u8;
+    #[partial]
+    #[link_name = "chmod"]
+    fn darwin_chmod(path: *const u8, mode: u32) -> i32;
+    #[partial]
+    #[link_name = "fchmod"]
+    fn darwin_fchmod(file: i32, mode: u32) -> i32;
+    #[partial]
+    #[link_name = "chown"]
+    fn darwin_chown(path: *const u8, user: u32, group: u32) -> i32;
+    #[partial]
+    #[link_name = "lchown"]
+    fn darwin_lchown(path: *const u8, user: u32, group: u32) -> i32;
+    #[partial]
+    #[link_name = "fchown"]
+    fn darwin_fchown(file: i32, user: u32, group: u32) -> i32;
+    #[partial]
+    #[link_name = "utimensat"]
+    fn darwin_utimensat(directory: i32, path: *const u8, times: *const darwin::Timespec, flags: i32) -> i32;
+    #[partial]
+    fn futimens(file: i32, times: *const darwin::Timespec) -> i32;
+    #[partial]
+    #[link_name = "flock"]
+    fn darwin_flock(file: i32, operation: i32) -> i32;
+    #[partial]
+    fn tcgetattr(file: i32, settings: *mut u8) -> i32;
+}
+
+/// Linux's `lseek` origin: 0 to 2 are the same, DATA (3) and HOLE (4) are the other way round.
+fn origin(linux: u32) -> Option<i32> {
+    match linux {
+        0 | 1 | 2 => Some(linux as i32),
+        3 => Some(SEEK_DATA as i32),
+        4 => Some(SEEK_HOLE as i32),
+        _ => None,
+    }
+}
+
+/// Linux's AT_SYMLINK_NOFOLLOW as Darwin's.
+fn nofollow(linux: u32) -> i32 {
+    if linux & L_AT_SYMLINK_NOFOLLOW != 0 { darwin::AT_SYMLINK_NOFOLLOW } else { 0 }
+}
+
+/// Both a full sync, as Rust's std does it on macOS: F_FULLFSYNC asks the drive to write its cache too, which
+/// a plain fsync on Darwin doesn't. A file system that refuses it gets fsync.
+#[partial]
+fn full_sync(file: i32) -> isize {
+    if unsafe { darwin::fcntl_set(file, F_FULLFSYNC, (), 0) } == 0 {
+        return 0;
+    }
+    answer(unsafe { darwin_fsync(file) } as isize)
+}
+
+/// The calls of `intrinsics`, with raw pointers and sizes. A path ends with its zero.
+pub(crate) mod raw {
+    use super::{IOV_MAX, L_EINVAL, L_EOPNOTSUPP, L_RENAME_EXCHANGE, L_RENAME_NOREPLACE, L_RWF_APPEND, L_RWF_DSYNC, L_RWF_HIPRI, L_RWF_SYNC};
+    use super::{AT_REMOVEDIR, L_AT_REMOVEDIR, RENAME_EXCL, RENAME_SWAP};
+    use super::{answer, at, full_sync, origin};
+
+    const SEEK_END: i32 = 2;
+    use crate::io::{IoSlice, IoSliceMut};
+    use crate::sys::darwin;
+
+    /// An `IoSlice` is a `struct iovec` on both, so the list passes as it is.
+    #[partial]
+    fn count(count: usize) -> Option<i32> {
+        if count > IOV_MAX { None } else { Some(count as i32) }
+    }
+
+    /// Linux answers an empty list with 0 (EBADF for a closed descriptor); Darwin says EINVAL.
+    #[partial]
+    fn empty(file: u32) -> isize {
+        let flags = unsafe { darwin::fcntl_get(file as i32, darwin::F_GETFD) };
+        if flags < 0 { answer(flags as isize) } else { 0 }
+    }
+
+    #[partial]
+    pub(crate) unsafe fn readv(file: u32, buffers: *mut IoSliceMut<'_>, count: usize) -> isize {
+        if count == 0 {
+            return empty(file);
+        }
+        match self::count(count) {
+            Some(n) => answer(unsafe { super::readv(file as i32, buffers as *const u8, n) }),
+            None => -L_EINVAL,
+        }
+    }
+
+    #[partial]
+    pub(crate) unsafe fn writev(file: u32, buffers: *const IoSlice<'_>, count: usize) -> isize {
+        if count == 0 {
+            return empty(file);
+        }
+        match self::count(count) {
+            Some(n) => answer(unsafe { super::writev(file as i32, buffers as *const u8, n) }),
+            None => -L_EINVAL,
+        }
+    }
+
+    #[partial]
+    pub(crate) unsafe fn preadv(file: u32, buffers: *mut IoSliceMut<'_>, count: usize, offset: usize) -> isize {
+        if count == 0 {
+            return empty(file);
+        }
+        match self::count(count) {
+            Some(n) => answer(unsafe { super::preadv(file as i32, buffers as *const u8, n, offset as i64) }),
+            None => -L_EINVAL,
+        }
+    }
+
+    #[partial]
+    pub(crate) unsafe fn pwritev(file: u32, buffers: *const IoSlice<'_>, count: usize, offset: usize) -> isize {
+        if count == 0 {
+            return empty(file);
+        }
+        match self::count(count) {
+            Some(n) => answer(unsafe { super::pwritev(file as i32, buffers as *const u8, n, offset as i64) }),
+            None => -L_EINVAL,
+        }
+    }
+
+    /// Offset -1 means the file's position: readv. Of the flags, only HIPRI, a hint.
+    #[partial]
+    pub(crate) unsafe fn preadv2(file: u32, buffers: *mut IoSliceMut<'_>, count: usize, offset: usize, zero: usize, flags: u32) -> isize {
+        let _ = zero;
+        if flags & !L_RWF_HIPRI != 0 {
+            return -L_EOPNOTSUPP;
+        }
+        if offset as isize == -1 {
+            unsafe { readv(file, buffers, count) }
+        } else {
+            unsafe { preadv(file, buffers, count, offset) }
+        }
+    }
+
+    /// Offset -1 means the file's position: writev. DSYNC and SYNC sync after the write. APPEND writes at the end,
+    /// as O_APPEND would for this one call: from the position (which moves to the end) if the offset is -1,
+    /// else at the end's offset, leaving the position, as Linux does.
+    #[partial]
+    pub(crate) unsafe fn pwritev2(file: u32, buffers: *const IoSlice<'_>, count: usize, offset: usize, zero: usize, flags: u32) -> isize {
+        let _ = zero;
+        if flags & !(L_RWF_HIPRI | L_RWF_DSYNC | L_RWF_SYNC | L_RWF_APPEND) != 0 {
+            return -L_EOPNOTSUPP;
+        }
+        let mut offset = offset;
+        if flags & L_RWF_APPEND != 0 {
+            if offset as isize == -1 {
+                let end = unsafe { darwin::lseek(file as i32, 0, SEEK_END) };
+                if end < 0 {
+                    return answer(end as isize);
+                }
+            } else {
+                let mut found = darwin::NO_STAT;
+                let result = unsafe { darwin::fstat(file as i32, &raw mut found) };
+                if result < 0 {
+                    return answer(result as isize);
+                }
+                offset = found.size as usize;
+            }
+        }
+        let result = if offset as isize == -1 {
+            unsafe { writev(file, buffers, count) }
+        } else {
+            unsafe { pwritev(file, buffers, count, offset) }
+        };
+        if result >= 0 && flags & (L_RWF_DSYNC | L_RWF_SYNC) != 0 {
+            full_sync(file as i32);
+        }
+        result
+    }
+
+    #[partial]
+    pub(crate) unsafe fn fsync(file: u32) -> isize {
+        full_sync(file as i32)
+    }
+
+    #[partial]
+    pub(crate) unsafe fn fdatasync(file: u32) -> isize {
+        full_sync(file as i32)
+    }
+
+    #[partial]
+    pub(crate) unsafe fn ftruncate(file: u32, size: usize) -> isize {
+        answer(unsafe { super::darwin_ftruncate(file as i32, size as i64) } as isize)
+    }
+
+    #[partial]
+    pub(crate) unsafe fn lseek(file: u32, offset: usize, from: u32) -> isize {
+        match origin(from) {
+            Some(it) => answer(unsafe { darwin::lseek(file as i32, offset as i64, it) } as isize),
+            None => -L_EINVAL,
+        }
+    }
+
+    #[partial]
+    pub(crate) unsafe fn pread64(file: u32, buffer: *mut u8, size: usize, offset: usize) -> isize {
+        answer(unsafe { super::pread(file as i32, buffer, size, offset as i64) })
+    }
+
+    #[partial]
+    pub(crate) unsafe fn pwrite64(file: u32, bytes: *const u8, size: usize, offset: usize) -> isize {
+        answer(unsafe { super::pwrite(file as i32, bytes, size, offset as i64) })
+    }
+
+    #[partial]
+    pub(crate) unsafe fn mkdirat(directory: u32, path: *const u8, mode: u32, path_size: usize) -> isize {
+        let _ = path_size;
+        answer(unsafe { super::darwin_mkdirat(at(directory), path, mode & 0o7777) } as isize)
+    }
+
+    #[partial]
+    pub(crate) unsafe fn unlinkat(directory: u32, path: *const u8, flags: u32, path_size: usize) -> isize {
+        let _ = path_size;
+        if flags & !L_AT_REMOVEDIR != 0 {
+            return -L_EINVAL;
+        }
+        let darwin_flags = if flags & L_AT_REMOVEDIR != 0 { AT_REMOVEDIR } else { 0 };
+        answer(unsafe { super::darwin_unlinkat(at(directory), path, darwin_flags) } as isize)
+    }
+
+    /// NOREPLACE is renameatx_np's RENAME_EXCL, EXCHANGE its RENAME_SWAP; WHITEOUT has no equivalent.
+    #[partial]
+    pub(crate) unsafe fn renameat2(from_directory: u32, from: *const u8, to_directory: u32, to: *const u8, flags: u32, from_size: usize, to_size: usize) -> isize {
+        let _ = (from_size, to_size);
+        if flags & !(L_RENAME_NOREPLACE | L_RENAME_EXCHANGE) != 0 || flags == L_RENAME_NOREPLACE | L_RENAME_EXCHANGE {
+            return -L_EINVAL;
+        }
+        if flags == 0 {
+            return answer(unsafe { super::renameat(at(from_directory), from, at(to_directory), to) } as isize);
+        }
+        let darwin_flags = if flags == L_RENAME_NOREPLACE { RENAME_EXCL } else { RENAME_SWAP };
+        answer(unsafe { super::renameatx_np(at(from_directory), from, at(to_directory), to, darwin_flags) } as isize)
+    }
+}
+
+// ---- the calls of `os::linux`, with slices. A path ends with its zero.
+
+#[partial]
+fn path(text: &[u8]) -> Option<*const u8> {
+    if text.is_empty() || text[text.len() - 1] != 0 { None } else { Some(text.as_ptr()) }
+}
+
+#[partial]
+pub(crate) fn fsync(file: u32) -> isize {
+    full_sync(file as i32)
+}
+
+#[partial]
+pub(crate) fn fdatasync(file: u32) -> isize {
+    full_sync(file as i32)
+}
+
+#[partial]
+pub(crate) fn ftruncate(file: u32, size: usize) -> isize {
+    unsafe { raw::ftruncate(file, size) }
+}
+
+#[partial]
+pub(crate) fn lseek(file: u32, offset: usize, from: u32) -> isize {
+    unsafe { raw::lseek(file, offset, from) }
+}
+
+#[partial]
+pub(crate) fn pread64(file: u32, buffer: &mut [u8], offset: usize) -> isize {
+    let size = buffer.len();
+    let start: *mut u8 = crate::io::start_for(buffer.as_mut_ptr(), size);
+    unsafe { raw::pread64(file, start, size, offset) }
+}
+
+#[partial]
+pub(crate) fn pwrite64(file: u32, bytes: &[u8], offset: usize) -> isize {
+    let size = bytes.len();
+    let start: *const u8 = crate::io::start_for(bytes.as_ptr(), size);
+    unsafe { raw::pwrite64(file, start, size, offset) }
+}
+
+#[partial]
+pub(crate) fn mkdir(path_text: &[u8], mode: u32) -> isize {
+    match path(path_text) {
+        Some(it) => answer(unsafe { darwin_mkdir(it, mode & 0o7777) } as isize),
+        None => -L_EFAULT,
+    }
+}
+
+#[partial]
+pub(crate) fn rmdir(path_text: &[u8]) -> isize {
+    match path(path_text) {
+        Some(it) => answer(unsafe { darwin_rmdir(it) } as isize),
+        None => -L_EFAULT,
+    }
+}
+
+#[partial]
+pub(crate) fn unlinkat(directory: u32, path_text: &[u8], flags: u32) -> isize {
+    match path(path_text) {
+        Some(it) => unsafe { raw::unlinkat(directory, it, flags, path_text.len()) },
+        None => -L_EFAULT,
+    }
+}
+
+#[partial]
+pub(crate) fn symlink(target: &[u8], link: &[u8]) -> isize {
+    match (path(target), path(link)) {
+        (Some(from), Some(to)) => answer(unsafe { darwin_symlink(from, to) } as isize),
+        _ => -L_EFAULT,
+    }
+}
+
+/// AT_SYMLINK_FOLLOW is Darwin's too; AT_EMPTY_PATH (linking a descriptor) has no equivalent.
+#[partial]
+pub(crate) fn linkat(from_directory: u32, from: &[u8], to_directory: u32, to: &[u8], flags: u32) -> isize {
+    if flags & !L_AT_SYMLINK_FOLLOW != 0 {
+        return if flags & L_AT_EMPTY_PATH != 0 { -L_EOPNOTSUPP } else { -L_EINVAL };
+    }
+    let darwin_flags = if flags & L_AT_SYMLINK_FOLLOW != 0 { AT_SYMLINK_FOLLOW } else { 0 };
+    match (path(from), path(to)) {
+        (Some(a), Some(b)) => answer(unsafe { darwin_linkat(at(from_directory), a, at(to_directory), b, darwin_flags) } as isize),
+        _ => -L_EFAULT,
+    }
+}
+
+/// The link's text, without a zero; its length.
+#[partial]
+pub(crate) fn readlink(path_text: &[u8], buffer: &mut [u8], size: u32) -> isize {
+    let size = if (size as usize) < buffer.len() { size as usize } else { buffer.len() };
+    if path_text == "/proc/self/exe\0".as_bytes() {
+        return executable(buffer, size);
+    }
+    match path(path_text) {
+        Some(it) => answer(unsafe { darwin_readlink(it, buffer.as_mut_ptr(), size) }),
+        None => -L_EFAULT,
+    }
+}
+
+/// Darwin's MAXPATHLEN.
+const PATH_MAX: usize = 1024;
+
+/// Linux's `/proc/self/exe`, a link to the executable, which `env::current_exe` reads (std does so on both).
+/// Darwin has no /proc: this is dyld's path, made absolute and without links, as Rust's std does it on macOS,
+/// cut to `size` bytes, with no zero, as `readlink` answers.
+#[partial]
+fn executable(buffer: &mut [u8], size: usize) -> isize {
+    let mut started = [0u8; PATH_MAX + 1];
+    let mut room: u32 = PATH_MAX as u32;
+    if unsafe { executable_path(started.as_mut_ptr(), &raw mut room) } != 0 {
+        return -L_ENAMETOOLONG;
+    }
+    let mut resolved = [0u8; PATH_MAX + 1];
+    if unsafe { darwin_realpath(started.as_ptr(), resolved.as_mut_ptr()) }.is_null() {
+        return -(darwin::linux_errno(darwin::errno()) as isize);
+    }
+    let mut length = 0;
+    while length < PATH_MAX && resolved[length] != 0 {
+        length += 1;
+    }
+    let mut index = 0;
+    while index < length && index < size {
+        buffer[index] = resolved[index];
+        index += 1;
+    }
+    index as isize
+}
+
+#[partial]
+pub(crate) fn chmod(path_text: &[u8], mode: u32) -> isize {
+    match path(path_text) {
+        Some(it) => answer(unsafe { darwin_chmod(it, mode & 0o7777) } as isize),
+        None => -L_EFAULT,
+    }
+}
+
+#[partial]
+pub(crate) fn fchmod(file: u32, mode: u32) -> isize {
+    answer(unsafe { darwin_fchmod(file as i32, mode & 0o7777) } as isize)
+}
+
+/// An id of -1 (u32::MAX) leaves it as it is, on both.
+#[partial]
+pub(crate) fn chown(path_text: &[u8], user: u32, group: u32) -> isize {
+    match path(path_text) {
+        Some(it) => answer(unsafe { darwin_chown(it, user, group) } as isize),
+        None => -L_EFAULT,
+    }
+}
+
+#[partial]
+pub(crate) fn lchown(path_text: &[u8], user: u32, group: u32) -> isize {
+    match path(path_text) {
+        Some(it) => answer(unsafe { darwin_lchown(it, user, group) } as isize),
+        None => -L_EFAULT,
+    }
+}
+
+#[partial]
+pub(crate) fn fchown(file: u32, user: u32, group: u32) -> isize {
+    answer(unsafe { darwin_fchown(file as i32, user, group) } as isize)
+}
+
+/// Linux's two `timespec`s (32 bytes), with its UTIME_NOW and UTIME_OMIT, as Darwin's. AT_EMPTY_PATH with an
+/// empty path (how std sets a file's times) is `futimens` on the descriptor.
+#[partial]
+pub(crate) fn utimensat(directory: u32, path_text: &[u8], times: Option<&[u8]>, flags: u32) -> isize {
+    if flags & !(L_AT_SYMLINK_NOFOLLOW | L_AT_EMPTY_PATH) != 0 {
+        return -L_EINVAL;
+    }
+    let mut both = [darwin::Timespec { seconds: 0, nanoseconds: UTIME_NOW }, darwin::Timespec { seconds: 0, nanoseconds: UTIME_NOW }];
+    if let Some(bytes) = times {
+        if bytes.len() < 32 {
+            return -L_EFAULT;
+        }
+        let mut index = 0;
+        while index < 2 {
+            let seconds = super::get8(bytes, index * 16);
+            let nanoseconds = super::get8(bytes, index * 16 + 8);
+            both[index].seconds = seconds as i64;
+            both[index].nanoseconds = if nanoseconds == L_UTIME_NOW {
+                UTIME_NOW
+            } else if nanoseconds == L_UTIME_OMIT {
+                UTIME_OMIT
+            } else {
+                nanoseconds as i64
+            };
+            index += 1;
+        }
+    }
+    if flags & L_AT_EMPTY_PATH != 0 && !path_text.is_empty() && path_text[0] == 0 {
+        return answer(unsafe { futimens(directory as i32, both.as_ptr()) } as isize);
+    }
+    match path(path_text) {
+        Some(it) => answer(unsafe { darwin_utimensat(at(directory), it, both.as_ptr(), nofollow(flags)) } as isize),
+        None => -L_EFAULT,
+    }
+}
+
+/// LOCK_SH 1, LOCK_EX 2, LOCK_NB 4 and LOCK_UN 8 are the same.
+#[partial]
+pub(crate) fn flock(file: u32, operation: u32) -> isize {
+    answer(unsafe { darwin_flock(file as i32, operation as i32) } as isize)
+}
+
+/// Darwin's kernel can't copy between files by itself here: Linux's ENOSYS, as from an old kernel, makes std
+/// copy with reads and writes.
+pub(crate) fn copy_file_range(from: u32, from_offset: Option<&mut [u8]>, to: u32, to_offset: Option<&mut [u8]>, size: usize, flags: u32) -> isize {
+    let _ = (from, from_offset, to, to_offset, size, flags);
+    -L_ENOSYS
+}
+
+/// F_DUPFD_CLOEXEC is 1030 on Linux and 67 on Darwin.
+#[partial]
+pub(crate) fn fcntl_dupfd_cloexec(file: u32, command: u32, lowest: u32) -> isize {
+    if command != L_F_DUPFD_CLOEXEC {
+        return -L_EINVAL;
+    }
+    answer(unsafe { darwin::fcntl_set(file as i32, F_DUPFD_CLOEXEC, (), lowest as i32) } as isize)
+}
+
+/// Linux's TCGETS, which std only uses to ask whether the descriptor is a terminal: `tcgetattr`. Darwin's
+/// `struct termios` differs from Linux's, so `settings` is left as it is.
+#[partial]
+pub(crate) fn ioctl_tcgets(file: u32, request: u32, settings: &mut [u8]) -> isize {
+    let _ = (request, settings);
+    let mut darwin_settings = [0u8; TERMIOS_BYTES];
+    answer(unsafe { tcgetattr(file as i32, darwin_settings.as_mut_ptr()) } as isize)
+}

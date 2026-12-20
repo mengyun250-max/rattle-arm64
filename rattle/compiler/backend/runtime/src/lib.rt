@@ -6,8 +6,20 @@
 //!
 //! A routine is called like any function. It uses at most 16 bytes of stack, or a page more to read a
 //! clock. That much is reserved below the stack's limit, so it never overflows.
+//!
+//! `Starter::MacosArm64` gives instead the runtime of `macos_arm64`, for arm64 macOS, whose routines
+//! call C (darwin/shim.c and darwin/threads.c) and keep room for it below each stack's limit.
+//!
+//! Which one a link gets follows the `assembler` crate that the build links, since that is the
+//! session's target (`Instruction::WRITES_A64`): with the A64 one, `unproved_object` gives the macOS
+//! runtime for every starter, as libSystem starts every program there, so no Linux code (calls.rt's
+//! numbers aside, which the shim answers) comes into it. The macOS runtime uses only these items of
+//! the other modules: `calls::CALLS`, `slots::END`, `pages::ADDRESS_SPACE_BYTES` (through
+//! `table_bytes`), `settings`, `routine`, `ignore_action`, `inputs::bounds`, `Calls`, `Fills` and
+//! `RuntimeConfig`. `object`, which a theorem covers, and the helpers that abi/ffi/hosted uses
+//! (`set_up_library`, `map_stack`, `enter_region` and the rest) write Linux code for x86-64 only.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 #![total]
 
 ghost { from Rattle.assembler.specs.Assembler use Appends, Fragment, Is, Meets };
@@ -33,6 +45,7 @@ mod inputs;
 mod launch;
 mod library;
 mod linux;
+mod macos_arm64;
 mod pages;
 mod report;
 mod slots;
@@ -58,6 +71,9 @@ pub use wanted::Calls;
 pub enum Starter {
     Linux,
     Libc,
+    /// libSystem calls the start as C's `main`, in a Mach-O executable for arm64 macOS; see
+    /// `macos_arm64.rt`. The `assembler` crate must then be the A64 one.
+    MacosArm64,
 }
 
 /// An object that calls `main` and exits with its result. The caller checks that `main` is a
@@ -91,7 +107,9 @@ pub fn object(
     with_start(main, calls, fills, start, tables, reserve)
 }
 
-/// The same for a link with no theorem, whose program libc may start.
+/// The same for a link with no theorem, whose program libc may start. With the A64 `assembler`,
+/// that is the macOS runtime whatever `starter` is; with the x86 one, `Starter::MacosArm64` is a
+/// bug in the caller, since its tables would be x86 code among A64 words.
 pub fn unproved_object(
     main: Declaration,
     starter: Starter,
@@ -103,6 +121,9 @@ pub fn unproved_object(
     requires fits { reserve < 2 ^ 31 }
     requires few { AreFew fills.now.ids fills.now.holes }
 {
+    if Instruction::WRITES_A64 {
+        return macos_arm64::object(main, calls, fills, defaults, reserve);
+    }
     let (stack, tables) = (defaults.stack_size(), table_bytes(defaults.table_space()));
     let start = match starter {
         Starter::Linux => thread::start(
@@ -121,6 +142,7 @@ pub fn unproved_object(
             reserve as i32,
             fills,
         ),
+        Starter::MacosArm64 => panic!("runtime: the macOS runtime needs the A64 assembler"),
     };
     with_start(main, calls, fills, start, tables, reserve)
 }

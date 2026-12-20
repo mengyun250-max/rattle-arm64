@@ -1,0 +1,15 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Writes the linked items as one Mach-O relocatable object for arm64 macOS. Apple's `ld`, through
+//! `cc`, can make the executable: it adds dyld, libSystem, the entry and the ad hoc signature. Or
+//! `executable` links that object with others (the C shim's) into the signed executable itself.
+
+pub(crate) mod executable;
+mod exports;
+mod format;
+pub(crate) mod object;
+mod reader;
+mod relocations;
+mod sign;
+mod symbols;

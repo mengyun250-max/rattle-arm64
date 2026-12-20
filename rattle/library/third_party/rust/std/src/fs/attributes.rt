@@ -7,7 +7,7 @@ use crate::fs::AsPath;
 use crate::fs::status::{DIRECTORY, REGULAR};
 use crate::fs::system::{to_string, to_unit};
 use crate::io;
-use crate::os::linux;
+use crate::sys;
 
 const FIFO: u32 = 1;
 const CHARACTER_DEVICE: u32 = 2;
@@ -115,5 +115,5 @@ impl PermissionsExt for Permissions {
 #[unconfined]
 pub fn set_permissions<P: AsPath + Drop>(path: P, permissions: Permissions) -> io::Result<()> {
     let path = to_string(path)?;
-    to_unit(linux::chmod(path.as_slice(), permissions.mode))
+    to_unit(sys::chmod(path.as_slice(), permissions.mode))
 }

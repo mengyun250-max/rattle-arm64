@@ -1,0 +1,129 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! What A64's NZCV means in x86's terms. The backend above emits x86-shaped code, which sets flags in
+//! one instruction and tests them in a later one, so the assembler keeps them in NZCV and remembers how
+//! the last instruction that set them relates the two.
+//!
+//! N, Z and V always hold x86's SF, ZF and OF, but after a float compare. C holds x86's CF, or its
+//! inverse: A64's subtraction sets C when nothing is borrowed, where x86 sets CF when something is.
+//!
+//! Each arm of `encode.rt` that sets flags says which kind it left, and every label forgets them
+//! (`assembler.rt`), since a jump may arrive from anywhere. A read of Unknown flags, or of parity after
+//! an integer op, is a bug in the code that emitted it, and it panics. It does so in every build, not
+//! only a dev one: the compiler's crates are built by stage0 too, whose front end has no
+//! `if_debug_assertions` for `debug_assert!`, and the check is one compare for each read.
+//!
+//! The C twin is tests/ref/ref.c (`flags_condition`, `flags_carry`), which runs every condition after
+//! each kind against a model of x86 on this Mac.
+
+use crate::instruction::Condition;
+use arm64_encode::Cond;
+
+/// CFINV (FEAT_FlagM, on every Apple core): inverts C, and nothing else.
+pub const CFINV: u32 = 0xD500_401F;
+
+/// How the flags relate to x86's.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Flags {
+    /// After subs, sbcs or cmp: C is the inverse of x86's CF.
+    SubLike,
+    /// After adds or adcs: C is x86's CF.
+    AddLike,
+    /// After ands, or orr or eor and a tst: C = V = 0, as x86's and, or and xor leave CF = OF = 0. So
+    /// C is CF, as AddLike has it.
+    Logic,
+    /// After `machine::ucomis`: Z is ZF and C the inverse of CF as for SubLike, and N = V = PF, so that
+    /// x86's SF = OF (both 0 after ucomis) holds and parity is V.
+    Float,
+    /// After a label, a call, a shift, a multiply, a division, a locked add or appended code.
+    Unknown,
+}
+
+impl Flags {
+    /// The one A64 condition that tests x86's `condition` now. Below-or-equal and above test CF and
+    /// ZF together, which only the inverse of C gives in one condition, so where C is CF this first
+    /// emits a CFINV, and the flags are SubLike after it with the same meaning.
+    pub fn condition(&mut self, out: &mut Vec<u8>, condition: Condition) -> Cond {
+        if *self == Flags::Unknown {
+            unknown();
+        }
+        match condition {
+            Condition::Parity => {
+                if *self != Flags::Float {
+                    no_parity();
+                }
+                return Cond::Vs;
+            }
+            Condition::NoParity => {
+                if *self != Flags::Float {
+                    no_parity();
+                }
+                return Cond::Vc;
+            }
+            Condition::BelowOrEqual | Condition::Above => {
+                if self.carries() {
+                    self.invert_carry(out);
+                }
+            }
+            _ => {}
+        }
+        let inverse = !self.carries();
+        match condition {
+            Condition::Below => {
+                if inverse { Cond::Lo } else { Cond::Hs }
+            }
+            Condition::AboveOrEqual => {
+                if inverse { Cond::Hs } else { Cond::Lo }
+            }
+            Condition::Equal => Cond::Eq,
+            Condition::NotEqual => Cond::Ne,
+            Condition::BelowOrEqual => Cond::Ls,
+            Condition::Above => Cond::Hi,
+            Condition::Parity => Cond::Vs,
+            Condition::NoParity => Cond::Vc,
+            Condition::Less => Cond::Lt,
+            Condition::GreaterOrEqual => Cond::Ge,
+            Condition::LessOrEqual => Cond::Le,
+            Condition::Greater => Cond::Gt,
+        }
+    }
+
+    /// Before an adcs (`want` AddLike, which adds C) or an sbcs (`want` SubLike, which takes away the
+    /// inverse of C), for x86's adc and sbb, which add and take away CF: emits a CFINV where C is the
+    /// other way round. The flags are `want` after it.
+    pub fn carry(&mut self, out: &mut Vec<u8>, want: Flags) {
+        if *self == Flags::Unknown {
+            unknown();
+        }
+        let now = if self.carries() { Flags::AddLike } else { Flags::SubLike };
+        *self = now;
+        if now != want {
+            self.invert_carry(out);
+        }
+    }
+
+    /// Whether C is x86's CF, rather than its inverse.
+    pub fn carries(self) -> bool {
+        match self {
+            Flags::AddLike | Flags::Logic => true,
+            Flags::SubLike | Flags::Float | Flags::Unknown => false,
+        }
+    }
+
+    /// Emits a CFINV, which turns AddLike and Logic into SubLike, and SubLike and Float into AddLike.
+    fn invert_carry(&mut self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&CFINV.to_le_bytes());
+        *self = if self.carries() { Flags::SubLike } else { Flags::AddLike };
+    }
+}
+
+#[cold]
+fn unknown() -> ! {
+    panic!("assembler: flags were read where nothing is known of them")
+}
+
+#[cold]
+fn no_parity() -> ! {
+    panic!("assembler: parity was read after an integer op")
+}

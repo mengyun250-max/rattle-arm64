@@ -6,7 +6,7 @@
 use crate::fs::Metadata;
 use crate::fs::status::STATUS_BYTES;
 use crate::io::{self, Errno, Error};
-use crate::os::linux;
+use crate::sys;
 
 /// The descriptor is the file itself, and not a directory to look in.
 pub(super) const AT_EMPTY_PATH: u32 = 0x1000;
@@ -26,7 +26,7 @@ pub(super) fn status(directory: u32, path: &[u8], flags: u32) -> Option<Result<M
     panics_only_if { ⊥ }
 {
     let mut status = [0; 256];
-    match io::decode(linux::statx(directory, path, flags, WANTED, &mut status)) {
+    match io::decode(sys::statx(directory, path, flags, WANTED, &mut status)) {
         Ok(_) => {
             let whole: &[u8] = &status;
             Some(Ok(Metadata::of_extended(whole.split_at(STATUS_BYTES).0)))

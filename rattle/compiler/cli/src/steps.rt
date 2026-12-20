@@ -9,17 +9,18 @@ use crate::header::Kind;
 use crate::stored::{self, Input};
 use crate::{disk, messages, render};
 use base::{ItemId, Name};
-use codegen::{BuildError, Unit};
+use codegen::{BuildError, Program, Unit};
 use driver::{Diagnostic, Loaded, Session, Tests};
 use encoding::Encode;
 use engine::Mode;
 use files::Disk;
 use hosted::{Boundary, Image};
+use link::Update;
 use link_versions::Versions;
 use mir_library::{Foreign, Layouts};
-use object::Object;
+use object::{Object, Rope};
 use pool::Pool;
-use resolve::Interface;
+use resolve::{BuildTarget, Interface};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -180,8 +181,17 @@ pub fn shims(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String> {
     disk::write(arguments.output, source.as_bytes())
 }
 
+/// An ELF object for the system's linker to make an image of. A Mach-O program has no image: `ld`
+/// links its object itself, whose foreign functions are undefined `_name` symbols.
 #[unconfined]
 pub fn imports(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String> {
+    if arguments.target == BuildTarget::Arm64Macos {
+        return Err(format!(
+            "error: `imports` makes an ELF image's table, and {} has no image: `ld` links the \
+             program's object with the foreign code",
+            arguments.target.name()
+        ));
+    }
     let (_, objects) = read_objects(arguments, pool)?;
     let boundary = boundary_of(arguments, &objects)?;
     disk::write(arguments.output, &hosted::imports(&boundary))
@@ -201,21 +211,49 @@ pub fn check_versions(objects: &[Versions]) -> Result<(), String> {
 }
 
 /// Loads only the code that stays, unless the program has an image.
+///
+/// For `aarch64-macos` the output is a Mach-O object, which a script links with the C shim and
+/// signs: `cc prog.o shim.o threads.o -o prog`; with `--executable`, the link writes that executable
+/// itself, linking in each `--native-object`. Nothing is ever joined to it, so it takes no
+/// `--image`. A program that calls C, or that exports a function for C to call, is linked hosted with
+/// Apple's convention ([`link_hosted_mach_object`]), and `ld` links the C code with it too.
 #[unconfined]
 pub fn link_inputs(
     arguments: &Arguments<'_>,
     inputs: Vec<Input>,
     pool: &Pool,
 ) -> Result<(), String> {
+    let is_mach_object = arguments.target == BuildTarget::Arm64Macos;
     if let Some(path) = arguments.image {
+        if is_mach_object {
+            return Err(format!(
+                "error: {} has no image to join a program to, so it takes no `--image`",
+                arguments.target.name()
+            ));
+        }
         return link_hosted(arguments, path, stored::load_whole(inputs, pool)?, pool);
     }
-    check_needs_no_image(&stored::load_crossings(&inputs, pool)?)?;
+    {
+        let crossings = stored::load_crossings(&inputs, pool)?;
+        // On x86-64 Linux a program whose C code only calls it still comes with an image, and the
+        // image's stubs define its exports. A Mach-O object has no image to say that C is there, so
+        // an export alone makes it hosted: only `hosted::mach_exports` defines `_NAME` for `ld`.
+        if is_mach_object
+            && (adapters::needs_image(&crossings).is_some()
+                || !adapters::exports(&crossings).is_empty())
+        {
+            return link_hosted_mach_object(arguments, stored::load_whole(inputs, pool)?, pool);
+        }
+        check_needs_no_image(&crossings)?;
+    }
 
     let main = ItemId::root(arguments.crate_name).child("main");
     let needed = stored::load_reached(&inputs, main, pool)?;
     parallel::leave(pool, inputs);
 
+    if is_mach_object {
+        return link_mach_object(arguments, needed, pool);
+    }
     let (limits, config) = (arguments.limits, arguments.runtime());
     let program = codegen::link_program(needed, arguments.crate_name, limits, config, pool).map_err(
         |error| link_error(arguments, &error),
@@ -223,6 +261,102 @@ pub fn link_inputs(
 
     let outcome = disk::write_executable(arguments.output, &program);
     parallel::leave(pool, program.into_runs());
+    outcome
+}
+
+/// Writes the whole Mach-O object, as a [`Program`] for macOS does on each link.
+#[unconfined]
+fn link_mach_object(
+    arguments: &Arguments<'_>,
+    needed: Vec<Object>,
+    pool: &Pool,
+) -> Result<(), String> {
+    let (limits, config) = (arguments.limits, arguments.runtime());
+    let mut program = Program::new_mach_object(arguments.crate_name, limits, config);
+    let file = match program.link(needed, pool) {
+        Ok(Update::Whole(file)) => file,
+        Ok(Update::Patches(_)) => {
+            return Err(String::from("error: internal: a Mach-O object was patched"));
+        }
+        Err(error) => return Err(link_error(arguments, &error)),
+    };
+    // As in `interface`.
+    std::mem::forget(program);
+    if arguments.writes_executable {
+        return write_mach_executable(arguments, file, pool);
+    }
+
+    // Write-then-rename, as for an executable. The mode doesn't matter to `ld`.
+    let outcome = disk::write_executable(arguments.output, &file);
+    parallel::leave(pool, file.into_runs());
+    outcome
+}
+
+/// With `--executable`: links the program's Mach-O object and each `--native-object` into the
+/// signed executable, as `cc prog.o shim.o threads.o` would, with no `ld`. Its signature names the
+/// crate, so the bytes don't depend on the output's path.
+#[unconfined]
+fn write_mach_executable(arguments: &Arguments<'_>, object: Rope, pool: &Pool) -> Result<(), String> {
+    let mut inputs = Vec::with_capacity(1 + arguments.native_objects.len());
+    inputs.push(link::MachInput {
+        name: String::from("the program's object"),
+        bytes: object.to_vec(),
+    });
+    parallel::leave(pool, object.into_runs());
+    for &path in arguments.native_objects.iter() {
+        inputs.push(link::MachInput {
+            name: String::from(path),
+            bytes: disk::read(path)?,
+        });
+    }
+    let file = link::link_macho_executable(inputs.as_slice(), arguments.crate_name.as_bytes(), pool)
+        .map_err(|error| format!("error: {error}"))?;
+    disk::write_executable(arguments.output, &Rope::from_vec(file))
+}
+
+/// A Mach-O program that calls C (or that C calls back): the hosted link, with no image and no join,
+/// and adapters for Apple's arm64 convention. `ld` binds each import to the undefined `_name` that
+/// the Mach-O writer gives a foreign function, and finds each export by its C name. Unlike on x86-64
+/// Linux, where only an image makes a program hosted, exports alone do (see [`link_inputs`]).
+#[unconfined]
+fn link_hosted_mach_object(
+    arguments: &Arguments<'_>,
+    objects: Vec<Object>,
+    pool: &Pool,
+) -> Result<(), String> {
+    let boundary = boundary_of(arguments, &objects)?;
+    if boundary.is_library() {
+        return Err(format!(
+            "error: a library that C starts isn't supported for {} yet",
+            arguments.target.name()
+        ));
+    }
+    let Some(convention) = adapters::Convention::of_target(arguments.target.name()) else {
+        return Err(format!("error: no C convention for {}", arguments.target.name()));
+    };
+    let objects = adapters::add_for(objects, arguments.limits, convention).map_err(
+        |error| format!("error: {}", messages::adapter_error(&error)),
+    )?;
+    let mut needed = pruned(objects, boundary.roots(), pool);
+    let exports = hosted::mach_exports(&boundary, &needed);
+    needed.push(exports);
+
+    let (limits, config) = (arguments.limits, arguments.runtime());
+    let file = codegen::link_hosted_mach_object(
+        needed,
+        arguments.crate_name,
+        limits,
+        config,
+        arguments.foreign_stack,
+        pool,
+    )
+    .map_err(|error| link_error(arguments, &error))?;
+    if arguments.writes_executable {
+        return write_mach_executable(arguments, file, pool);
+    }
+    // Write-then-rename, as for an executable. The mode doesn't matter to `ld`.
+    let outcome = disk::write_executable(arguments.output, &file);
+    parallel::leave(pool, file.into_runs());
     outcome
 }
 
@@ -434,6 +568,8 @@ fn load(
         interfaces,
         &[],
     );
+    // `cfg` reads the target as the crate loads. It is x86_64-linux unless `--target` says otherwise.
+    session.set_target(arguments.target);
     session.set_layouts(&layouts);
     if let Some(loaded) = &loaded {
         session.start_from(loaded);

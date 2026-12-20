@@ -1,0 +1,154 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! The routines that MIR calls, as A64 code that calls C: the shim (darwin/shim.c) for each system
+//! call, and darwin/threads.c for pages, waiting and waking, and the panic's report.
+//!
+//! A routine is called with the arguments in x0-x5 (x86's rdi, rsi, rdx, rcx, r8 and r9) and gives
+//! its result in x6 (rax). The x86 routine kept every register but rax, rcx, r10 and r11, since
+//! `syscall` changes only those, and the arguments' upper halves that it clears. So this keeps x0-x2,
+//! x4, x5 and the float registers of the map, v0-v7, which C may change. It may change x3, x6, x7 and
+//! x8 (rcx, rax, r10 and r11), the encoder's temporaries x9-x17 and the flags; a C function keeps
+//! x18-x29 and sp as Rattle code needs them.
+//!
+//! C runs on the Rattle stack below sp. Its room is the reserve below the stack's limit in x27, which
+//! `macos_arm64.rt` makes at least `limits::DEFAULT_FOREIGN_STACK_BYTES` (100 KiB); the shim's deepest
+//! frame is about 16.5 KiB, and libSystem's come on top. A 16 KiB guard below each stack catches the
+//! rest.
+
+use super::encode::{self, FP, LR, SP};
+use super::words::{Target, Words};
+
+/// The frame of a routine that calls C: x29 and x30, then x0, x1, x2, x4 and x5 at 16, and q0-q7 at
+/// 64. It is a multiple of 16, as sp must stay.
+pub const FRAME_BYTES: i64 = 192;
+
+const SAVED_Q: i64 = 64;
+
+pub const LINUX_CALL: &str = "rattle_linux_call";
+
+pub const MAP_PAGES: &str = "rattle_darwin_map_pages";
+
+pub const UNMAP_PAGES: &str = "rattle_darwin_unmap_pages";
+
+pub const WAIT: &str = "rattle_darwin_wait";
+
+pub const WAKE: &str = "rattle_darwin_wake";
+
+pub const REPORT: &str = "rattle_darwin_report";
+
+/// The C functions that the routines and the start call, for the object's imports.
+pub const FOREIGN: [&str; 8] = [
+    "rattle_linux_call",
+    "rattle_darwin_map_pages",
+    "rattle_darwin_unmap_pages",
+    "rattle_darwin_wait",
+    "rattle_darwin_wake",
+    "rattle_darwin_report",
+    "rattle_darwin_start",
+    "rattle_darwin_spawn",
+];
+
+/// Saves what the routine keeps, and points x29 at the frame, so that a backtrace passes through.
+pub fn open_frame(w: &mut Words) {
+    w.put(encode::stp_pre(FP, LR, SP, -FRAME_BYTES));
+    w.put(encode::mov_sp(FP, SP));
+    w.put(encode::stp(0, 1, SP, 16));
+    w.put(encode::stp(2, 4, SP, 32));
+    w.put(encode::str_x(5, SP, 48));
+    for pair in 0..4u32 {
+        w.put(encode::stp_q(2 * pair, 2 * pair + 1, SP, SAVED_Q + 32 * pair as i64));
+    }
+}
+
+/// Gives C's answer in x6, puts back what `open_frame` saved, and returns.
+pub fn close_frame(w: &mut Words) {
+    w.put(encode::mov_reg(6, 0));
+    w.put(encode::ldp(0, 1, SP, 16));
+    w.put(encode::ldp(2, 4, SP, 32));
+    w.put(encode::ldr_x(5, SP, 48));
+    for pair in 0..4u32 {
+        w.put(encode::ldp_q(2 * pair, 2 * pair + 1, SP, SAVED_Q + 32 * pair as i64));
+    }
+    w.put(encode::ldp_post(FP, LR, SP, FRAME_BYTES));
+    w.put(encode::RET);
+}
+
+/// `fn(a0, .., a5) -> i64` for the Linux call `number`. Bit i of `narrow` is set if argument i is a
+/// `u32`, whose upper half is cleared first, as the x86 routine does for seccomp. The shim takes the
+/// number in x6, as a seventh argument.
+pub fn system_call(number: u16, narrow: u8) -> Words {
+    let mut w = Words::new();
+    for index in 0..6u32 {
+        if (narrow >> index) & 1 == 1 {
+            w.put(encode::mov_w(index, index));
+        }
+    }
+    open_frame(&mut w);
+    w.put(encode::movz(6, number as u32, 0));
+    w.call(Target::Foreign(LINUX_CALL));
+    close_frame(&mut w);
+    w.finish();
+    w
+}
+
+/// A routine that passes its arguments to a C function of threads.c and gives its answer.
+pub fn calling(name: &'static str) -> Words {
+    let mut w = Words::new();
+    open_frame(&mut w);
+    w.call(Target::Foreign(name));
+    close_frame(&mut w);
+    w.finish();
+    w
+}
+
+/// `fn(size: u64) -> *mut u8`: fresh zeros from `mmap` with MAP_PRIVATE | MAP_ANON (0x1002), or null.
+pub fn map_pages() -> Words {
+    calling(MAP_PAGES)
+}
+
+/// `fn(start: *mut u8, size: u64)`.
+pub fn unmap_pages() -> Words {
+    calling(UNMAP_PAGES)
+}
+
+/// `fn(start: *mut u8, size: u64, new_size: u64) -> *mut u8`. It always gives null, which
+/// core::operations::remap_pages allows, so the caller maps and copies.
+pub fn remap_pages() -> Words {
+    let mut w = Words::new();
+    w.put(encode::movz(6, 0, 0));
+    w.put(encode::RET);
+    w
+}
+
+/// `fn(word: *const u32, expected: u32, has_timeout: bool, nanoseconds: u64)`, with `__ulock_wait2`.
+pub fn wait() -> Words {
+    calling(WAIT)
+}
+
+/// `fn(word: *const u32, count: u32)`, with `__ulock_wake`.
+pub fn wake() -> Words {
+    calling(WAKE)
+}
+
+/// `fn(text: *const u8, size: u64) -> i64`: the panic's message to standard error, as the x86
+/// routine's `pwritev2` of one buffer, through the shim.
+pub fn report() -> Words {
+    calling(REPORT)
+}
+
+/// `udf`, so the process ends with SIGILL.
+pub fn panic() -> Words {
+    let mut w = Words::new();
+    w.put(encode::udf(0));
+    w
+}
+
+/// `brk`, so an overflow ends the process with SIGTRAP and isn't taken for a panic. A `udf`
+/// follows, in case a debugger goes on.
+pub fn overflow() -> Words {
+    let mut w = Words::new();
+    w.put(encode::brk(0));
+    w.put(encode::udf(0));
+    w
+}

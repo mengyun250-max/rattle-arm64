@@ -17,7 +17,7 @@ use link_versions::Versions;
 use mir_library::{Bodies, Layouts};
 use object::Object;
 use pool::Pool;
-use resolve::Interface;
+use resolve::{BuildTarget, Interface};
 use std::sync::{Arc, Mutex};
 
 /// Work that owns its input. Unlike one of `parallel`'s jobs, it has loops of its own.
@@ -85,12 +85,28 @@ pub enum Opened<'a> {
     Built(&'a Crate<'a>, &'a str, Option<Interfaces>),
 }
 
+/// For the target that this compiler encodes, as [`open_for`] gives it. Only a step that writes no
+/// code may name another target, so the caller should say which.
 #[never_panics]
 #[unconfined]
 pub fn open<'a>(
     listed: &'a Crate<'a>,
     limits: CompilationConfig,
     effort: EffortConfig,
+    scratches: Scratches,
+    pool: &Pool,
+) -> Result<Opened<'a>, String> {
+    open_for(listed, limits, effort, encoded_target(), scratches, pool)
+}
+
+/// The crate's `cfg(target_arch)`, `cfg(target_os)` and `cfg(target_vendor)` follow `target`.
+#[never_panics]
+#[unconfined]
+pub fn open_for<'a>(
+    listed: &'a Crate<'a>,
+    limits: CompilationConfig,
+    effort: EffortConfig,
+    target: BuildTarget,
     scratches: Scratches,
     pool: &Pool,
 ) -> Result<Opened<'a>, String> {
@@ -103,27 +119,40 @@ pub fn open<'a>(
         return Ok(Opened::Built(listed, stem, interfaces));
     }
 
-    let mut session = new_session(Mode::OneShot, listed, limits, effort);
+    let mut session = new_session(Mode::OneShot, listed, limits, effort, target);
     session.share_scratches(scratches);
     load(&mut session, listed, pool)?;
     Ok(Opened::Source(Parsed { listed, session }))
 }
 
+/// It is for `target` before it loads anything, as `cli::steps` sets it, so that conditions follow it.
 #[never_panics]
 pub fn new_session(
     mode: Mode,
     listed: &Crate<'_>,
     limits: CompilationConfig,
     effort: EffortConfig,
+    target: BuildTarget,
 ) -> Box<Session> {
     let session = Session::new(mode, listed.name, limits, effort, Vec::new(), &[]);
     let mut session = Box::new(session);
+    session.set_target(target);
     session.set_may_be_library(listed.is_library);
     session.set_features(listed.features.clone());
     session.set_debug_assertions(listed.has_debug_assertions);
     session.set_edition(listed.edition);
     session.set_variables(listed.variables.clone());
     session
+}
+
+/// The target that the linked `assembler` crate writes code for.
+#[never_panics]
+fn encoded_target() -> BuildTarget {
+    if Session::can_encode(BuildTarget::Arm64Macos) {
+        BuildTarget::Arm64Macos
+    } else {
+        BuildTarget::X64Linux
+    }
 }
 
 #[never_panics]

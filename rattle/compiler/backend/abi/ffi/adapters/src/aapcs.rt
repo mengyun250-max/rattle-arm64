@@ -1,0 +1,320 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Where Apple's arm64 C convention puts each argument and result. It is AAPCS64 with Apple's changes,
+//! as clang has it for arm64-apple-macos; tools/arm64-port/P4.1/abi-table.json is the table read from
+//! clang that this is checked against.
+//!
+//! - Eight x registers and eight v registers. An f32 or f64 takes a v register, and 1 to 4 floats of
+//!   one size in a struct (a homogeneous aggregate) take as many, all or none.
+//! - A struct of up to 16 bytes takes one or two x registers, all or none, and so does a 16-byte integer.
+//!   Unlike AAPCS64, the pair needn't start at an even register.
+//! - What doesn't fit goes on the stack, and then no later value of its kind takes a register.
+//! - On the stack, an integer or a float takes only its own bytes at its own alignment, and so does an
+//!   aggregate of floats. Another struct takes a multiple of 8 bytes, aligned to 8 or to 16.
+//! - Any other struct over 16 bytes is copied by the caller, and the copy's address passed as an integer.
+//!   Such a result goes where x8 points, which isn't an argument register.
+//! - The caller extends an integer of fewer than 32 bits to 32 bits, and the callee its result.
+//! - Variadic arguments all go on the stack, each in its own slot of a multiple of 8 bytes, aligned to 8
+//!   or to 16. A struct over 16 bytes is still copied, but an aggregate of floats isn't.
+//!
+//! It knows nothing of types, so that a test can run it on the table's rows alone.
+
+pub const WORD_REGISTERS: u8 = 8;
+
+pub const FLOAT_REGISTERS: u8 = 8;
+
+/// The most bytes that x registers carry of one value.
+pub const MAX_IN_WORDS: u64 = 16;
+
+/// The most bytes of an aggregate of floats: four doubles.
+pub const MAX_HOMOGENEOUS: u64 = 32;
+
+/// The most places that a value takes.
+pub const MAX_PARTS: usize = 4;
+
+/// What the convention asks about a value.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Arg {
+    pub size: u64,
+    pub align: u64,
+    pub kind: Kind,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// A number, a bool, a pointer or an enum with no fields.
+    Integer,
+    /// An f32 or an f64.
+    Float,
+    /// A struct or an enum of `count` floats of `bytes` each, and nothing else.
+    Floats { count: u8, bytes: u8 },
+    /// Any other struct or enum.
+    Composite,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    X(u8),
+    V(u8),
+    /// This many bytes above sp at the call.
+    Stack(u64),
+}
+
+/// Some of a value's bytes, in one place. A part in a register starts at its lowest byte.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Part {
+    pub offset: u64,
+    pub bytes: u64,
+    pub place: Place,
+}
+
+const NO_PART: Part = Part {
+    offset: 0,
+    bytes: 0,
+    place: Place::Stack(0),
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Placement {
+    /// A value of no bytes takes nothing.
+    Nothing,
+    /// The first `count` of `parts`.
+    Parts { parts: [Part; MAX_PARTS], count: u8 },
+    /// The caller copies the value, and passes the copy's address here.
+    Copy(Place),
+    /// For a result: it goes where x8 points.
+    Indirect,
+}
+
+impl Placement {
+    pub fn parts(&self) -> &[Part] {
+        match self {
+            Placement::Parts { parts, count } => parts.get(..*count as usize).unwrap_or(&[]),
+            _ => &[],
+        }
+    }
+}
+
+/// Hands out the places of a call's arguments, in order.
+#[derive(Clone, Copy)]
+pub struct Assigner {
+    words: u8,
+    floats: u8,
+    stack: u64,
+    is_variadic: bool,
+}
+
+impl Assigner {
+    pub fn new() -> Assigner {
+        Assigner {
+            words: 0,
+            floats: 0,
+            stack: 0,
+            is_variadic: false,
+        }
+    }
+
+    /// The arguments from here on are variadic ones.
+    pub fn start_variadic(&mut self) {
+        self.is_variadic = true;
+    }
+
+    /// The bytes of the arguments on the stack. It saturates.
+    pub fn stack_bytes(&self) -> u64 {
+        self.stack
+    }
+
+    pub fn argument(&mut self, arg: Arg) -> Placement {
+        if arg.size == 0 {
+            return Placement::Nothing;
+        }
+        if self.is_variadic {
+            return self.variadic(arg);
+        }
+        match arg.kind {
+            Kind::Float if self.floats < FLOAT_REGISTERS => {
+                let register = self.floats;
+                self.floats = register.saturating_add(1);
+                one(arg.size, Place::V(register))
+            }
+            Kind::Float => one(arg.size, self.stack_at(arg.size, arg.size)),
+            Kind::Floats { count, bytes } => self.floats_of(arg, count, bytes),
+            Kind::Integer | Kind::Composite if arg.size > MAX_IN_WORDS => {
+                Placement::Copy(self.next_word())
+            }
+            Kind::Integer | Kind::Composite => self.words_of(arg),
+        }
+    }
+
+    fn floats_of(&mut self, arg: Arg, count: u8, bytes: u8) -> Placement {
+        if count == 0 || count as usize > MAX_PARTS || self.floats.saturating_add(count) > FLOAT_REGISTERS
+        {
+            self.floats = FLOAT_REGISTERS;
+            return one(arg.size, self.stack_at(arg.align, arg.size));
+        }
+        let mut parts = [NO_PART; MAX_PARTS];
+        'members: for index in 0..count {
+            if let Some(part) = parts.get_mut(index as usize) {
+                *part = Part {
+                    offset: (index as u64).saturating_mul(bytes as u64),
+                    bytes: bytes as u64,
+                    place: Place::V(self.floats.saturating_add(index)),
+                };
+            }
+        }
+        self.floats = self.floats.saturating_add(count);
+        Placement::Parts { parts, count }
+    }
+
+    fn words_of(&mut self, arg: Arg) -> Placement {
+        let count: u8 = if arg.size > 8 { 2 } else { 1 };
+        if self.words.saturating_add(count) > WORD_REGISTERS {
+            self.words = WORD_REGISTERS;
+            let place = match arg.kind {
+                Kind::Integer => self.stack_at(arg.align, arg.size),
+                _ => self.stack_at(at_least_8(arg.align), round_up(arg.size, 8)),
+            };
+            return one(arg.size, place);
+        }
+        let mut parts = [NO_PART; MAX_PARTS];
+        'words: for index in 0..count {
+            let offset = (index as u64).saturating_mul(8);
+            if let Some(part) = parts.get_mut(index as usize) {
+                *part = Part {
+                    offset,
+                    bytes: arg.size.saturating_sub(offset).min(8),
+                    place: Place::X(self.words.saturating_add(index)),
+                };
+            }
+        }
+        self.words = self.words.saturating_add(count);
+        Placement::Parts { parts, count }
+    }
+
+    fn variadic(&mut self, arg: Arg) -> Placement {
+        let is_floats = matches!(arg.kind, Kind::Floats { .. });
+        if arg.size > MAX_IN_WORDS && !is_floats {
+            return Placement::Copy(self.stack_at(8, 8));
+        }
+        one(
+            arg.size,
+            self.stack_at(at_least_8(arg.align), round_up(arg.size, 8)),
+        )
+    }
+
+    /// An address or a word of a value, in the next x register or else on the stack.
+    fn next_word(&mut self) -> Place {
+        if self.words < WORD_REGISTERS {
+            let register = self.words;
+            self.words = register.saturating_add(1);
+            return Place::X(register);
+        }
+        self.stack_at(8, 8)
+    }
+
+    fn stack_at(&mut self, align: u64, bytes: u64) -> Place {
+        let offset = round_up(self.stack, align.max(1));
+        self.stack = offset.saturating_add(bytes);
+        Place::Stack(offset)
+    }
+}
+
+/// Where a function's result goes.
+pub fn result(value: Arg) -> Placement {
+    if value.size == 0 {
+        return Placement::Nothing;
+    }
+    match value.kind {
+        Kind::Float => one(value.size, Place::V(0)),
+        Kind::Floats { count, bytes } => {
+            let mut fresh = Assigner::new();
+            fresh.floats_of(value, count, bytes)
+        }
+        Kind::Integer | Kind::Composite if value.size > MAX_IN_WORDS => Placement::Indirect,
+        Kind::Integer | Kind::Composite => Assigner::new().words_of(value),
+    }
+}
+
+/// Says whether a value's fields make an aggregate of floats, from each scalar in it: its offset, its
+/// size and whether it is a float. A field may come more than once, as each of an enum's variants does.
+#[derive(Clone, Copy)]
+pub struct Members {
+    /// The size of each float, or 0 before the first.
+    bytes: u64,
+    is_mixed: bool,
+}
+
+impl Members {
+    pub fn new() -> Members {
+        Members {
+            bytes: 0,
+            is_mixed: false,
+        }
+    }
+
+    /// It has a scalar that isn't a float of the same size.
+    pub fn mixed() -> Members {
+        Members {
+            bytes: 0,
+            is_mixed: true,
+        }
+    }
+
+    pub fn add(&mut self, offset: u64, size: u64, is_float: bool) {
+        if size == 0 {
+            return;
+        }
+        if !is_float || (size != 4 && size != 8) || offset % size != 0 {
+            self.is_mixed = true;
+        } else if self.bytes == 0 {
+            self.bytes = size;
+        } else if self.bytes != size {
+            self.is_mixed = true;
+        }
+    }
+
+    /// The kind of a struct or an enum of this size, made of these.
+    pub fn kind(self, size: u64) -> Kind {
+        if self.is_mixed || self.bytes == 0 || size % self.bytes != 0 {
+            return Kind::Composite;
+        }
+        let count = size / self.bytes;
+        if count == 0 || count > MAX_PARTS as u64 {
+            return Kind::Composite;
+        }
+        Kind::Floats {
+            count: count as u8,
+            bytes: self.bytes as u8,
+        }
+    }
+}
+
+fn one(bytes: u64, place: Place) -> Placement {
+    let mut parts = [NO_PART; MAX_PARTS];
+    if let Some(first) = parts.get_mut(0) {
+        *first = Part {
+            offset: 0,
+            bytes,
+            place,
+        };
+    }
+    Placement::Parts { parts, count: 1 }
+}
+
+fn at_least_8(align: u64) -> u64 {
+    align.max(8)
+}
+
+/// It saturates.
+pub fn round_up(value: u64, to: u64) -> u64 {
+    if to == 0 {
+        return value;
+    }
+    let rest = value % to;
+    if rest == 0 {
+        value
+    } else {
+        value.saturating_add(to.saturating_sub(rest))
+    }
+}

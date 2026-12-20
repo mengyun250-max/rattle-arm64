@@ -8,7 +8,7 @@ use crate::fs::status::STATUS_BYTES;
 use crate::fs::{AsPath, Metadata};
 use crate::io::{self, Error, ErrorKind, SeekFrom};
 use crate::os::fd::checked;
-use crate::os::linux;
+use crate::sys;
 use crate::vec::Vec;
 
 /// The longest path that Linux takes or gives, with its zero.
@@ -55,7 +55,7 @@ pub(super) fn read_from(file: u32, position: u64, bytes: &mut Vec<u8>) -> io::Re
     ensures { specs.streams.AppendsRest tt bytes.old bytes.new result tt }
 {
     let mut status = [0; STATUS_BYTES];
-    if linux::fstat(file, &mut status) == 0 {
+    if sys::fstat(file, &mut status) == 0 {
         let left = Metadata::of(&status).len().saturating_sub(position);
         let Ok(left) = usize::try_from(left) else { return Err(Error::from(ErrorKind::OutOfMemory)) };
         if bytes.try_reserve(left).is_err() {

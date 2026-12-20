@@ -6,6 +6,7 @@ use crate::fs::path::{self, Terminated};
 use crate::fs::{AsPath, File};
 use crate::intrinsics;
 use crate::io;
+use crate::sys;
 
 #[partial]
 #[unconfined]
@@ -66,7 +67,7 @@ impl File {
         let to_len = to.len();
         let to_start = to.as_ptr();
         unsafe {
-            intrinsics::renameat2(
+            sys::raw::renameat2(
                 AT_FDCWD, from_start, AT_FDCWD, to_start, 0, from_len, to_len,
             )
         }

@@ -3,14 +3,22 @@
 
 //! The routines that copy, fill and compare `rdx` bytes at `rdi`. They change only `rax`, `rcx`,
 //! `rdx`, `rsi`, `rdi` and vector registers.
+//!
+//! On A64 a wide piece is an `ldp` or `stp` of two q registers. There the routines leave out the
+//! narrow steps that align a long run before its wide ones, which are for x86's 32-byte stores
+//! across cache lines, and the wide comparison, which A64 emulates: `EqualWide` and `SignsWide`
+//! take 12 words, four of them moves from vector to general registers, where a block of four words
+//! takes plain loads and compares.
 
 ghost { from Rattle.assembler.specs.Assembler use Appends, Meets };
 ghost { from Rattle.assembler.specs.Labels use IsMade, SettlesWithin };
 ghost { from Rattle.assembler.specs.Machine use byte_count };
 ghost { from Rattle.x64_backend.specs.Routines use piece_of, way_of };
+ghost { use Rattle.x64_backend.specs.Targets as targets };
 ghost { use Rattle.x64_refinement.specs.Internal.Memory.Routines as spec };
 
 use crate::frame::at;
+use crate::target::is_a64;
 use assembler::Instruction::*;
 use assembler::Register::*;
 use assembler::Source::{Imm, Mem, Reg};
@@ -74,7 +82,7 @@ pub fn fill_routine() -> Code
 /// The code of `Runtime::Compare`, which compares with the bytes at `rsi`. What differs is compared
 /// again in smaller parts.
 pub fn compare_routine() -> Code
-    ensures { Meets result spec.CompareRoutine }
+    ensures { Meets result targets.CompareRoutineOn }
 {
     let mut asm = Assembler::new();
     let blocks = asm.new_label();
@@ -102,7 +110,9 @@ pub fn compare_routine() -> Code
 
     // Most comparisons are short, so this is out of their way.
     asm.bind(many);
-    pass_many(&mut asm);
+    if !is_a64() {
+        pass_many(&mut asm);
+    }
     asm.bind(blocks);
     pass_block(&mut asm, to_words);
     if_block_fits(&mut asm, to_blocks);
@@ -356,9 +366,13 @@ fn wide_pieces(asm: &mut Assembler, way: Way)
 /// A wide store is slower across cache lines, so a long run first takes narrow steps. Going
 /// downward, some processors lose more than that if it costs the loads their alignment.
 fn align(asm: &mut Assembler, way: Way)
-    ensures appends { Appends asm.old asm.new (spec.Align (way_of way)) }
+    ensures appends { Appends asm.old asm.new (targets.AlignOn (way_of way)) }
     ensures settles { SettlesWithin asm.old asm.new 475 }
 {
+    // Not on A64; see the module's doc.
+    if is_a64() {
+        return;
+    }
     let Way::Down = way else {
         return align_long(asm, way);
     };

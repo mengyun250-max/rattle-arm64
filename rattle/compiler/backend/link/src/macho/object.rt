@@ -1,0 +1,284 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Writes the object. `ld` makes it an executable with libSystem, as `cc prog.o -o prog` does.
+//!
+//! | Section                  | Holds                                   | In the file |
+//! |--------------------------|-----------------------------------------|-------------|
+//! | `__TEXT,__text`          | code                                    | yes         |
+//! | `__TEXT,__const`         | constants with no pointers              | yes         |
+//! | `__DATA,__data`          | variables, and constants with pointers  | yes         |
+//! | `__DATA,__bss`           | zeros                                   | no          |
+//! | `__DATA,__rattle_tables` | the tables' slots                       | no          |
+//! | `__DATA,__rattle_tls`    | the thread locals, a whole number of pages | no       |
+//!
+//! Each section keeps the layout's slots, and is aligned to a page, so an item is as aligned as in
+//! the layout if its alignment is at most a page. The file has the header and its four commands,
+//! the sections' bytes, their relocations, the symbols and their names.
+
+use super::format::*;
+use super::relocations::Relocator;
+use super::symbols::{Addresses, Resolver, Scope, SymbolTable};
+use crate::align::padding_at;
+use crate::layout::{Layout, Placed};
+use crate::section::{Section, Sizes};
+use crate::{Error, Rope};
+use object::{Contents, Object, Run};
+
+/// Where the commands end, and the sections' bytes may begin.
+const COMMANDS_BYTES: u64 =
+    SEGMENT_BYTES + SECTION_BYTES * 6 + BUILD_VERSION_BYTES + SYMTAB_BYTES + DYSYMTAB_BYTES;
+
+/// Each section's bytes start at a multiple of this in the file.
+const FILE_ALIGN: u64 = 16;
+
+/// The bytes of the sections that are in the file.
+#[derive(Drop)]
+struct Bytes {
+    text: Vec<u8>,
+    rodata: Rope,
+    data: Rope,
+    text_relocations: Relocator,
+    data_relocations: Relocator,
+}
+
+/// Writes the objects, laid out in `layout`, as one Mach-O object.
+pub fn write(objects: &[Object], layout: &Layout<'_>) -> Result<Rope, Error> {
+    let sizes = layout.sizes();
+    let page = sizes.page();
+    check_alignment(layout.items(), page)?;
+    for object in objects {
+        for import in object.imports() {
+            if !import.is_foreign() {
+                layout.check_import(import)?;
+            }
+        }
+    }
+
+    // Where each section starts in the object, a page after the last.
+    let mut starts = [0u64; 6];
+    let mut rooms = [0u64; 6];
+    let mut end = 0u64;
+    for (place, section) in ORDER.iter().enumerate() {
+        let start = end + padding_at(end, page);
+        starts[place] = start;
+        rooms[place] = room_of(sizes, *section);
+        end = start + rooms[place];
+    }
+    for place in 0..IN_FILE {
+        if rooms[place] >= MAX_RELOCATED_SECTION_BYTES {
+            return Err(Error::TooLarge);
+        }
+    }
+
+    let addresses = Addresses {
+        starts,
+        sizes: *sizes,
+    };
+    let table = SymbolTable::new(objects, layout, &addresses)?;
+    let resolver = Resolver {
+        table: &table,
+        layout,
+        addresses,
+    };
+    let bytes = section_bytes(objects, layout, &resolver, &starts, &rooms)?;
+    write_file(bytes, table, &starts, &rooms, end, page)
+}
+
+/// Every item's alignment has to hold wherever `ld` puts its section, at a multiple of a page.
+fn check_alignment(items: &[Placed<'_>], page: u64) -> Result<(), Error> {
+    for item in items {
+        if item.definition.contents().align() > page {
+            return Err(Error::BadAlignment(item.definition.declaration().name().clone()));
+        }
+    }
+    Ok(())
+}
+
+/// How many bytes the section takes in the object. The thread locals take whole pages, so that
+/// their markers are within the section.
+fn room_of(sizes: &Sizes, section: Section) -> u64 {
+    match section {
+        Section::ThreadLocals => sizes.in_pages(sizes.size(section)),
+        _ => sizes.size(section),
+    }
+}
+
+/// Writes the items into their sections, in order, with their slots' padding.
+fn section_bytes(
+    objects: &[Object],
+    layout: &Layout<'_>,
+    resolver: &Resolver<'_, '_>,
+    starts: &[u64; 6],
+    rooms: &[u64; 6],
+) -> Result<Bytes, Error> {
+    let mut bytes = Bytes {
+        text: Vec::with_capacity(rooms[place_of(Section::Text)] as usize),
+        rodata: Rope::new(),
+        data: Rope::new(),
+        text_relocations: Relocator::new(starts[place_of(Section::Text)]),
+        data_relocations: Relocator::new(starts[place_of(Section::Data)]),
+    };
+    let sizes = layout.sizes();
+    for owner in layout.owners(objects).iter() {
+        let scope = Scope::of(owner);
+        for &item in owner.items {
+            let definition = item.definition;
+            let contents = definition.contents();
+            let section = Section::of(contents);
+            let site = layout.site(item);
+            let place = site.address - sizes.start(section);
+            let before = site.padding as usize;
+            let after = Section::slack(contents) as usize - before;
+
+            match contents {
+                Contents::Code(code) => {
+                    let text = &mut bytes.text;
+                    text.resize(text.len() + before, 0);
+                    let start = text.len();
+                    text.extend_from_slice(code.bytes());
+                    bytes.text_relocations.code(
+                        resolver,
+                        &scope,
+                        definition,
+                        &mut text[start..],
+                        place,
+                    )?;
+                    // Zeros are `udf #0`, which traps.
+                    text.resize(text.len() + after, 0);
+                }
+                Contents::Constant(value) | Contents::Variable(value) => {
+                    let out = if let Section::Rodata = section {
+                        &mut bytes.rodata
+                    } else {
+                        &mut bytes.data
+                    };
+                    push_zeros(out, before);
+                    if value.pointers().is_empty() {
+                        out.append(value.bytes().clone());
+                    } else {
+                        let mut patched = value.bytes().to_vec();
+                        bytes.data_relocations.pointers(
+                            resolver,
+                            &scope,
+                            definition,
+                            patched.as_mut_slice(),
+                            place,
+                        )?;
+                        out.push(patched);
+                    }
+                    push_zeros(out, after);
+                }
+                // These are zeros, which take no room in the file.
+                Contents::Zeroed(_, _) | Contents::ThreadLocal(_, _) | Contents::Cache(_, _) => {}
+            }
+        }
+    }
+    Ok(bytes)
+}
+
+fn push_zeros(out: &mut Rope, count: usize) {
+    if count > 0 {
+        out.push_run(Run::new(Vec::new(), count));
+    }
+}
+
+/// Lays out the file and joins its parts.
+fn write_file(
+    bytes: Bytes,
+    table: SymbolTable,
+    starts: &[u64; 6],
+    rooms: &[u64; 6],
+    vm_size: u64,
+    page: u64,
+) -> Result<Rope, Error> {
+    let Bytes {
+        text,
+        rodata,
+        data,
+        text_relocations,
+        data_relocations,
+    } = bytes;
+
+    // The sections' bytes, then their relocations, the symbols and their names.
+    let text_offset = aligned(HEADER_BYTES + COMMANDS_BYTES, FILE_ALIGN);
+    let rodata_offset = aligned(text_offset + text.len() as u64, FILE_ALIGN);
+    let data_offset = aligned(rodata_offset + rodata.len() as u64, FILE_ALIGN);
+    let data_end = data_offset + data.len() as u64;
+    let text_relocations_offset = aligned(data_end, 8);
+    let data_relocations_offset = text_relocations_offset + text_relocations.entries.len() as u64;
+    let symbols_offset = aligned(data_relocations_offset + data_relocations.entries.len() as u64, 8);
+    let names_offset = symbols_offset + table.entries.len() as u64;
+    let names_size = aligned(table.names.len() as u64, 8);
+    if names_offset + names_size > u32::MAX as u64 {
+        return Err(Error::TooLarge);
+    }
+
+    let offsets = [text_offset, rodata_offset, data_offset];
+    let relocations = [
+        (text_relocations_offset, text_relocations.count),
+        (0, 0),
+        (data_relocations_offset, data_relocations.count),
+    ];
+    let mut head = Vec::with_capacity(text_offset as usize);
+    write_header(&mut head, COMMANDS_BYTES as u32);
+    write_segment(&mut head, vm_size, text_offset, data_end - text_offset);
+    for (place, section) in ORDER.iter().enumerate() {
+        let (offset, (relocations_offset, relocation_count)) = if place < IN_FILE {
+            (offsets[place], relocations[place])
+        } else {
+            (0, (0, 0))
+        };
+        let header = Header {
+            section: *section,
+            address: starts[place],
+            size: rooms[place],
+            offset: offset as u32,
+            align_exponent: page.trailing_zeros(),
+            relocations_offset: if relocation_count > 0 { relocations_offset as u32 } else { 0 },
+            relocation_count,
+        };
+        write_section(&mut head, &header);
+    }
+    write_build_version(&mut head);
+    write_symtab(
+        &mut head,
+        symbols_offset as u32,
+        table.count(),
+        names_offset as u32,
+        names_size as u32,
+    );
+    write_dysymtab(&mut head, table.locals, table.defined, table.undefined);
+
+    let mut file = Rope::new();
+    pad_to(&file, &mut head, text_offset);
+    file.push(head);
+    let mut text = text;
+    pad_to(&file, &mut text, rodata_offset);
+    file.push(text);
+    file.append(rodata);
+    let pad = (data_offset - file.len() as u64) as usize;
+    push_zeros(&mut file, pad);
+    file.append(data);
+    let pad = (text_relocations_offset - file.len() as u64) as usize;
+    push_zeros(&mut file, pad);
+    file.push(text_relocations.entries);
+    file.push(data_relocations.entries);
+    let pad = (symbols_offset - file.len() as u64) as usize;
+    push_zeros(&mut file, pad);
+    file.push(table.entries);
+    let mut names = table.names;
+    names.resize(names_size as usize, 0);
+    file.push(names);
+    Ok(file)
+}
+
+/// Pads `part`, which follows `file`, with zeros to where the next part begins.
+fn pad_to(file: &Rope, part: &mut Vec<u8>, end: u64) {
+    let length = file.len() as u64 + part.len() as u64;
+    part.resize(part.len() + (end - length) as usize, 0);
+}
+
+fn aligned(offset: u64, align: u64) -> u64 {
+    offset + padding_at(offset, align)
+}

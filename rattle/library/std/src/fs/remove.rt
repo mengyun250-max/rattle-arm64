@@ -6,6 +6,7 @@ use crate::fs::path::{Terminated, done};
 use crate::fs::{AsPath, File};
 use crate::intrinsics;
 use crate::io;
+use crate::sys;
 
 pub(super) const AT_REMOVEDIR: u32 = 0x200;
 
@@ -83,6 +84,6 @@ impl File {
     {
         let len = path.len();
         let start = path.as_ptr();
-        unsafe { intrinsics::unlinkat(AT_FDCWD, start, flags, len) }
+        unsafe { sys::raw::unlinkat(AT_FDCWD, start, flags, len) }
     }
 }

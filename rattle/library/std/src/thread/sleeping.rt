@@ -4,8 +4,8 @@
 use core::time::Duration;
 use crate::io;
 use crate::os::fd::checked;
-use crate::os::linux;
 use crate::time::encoded;
+use crate::sys;
 
 const INTERRUPTED: isize = -4;
 
@@ -26,7 +26,7 @@ pub fn try_sleep(duration: Duration) -> io::Result<()> {
     let mut left = encoded(duration.as_secs(), duration.subsec_nanos());
     loop {
         let asked = left;
-        let answer = linux::nanosleep(Some(&asked), Some(&mut left));
+        let answer = sys::nanosleep(Some(&asked), Some(&mut left));
         if answer != INTERRUPTED {
             checked(answer)?;
             return Ok(());

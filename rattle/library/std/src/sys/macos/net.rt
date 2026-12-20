@@ -1,0 +1,743 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! aarch64-macos, sockets: the calls of `os::linux` that `net` makes, with the same names and signatures,
+//! made with libSystem's BSD sockets. std still passes and reads Linux's forms, which are converted here:
+//!
+//! - addresses: Linux's start with a u16 family (AF_INET6 is 10); BSD's with a length byte (`sin_len`) and a
+//!   family byte (AF_INET6 is 30), and a Unix socket's path has 104 bytes, not 108;
+//! - socket types: Linux puts CLOEXEC and NONBLOCK into the type, BSD sets them with `fcntl`;
+//! - `MSG_` flags, socket option levels and numbers, which differ;
+//! - errno, through `darwin::linux_errno`, also for SO_ERROR's value.
+//!
+//! The mappings are the shim's (`runtime/darwin/shim.c`, its sockets section), ported to Rattle, with
+//! Darwin's numbers from the SDK's `sys/socket.h`, `netinet/in.h`, `netinet/tcp.h` and `netinet6/in6.h`
+//! (P5.3's `tests/darwin/check-net.c` prints them).
+
+use super::{L_EFAULT, L_EINVAL, answer, failed};
+use crate::sys::darwin;
+
+const L_EAFNOSUPPORT: isize = 97;
+const L_ENAMETOOLONG: isize = 36;
+const L_EOPNOTSUPP: isize = 95;
+
+// Linux's families, type flags and message flags.
+const L_AF_UNSPEC: u32 = 0;
+const L_AF_UNIX: u32 = 1;
+const L_AF_INET: u32 = 2;
+const L_AF_INET6: u32 = 10;
+const L_SOCK_NONBLOCK: u32 = 0o4000;
+const L_SOCK_CLOEXEC: u32 = 0o2000000;
+
+// Darwin's.
+const AF_UNSPEC: u8 = 0;
+const AF_UNIX: u8 = 1;
+const AF_INET: u8 = 2;
+const AF_INET6: u8 = 30;
+const SOCKADDR_IN_BYTES: usize = 16;
+const SOCKADDR_IN6_BYTES: usize = 28;
+/// `struct sockaddr_un`: the length, the family and 104 bytes of path.
+const SOCKADDR_UN_PATH: usize = 104;
+const SOCKADDR_STORAGE_BYTES: usize = 128;
+const SOMAXCONN: u32 = 128;
+
+const F_SETFD: i32 = 2;
+const F_GETFL: i32 = 3;
+const F_SETFL: i32 = 4;
+const FD_CLOEXEC: i32 = 1;
+
+const MSG_OOB: i32 = 0x1;
+const MSG_PEEK: i32 = 0x2;
+const MSG_DONTROUTE: i32 = 0x4;
+const MSG_EOR: i32 = 0x8;
+const MSG_TRUNC: i32 = 0x10;
+const MSG_WAITALL: i32 = 0x40;
+const MSG_DONTWAIT: i32 = 0x80;
+const MSG_NOSIGNAL: i32 = 0x8_0000;
+
+const SOL_SOCKET: i32 = 0xffff;
+const SO_REUSEADDR: i32 = 0x4;
+const SO_BROADCAST: i32 = 0x20;
+const SO_SNDTIMEO: i32 = 0x1005;
+const SO_RCVTIMEO: i32 = 0x1006;
+const SO_ERROR: i32 = 0x1007;
+const IPPROTO_IP: i32 = 0;
+const IP_TTL: i32 = 4;
+const IP_MULTICAST_TTL: i32 = 10;
+const IP_MULTICAST_LOOP: i32 = 11;
+const IP_ADD_MEMBERSHIP: i32 = 12;
+const IP_DROP_MEMBERSHIP: i32 = 13;
+const IPPROTO_TCP: i32 = 6;
+const TCP_NODELAY: i32 = 1;
+const IPPROTO_IPV6: i32 = 41;
+const IPV6_MULTICAST_LOOP: i32 = 11;
+const IPV6_JOIN_GROUP: i32 = 12;
+const IPV6_LEAVE_GROUP: i32 = 13;
+
+unsafe extern "C" {
+    #[partial]
+    #[link_name = "socket"]
+    fn darwin_socket(family: i32, kind: i32, protocol: i32) -> i32;
+
+    #[partial]
+    #[link_name = "socketpair"]
+    fn darwin_socketpair(family: i32, kind: i32, protocol: i32, both: *mut i32) -> i32;
+
+    #[partial]
+    #[link_name = "bind"]
+    fn darwin_bind(socket: i32, address: *const u8, size: u32) -> i32;
+
+    #[partial]
+    #[link_name = "connect"]
+    fn darwin_connect(socket: i32, address: *const u8, size: u32) -> i32;
+
+    #[partial]
+    #[link_name = "listen"]
+    fn darwin_listen(socket: i32, backlog: i32) -> i32;
+
+    #[partial]
+    #[link_name = "accept"]
+    fn darwin_accept(socket: i32, address: *mut u8, size: *mut u32) -> i32;
+
+    #[partial]
+    #[link_name = "shutdown"]
+    fn darwin_shutdown(socket: i32, how: i32) -> i32;
+
+    #[partial]
+    #[link_name = "getsockname"]
+    fn darwin_getsockname(socket: i32, address: *mut u8, size: *mut u32) -> i32;
+
+    #[partial]
+    #[link_name = "getpeername"]
+    fn darwin_getpeername(socket: i32, address: *mut u8, size: *mut u32) -> i32;
+
+    #[partial]
+    #[link_name = "sendto"]
+    fn darwin_sendto(socket: i32, bytes: *const u8, size: usize, flags: i32, address: *const u8, address_size: u32) -> isize;
+
+    #[partial]
+    #[link_name = "recvfrom"]
+    fn darwin_recvfrom(socket: i32, buffer: *mut u8, size: usize, flags: i32, address: *mut u8, address_size: *mut u32) -> isize;
+
+    #[partial]
+    #[link_name = "setsockopt"]
+    fn darwin_setsockopt(socket: i32, level: i32, option: i32, value: *const u8, size: u32) -> i32;
+
+    #[partial]
+    #[link_name = "getsockopt"]
+    fn darwin_getsockopt(socket: i32, level: i32, option: i32, value: *mut u8, size: *mut u32) -> i32;
+
+    #[partial]
+    #[link_name = "poll"]
+    fn darwin_poll(entries: *mut u8, count: u32, timeout: i32) -> i32;
+}
+
+// ---- descriptors
+
+/// CLOEXEC and NONBLOCK, which Linux takes in a socket's type.
+#[partial]
+fn set_flags(file: i32, linux: u32) -> bool {
+    if linux & L_SOCK_CLOEXEC != 0 && unsafe { darwin::fcntl_set(file, F_SETFD, (), FD_CLOEXEC) } < 0 {
+        return false;
+    }
+    if linux & L_SOCK_NONBLOCK != 0 {
+        let flags = unsafe { darwin::fcntl_get(file, F_GETFL) };
+        if flags < 0 || unsafe { darwin::fcntl_set(file, F_SETFL, (), flags | darwin::O_NONBLOCK) } < 0 {
+            return false;
+        }
+    }
+    true
+}
+
+/// O_NONBLOCK on or off: Linux's `ioctl(FIONBIO)`, which std uses, is this.
+#[partial]
+fn set_nonblocking(file: i32, is_on: bool) -> isize {
+    let flags = unsafe { darwin::fcntl_get(file, F_GETFL) };
+    if flags < 0 {
+        return failed();
+    }
+    let wanted = if is_on { flags | darwin::O_NONBLOCK } else { flags & !darwin::O_NONBLOCK };
+    if wanted != flags && unsafe { darwin::fcntl_set(file, F_SETFL, (), wanted) } < 0 {
+        return failed();
+    }
+    0
+}
+
+/// Closes a descriptor that a failed call made, keeping the call's errno.
+#[partial]
+fn failed_closing(file: i32) -> isize {
+    let result = failed();
+    unsafe { darwin::close(file) };
+    result
+}
+
+fn family(linux: u32) -> Option<i32> {
+    match linux {
+        L_AF_UNIX => Some(AF_UNIX as i32),
+        L_AF_INET => Some(AF_INET as i32),
+        L_AF_INET6 => Some(AF_INET6 as i32),
+        _ => None,
+    }
+}
+
+/// Darwin's type for Linux's, whose flags are only CLOEXEC and NONBLOCK; 1 stream, 2 datagrams, 3 raw and 5
+/// sequenced packets are the same numbers.
+fn kind(linux: u32) -> Option<i32> {
+    if linux & !0xf & !(L_SOCK_NONBLOCK | L_SOCK_CLOEXEC) != 0 {
+        return None;
+    }
+    match linux & 0xf {
+        1 | 2 | 3 | 5 => Some((linux & 0xf) as i32),
+        _ => None,
+    }
+}
+
+#[partial]
+pub(crate) fn socket(family_number: u32, kind_number: u32, protocol: u32) -> isize {
+    let family = match family(family_number) {
+        Some(it) => it,
+        None => return -L_EAFNOSUPPORT,
+    };
+    let kind = match kind(kind_number) {
+        Some(it) => it,
+        None => return -L_EINVAL,
+    };
+    let file = unsafe { darwin_socket(family, kind, protocol as i32) };
+    if file < 0 {
+        return failed();
+    }
+    if !set_flags(file, kind_number) {
+        return failed_closing(file);
+    }
+    file as isize
+}
+
+/// The two descriptors go to `both` as two little-endian u32s.
+#[partial]
+pub(crate) fn socketpair(family_number: u32, kind_number: u32, protocol: u32, both: &mut [u8]) -> isize {
+    let family = match family(family_number) {
+        Some(it) => it,
+        None => return -L_EAFNOSUPPORT,
+    };
+    let kind = match kind(kind_number) {
+        Some(it) => it,
+        None => return -L_EINVAL,
+    };
+    if both.len() < 8 {
+        return -L_EFAULT;
+    }
+    let mut files: [i32; 2] = [-1, -1];
+    if unsafe { darwin_socketpair(family, kind, protocol as i32, files.as_mut_ptr()) } < 0 {
+        return failed();
+    }
+    if !set_flags(files[0], kind_number) || !set_flags(files[1], kind_number) {
+        let result = failed();
+        unsafe { darwin::close(files[0]) };
+        unsafe { darwin::close(files[1]) };
+        return result;
+    }
+    let (first, second) = ((files[0] as u32).to_le_bytes(), (files[1] as u32).to_le_bytes());
+    both[..4].copy_from_slice(&first);
+    both[4..8].copy_from_slice(&second);
+    0
+}
+
+// ---- addresses
+
+/// Darwin's form of a Linux address (its first `size` bytes), into `to`; its size, or minus Linux's errno.
+fn address_from_linux(linux: &[u8], size: usize, to: &mut [u8; 128]) -> isize {
+    if size < 2 || size > 128 || linux.len() < size {
+        return -L_EINVAL;
+    }
+    let family = linux[0] as u32 | (linux[1] as u32) << 8;
+    if family == L_AF_UNSPEC {
+        to[0] = SOCKADDR_IN_BYTES as u8;
+        to[1] = AF_UNSPEC;
+        return SOCKADDR_IN_BYTES as isize;
+    }
+    if family == L_AF_INET {
+        if size < 16 {
+            return -L_EINVAL;
+        }
+        to[0] = SOCKADDR_IN_BYTES as u8;
+        to[1] = AF_INET;
+        // The port and the address, in network order; then 8 zeros.
+        to[2..8].copy_from_slice(&linux[2..8]);
+        return SOCKADDR_IN_BYTES as isize;
+    }
+    if family == L_AF_INET6 {
+        if size < 24 {
+            return -L_EINVAL;
+        }
+        to[0] = SOCKADDR_IN6_BYTES as u8;
+        to[1] = AF_INET6;
+        // The port, the flow label and the address; then the scope, which an old, 24-byte form lacks.
+        to[2..24].copy_from_slice(&linux[2..24]);
+        if size >= 28 {
+            to[24..28].copy_from_slice(&linux[24..28]);
+        }
+        return SOCKADDR_IN6_BYTES as isize;
+    }
+    if family == L_AF_UNIX {
+        // An abstract name (a first zero) or no name at all: Darwin has neither.
+        if size == 2 || linux[2] == 0 {
+            return -L_EINVAL;
+        }
+        let mut length = 0;
+        while 2 + length < size && linux[2 + length] != 0 {
+            length += 1;
+        }
+        if length >= SOCKADDR_UN_PATH {
+            return -L_ENAMETOOLONG;
+        }
+        to[1] = AF_UNIX;
+        to[2..2 + length].copy_from_slice(&linux[2..2 + length]);
+        to[2 + length] = 0;
+        to[0] = (2 + length + 1) as u8;
+        return (2 + length + 1) as isize;
+    }
+    -L_EAFNOSUPPORT
+}
+
+/// Puts Darwin's address (`size` bytes of `from`) into `to` in Linux's form, at most as many bytes as the u32
+/// in `room` says, and puts the whole Linux size there, as Linux does.
+fn address_to_linux(from: &[u8; 128], size: u32, to: &mut [u8], room: &mut [u8]) {
+    if room.len() < 4 {
+        return;
+    }
+    let mut linux = [0u8; 128];
+    let mut length: usize = 2;
+    let family = if size >= 2 { from[1] } else { AF_UNSPEC };
+    if family == AF_INET {
+        linux[0] = L_AF_INET as u8;
+        linux[2..8].copy_from_slice(&from[2..8]);
+        length = 16;
+    } else if family == AF_INET6 {
+        linux[0] = L_AF_INET6 as u8;
+        linux[2..28].copy_from_slice(&from[2..28]);
+        length = 28;
+    } else if family == AF_UNIX {
+        linux[0] = L_AF_UNIX as u8;
+        let end = if (size as usize) < 2 + SOCKADDR_UN_PATH { size as usize } else { 2 + SOCKADDR_UN_PATH };
+        let mut path = 0;
+        while 2 + path < end && from[2 + path] != 0 {
+            path += 1;
+        }
+        linux[2..2 + path].copy_from_slice(&from[2..2 + path]);
+        length = if path > 0 { 2 + path + 1 } else { 2 };
+    }
+    let available = u32::from_le_bytes([room[0], room[1], room[2], room[3]]) as usize;
+    let mut copied = if available < length { available } else { length };
+    if copied > to.len() {
+        copied = to.len();
+    }
+    to[..copied].copy_from_slice(&linux[..copied]);
+    room[..4].copy_from_slice(&(length as u32).to_le_bytes());
+}
+
+#[partial]
+pub(crate) fn bind(file: u32, address: Option<&[u8]>, size: u32) -> isize {
+    let mut darwin_address = [0u8; 128];
+    let darwin_size = match address {
+        Some(it) => address_from_linux(it, size as usize, &mut darwin_address),
+        None => return -L_EFAULT,
+    };
+    if darwin_size < 0 {
+        return darwin_size;
+    }
+    answer(unsafe { darwin_bind(file as i32, darwin_address.as_ptr(), darwin_size as u32) } as isize)
+}
+
+#[partial]
+pub(crate) fn connect(file: u32, address: Option<&[u8]>, size: u32) -> isize {
+    let mut darwin_address = [0u8; 128];
+    let darwin_size = match address {
+        Some(it) => address_from_linux(it, size as usize, &mut darwin_address),
+        None => return -L_EFAULT,
+    };
+    if darwin_size < 0 {
+        return darwin_size;
+    }
+    answer(unsafe { darwin_connect(file as i32, darwin_address.as_ptr(), darwin_size as u32) } as isize)
+}
+
+/// Linux takes a backlog above its limit as its limit, and so does this, with Darwin's.
+#[partial]
+pub(crate) fn listen(file: u32, backlog: u32) -> isize {
+    let backlog = if backlog > SOMAXCONN { SOMAXCONN } else { backlog };
+    answer(unsafe { darwin_listen(file as i32, backlog as i32) } as isize)
+}
+
+/// `accept`, then the flags with `fcntl`. Between the two, a fork in another thread could inherit the
+/// descriptor; std's own programs start no processes that way.
+#[partial]
+pub(crate) fn accept4(file: u32, address: &mut [u8], size: &mut [u8], flags: u32) -> isize {
+    if flags & !(L_SOCK_NONBLOCK | L_SOCK_CLOEXEC) != 0 {
+        return -L_EINVAL;
+    }
+    let mut darwin_address = [0u8; 128];
+    let mut darwin_size: u32 = SOCKADDR_STORAGE_BYTES as u32;
+    let got = unsafe { darwin_accept(file as i32, darwin_address.as_mut_ptr(), &raw mut darwin_size) };
+    if got < 0 {
+        return failed();
+    }
+    if !set_flags(got, flags) {
+        return failed_closing(got);
+    }
+    address_to_linux(&darwin_address, darwin_size, address, size);
+    got as isize
+}
+
+/// SHUT_RD, SHUT_WR and SHUT_RDWR are 0, 1 and 2 on both.
+#[partial]
+pub(crate) fn shutdown(file: u32, how: u32) -> isize {
+    answer(unsafe { darwin_shutdown(file as i32, how as i32) } as isize)
+}
+
+#[partial]
+pub(crate) fn getsockname(file: u32, address: &mut [u8], size: &mut [u8]) -> isize {
+    let mut darwin_address = [0u8; 128];
+    let mut darwin_size: u32 = SOCKADDR_STORAGE_BYTES as u32;
+    if unsafe { darwin_getsockname(file as i32, darwin_address.as_mut_ptr(), &raw mut darwin_size) } < 0 {
+        return failed();
+    }
+    address_to_linux(&darwin_address, darwin_size, address, size);
+    0
+}
+
+#[partial]
+pub(crate) fn getpeername(file: u32, address: &mut [u8], size: &mut [u8]) -> isize {
+    let mut darwin_address = [0u8; 128];
+    let mut darwin_size: u32 = SOCKADDR_STORAGE_BYTES as u32;
+    if unsafe { darwin_getpeername(file as i32, darwin_address.as_mut_ptr(), &raw mut darwin_size) } < 0 {
+        return failed();
+    }
+    address_to_linux(&darwin_address, darwin_size, address, size);
+    0
+}
+
+// ---- data
+
+/// Darwin's MSG_ flags for Linux's, or `None` for one that Darwin lacks (MORE and CMSG_CLOEXEC are hints).
+fn message_flags(linux: u32) -> Option<i32> {
+    let known: u32 = 0x1 | 0x2 | 0x4 | 0x8 | 0x20 | 0x40 | 0x80 | 0x100 | 0x4000 | 0x8000 | 0x4000_0000;
+    if linux & !known != 0 {
+        return None;
+    }
+    let mut flags = 0;
+    if linux & 0x1 != 0 {
+        flags |= MSG_OOB;
+    }
+    if linux & 0x2 != 0 {
+        flags |= MSG_PEEK;
+    }
+    if linux & 0x4 != 0 {
+        flags |= MSG_DONTROUTE;
+    }
+    if linux & 0x20 != 0 {
+        flags |= MSG_TRUNC;
+    }
+    if linux & 0x40 != 0 {
+        flags |= MSG_DONTWAIT;
+    }
+    if linux & 0x80 != 0 {
+        flags |= MSG_EOR;
+    }
+    if linux & 0x100 != 0 {
+        flags |= MSG_WAITALL;
+    }
+    if linux & 0x4000 != 0 {
+        flags |= MSG_NOSIGNAL;
+    }
+    Some(flags)
+}
+
+#[partial]
+pub(crate) fn sendto(file: u32, bytes: &[u8], flags: u32, address: Option<&[u8]>, size: u32) -> isize {
+    let flags = match message_flags(flags) {
+        Some(it) => it,
+        None => return -L_EOPNOTSUPP,
+    };
+    let length = bytes.len();
+    let start: *const u8 = crate::io::start_for(bytes.as_ptr(), length);
+    let mut darwin_address = [0u8; 128];
+    let darwin_size = match address {
+        Some(it) => address_from_linux(it, size as usize, &mut darwin_address),
+        None => 0,
+    };
+    if darwin_size < 0 {
+        return darwin_size;
+    }
+    let to: *const u8 = if darwin_size == 0 { core::ptr::null() } else { darwin_address.as_ptr() };
+    answer(unsafe { darwin_sendto(file as i32, start, length, flags, to, darwin_size as u32) })
+}
+
+#[partial]
+pub(crate) fn recvfrom(file: u32, buffer: &mut [u8], flags: u32, address: &mut [u8], size: &mut [u8]) -> isize {
+    let flags = match message_flags(flags) {
+        Some(it) => it,
+        None => return -L_EOPNOTSUPP,
+    };
+    let length = buffer.len();
+    let start: *mut u8 = crate::io::start_for(buffer.as_mut_ptr(), length);
+    let mut darwin_address = [0u8; 128];
+    let mut darwin_size: u32 = SOCKADDR_STORAGE_BYTES as u32;
+    let got = unsafe { darwin_recvfrom(file as i32, start, length, flags, darwin_address.as_mut_ptr(), &raw mut darwin_size) };
+    if got < 0 {
+        return failed();
+    }
+    address_to_linux(&darwin_address, darwin_size, address, size);
+    got
+}
+
+#[partial]
+pub(crate) fn recvfrom_no_address(file: u32, buffer: &mut [u8], flags: u32, nothing: usize) -> isize {
+    let _ = nothing;
+    let flags = match message_flags(flags) {
+        Some(it) => it,
+        None => return -L_EOPNOTSUPP,
+    };
+    let length = buffer.len();
+    let start: *mut u8 = crate::io::start_for(buffer.as_mut_ptr(), length);
+    answer(unsafe { darwin_recvfrom(file as i32, start, length, flags, core::ptr::null_mut(), core::ptr::null_mut()) })
+}
+
+/// `struct pollfd` (an int descriptor, then the asked and the given events as two i16s) and the POLL bits that
+/// std uses (IN 1, PRI 2, OUT 4, ERR 8, HUP 0x10, NVAL 0x20) are the same; Linux's RDHUP (0x2000) is dropped.
+#[partial]
+pub(crate) fn poll(entries: &mut [u8], count: u32, timeout: u32) -> isize {
+    if (count as usize) * 8 > entries.len() {
+        return -L_EFAULT;
+    }
+    let mut index = 0;
+    while index < count as usize {
+        entries[index * 8 + 5] &= !0x20;
+        index += 1;
+    }
+    answer(unsafe { darwin_poll(entries.as_mut_ptr(), count, timeout as i32) } as isize)
+}
+
+/// Linux's FIONBIO: the u32 at `value` says whether to block.
+#[partial]
+pub(crate) fn ioctl_fionbio(file: u32, request: u32, value: Option<&[u8]>) -> isize {
+    let _ = request;
+    match value {
+        Some(it) if it.len() >= 4 => set_nonblocking(file as i32, it[0] != 0 || it[1] != 0 || it[2] != 0 || it[3] != 0),
+        _ => -L_EFAULT,
+    }
+}
+
+// ---- options
+
+/// How an option's value crosses: an int on both; a byte on Darwin but an int on Linux; or the same bytes.
+#[derive(Clone, Copy, PartialEq)]
+enum Value {
+    Int,
+    /// An int that is on or off: Darwin may read back the option's flag bit (SO_REUSEPORT's 0x200, say), Linux 1.
+    Flag,
+    Byte,
+    Same,
+}
+
+#[partial]
+fn set_option(file: u32, level: i32, option: i32, value: Value, bytes: Option<&[u8]>, size: u32) -> isize {
+    let bytes = match bytes {
+        Some(it) => it,
+        None => return -L_EFAULT,
+    };
+    let size = size as usize;
+    if size > bytes.len() || size == 0 {
+        return -L_EINVAL;
+    }
+    let result = if value == Value::Byte {
+        // Linux takes an int or a byte here; Darwin only a byte.
+        let byte = [bytes[0]];
+        unsafe { darwin_setsockopt(file as i32, level, option, byte.as_ptr(), 1) }
+    } else {
+        unsafe { darwin_setsockopt(file as i32, level, option, bytes.as_ptr(), size as u32) }
+    };
+    answer(result as isize)
+}
+
+/// Writes the value as Linux gives it: at most `room`'s u32 of bytes, and its size there.
+#[partial]
+fn get_option(file: u32, level: i32, option: i32, value: Value, buffer: &mut [u8], room: &mut [u8]) -> isize {
+    if room.len() < 4 {
+        return -L_EFAULT;
+    }
+    let mut got = [0u8; 32];
+    let mut size: u32 = 32;
+    if unsafe { darwin_getsockopt(file as i32, level, option, got.as_mut_ptr(), &raw mut size) } < 0 {
+        return failed();
+    }
+    if value == Value::Byte || (value == Value::Int && size == 1) {
+        got[1] = 0;
+        got[2] = 0;
+        got[3] = 0;
+        size = 4;
+    }
+    if value == Value::Flag {
+        let on: u32 = if (got[0] | got[1] | got[2] | got[3]) != 0 { 1 } else { 0 };
+        got[..4].copy_from_slice(&on.to_le_bytes());
+        size = 4;
+    }
+    if level == SOL_SOCKET && option == SO_ERROR {
+        let code = i32::from_le_bytes([got[0], got[1], got[2], got[3]]);
+        got[..4].copy_from_slice(&(darwin::linux_errno(code) as u32).to_le_bytes());
+    }
+    if level == SOL_SOCKET && (option == SO_RCVTIMEO || option == SO_SNDTIMEO) {
+        // A `timeval` is 16 bytes on both, but Darwin's microseconds are an int, then padding.
+        got[12] = 0;
+        got[13] = 0;
+        got[14] = 0;
+        got[15] = 0;
+        size = 16;
+    }
+    let available = u32::from_le_bytes([room[0], room[1], room[2], room[3]]) as usize;
+    let mut copied = if available < size as usize { available } else { size as usize };
+    if copied > buffer.len() {
+        copied = buffer.len();
+    }
+    buffer[..copied].copy_from_slice(&got[..copied]);
+    room[..4].copy_from_slice(&size.to_le_bytes());
+    0
+}
+
+// Each of std's options, by the name of `os::linux`'s wrapper. The Linux level and number that std passes
+// name the same option, so they are not read again.
+
+#[partial]
+pub(crate) fn setsockopt_reuseaddr(file: u32, level: u32, option: u32, value: Option<&[u8]>, size: u32) -> isize {
+    let _ = (level, option);
+    set_option(file, SOL_SOCKET, SO_REUSEADDR, Value::Int, value, size)
+}
+
+#[partial]
+pub(crate) fn setsockopt_broadcast(file: u32, level: u32, option: u32, value: Option<&[u8]>, size: u32) -> isize {
+    let _ = (level, option);
+    set_option(file, SOL_SOCKET, SO_BROADCAST, Value::Int, value, size)
+}
+
+#[partial]
+pub(crate) fn getsockopt_broadcast(file: u32, level: u32, option: u32, buffer: &mut [u8], room: &mut [u8]) -> isize {
+    let _ = (level, option);
+    get_option(file, SOL_SOCKET, SO_BROADCAST, Value::Flag, buffer, room)
+}
+
+#[partial]
+pub(crate) fn getsockopt_error(file: u32, level: u32, option: u32, buffer: &mut [u8], room: &mut [u8]) -> isize {
+    let _ = (level, option);
+    get_option(file, SOL_SOCKET, SO_ERROR, Value::Int, buffer, room)
+}
+
+/// Linux's 16-byte `timeval` (i64 seconds, i64 microseconds) is read by Darwin as its own (i64, then an int
+/// and padding), which is the same while the microseconds are below 2^31, as they are.
+#[partial]
+pub(crate) fn setsockopt_rcvtimeo(file: u32, level: u32, option: u32, value: Option<&[u8]>, size: u32) -> isize {
+    let _ = (level, option);
+    set_option(file, SOL_SOCKET, SO_RCVTIMEO, Value::Same, value, size)
+}
+
+#[partial]
+pub(crate) fn getsockopt_rcvtimeo(file: u32, level: u32, option: u32, buffer: &mut [u8], room: &mut [u8]) -> isize {
+    let _ = (level, option);
+    get_option(file, SOL_SOCKET, SO_RCVTIMEO, Value::Same, buffer, room)
+}
+
+#[partial]
+pub(crate) fn setsockopt_sndtimeo(file: u32, level: u32, option: u32, value: Option<&[u8]>, size: u32) -> isize {
+    let _ = (level, option);
+    set_option(file, SOL_SOCKET, SO_SNDTIMEO, Value::Same, value, size)
+}
+
+#[partial]
+pub(crate) fn getsockopt_sndtimeo(file: u32, level: u32, option: u32, buffer: &mut [u8], room: &mut [u8]) -> isize {
+    let _ = (level, option);
+    get_option(file, SOL_SOCKET, SO_SNDTIMEO, Value::Same, buffer, room)
+}
+
+#[partial]
+pub(crate) fn setsockopt_nodelay(file: u32, level: u32, option: u32, value: Option<&[u8]>, size: u32) -> isize {
+    let _ = (level, option);
+    set_option(file, IPPROTO_TCP, TCP_NODELAY, Value::Int, value, size)
+}
+
+#[partial]
+pub(crate) fn getsockopt_nodelay(file: u32, level: u32, option: u32, buffer: &mut [u8], room: &mut [u8]) -> isize {
+    let _ = (level, option);
+    get_option(file, IPPROTO_TCP, TCP_NODELAY, Value::Flag, buffer, room)
+}
+
+#[partial]
+pub(crate) fn setsockopt_ip_ttl(file: u32, level: u32, option: u32, value: Option<&[u8]>, size: u32) -> isize {
+    let _ = (level, option);
+    set_option(file, IPPROTO_IP, IP_TTL, Value::Int, value, size)
+}
+
+#[partial]
+pub(crate) fn getsockopt_ip_ttl(file: u32, level: u32, option: u32, buffer: &mut [u8], room: &mut [u8]) -> isize {
+    let _ = (level, option);
+    get_option(file, IPPROTO_IP, IP_TTL, Value::Int, buffer, room)
+}
+
+#[partial]
+pub(crate) fn setsockopt_ip_multicast_ttl(file: u32, level: u32, option: u32, value: Option<&[u8]>, size: u32) -> isize {
+    let _ = (level, option);
+    set_option(file, IPPROTO_IP, IP_MULTICAST_TTL, Value::Byte, value, size)
+}
+
+#[partial]
+pub(crate) fn getsockopt_ip_multicast_ttl(file: u32, level: u32, option: u32, buffer: &mut [u8], room: &mut [u8]) -> isize {
+    let _ = (level, option);
+    get_option(file, IPPROTO_IP, IP_MULTICAST_TTL, Value::Byte, buffer, room)
+}
+
+#[partial]
+pub(crate) fn setsockopt_ip_multicast_loop(file: u32, level: u32, option: u32, value: Option<&[u8]>, size: u32) -> isize {
+    let _ = (level, option);
+    set_option(file, IPPROTO_IP, IP_MULTICAST_LOOP, Value::Byte, value, size)
+}
+
+#[partial]
+pub(crate) fn getsockopt_ip_multicast_loop(file: u32, level: u32, option: u32, buffer: &mut [u8], room: &mut [u8]) -> isize {
+    let _ = (level, option);
+    get_option(file, IPPROTO_IP, IP_MULTICAST_LOOP, Value::Byte, buffer, room)
+}
+
+#[partial]
+pub(crate) fn setsockopt_ipv6_multicast_loop(file: u32, level: u32, option: u32, value: Option<&[u8]>, size: u32) -> isize {
+    let _ = (level, option);
+    set_option(file, IPPROTO_IPV6, IPV6_MULTICAST_LOOP, Value::Int, value, size)
+}
+
+#[partial]
+pub(crate) fn getsockopt_ipv6_multicast_loop(file: u32, level: u32, option: u32, buffer: &mut [u8], room: &mut [u8]) -> isize {
+    let _ = (level, option);
+    get_option(file, IPPROTO_IPV6, IPV6_MULTICAST_LOOP, Value::Flag, buffer, room)
+}
+
+/// `struct ip_mreq` (two IPv4 addresses) is the same on both.
+#[partial]
+pub(crate) fn setsockopt_ip_add_membership(file: u32, level: u32, option: u32, value: Option<&[u8]>, size: u32) -> isize {
+    let _ = (level, option);
+    set_option(file, IPPROTO_IP, IP_ADD_MEMBERSHIP, Value::Same, value, size)
+}
+
+#[partial]
+pub(crate) fn setsockopt_ip_drop_membership(file: u32, level: u32, option: u32, value: Option<&[u8]>, size: u32) -> isize {
+    let _ = (level, option);
+    set_option(file, IPPROTO_IP, IP_DROP_MEMBERSHIP, Value::Same, value, size)
+}
+
+/// `struct ipv6_mreq` (an IPv6 address and an interface index) is the same on both.
+#[partial]
+pub(crate) fn setsockopt_ipv6_add_membership(file: u32, level: u32, option: u32, value: Option<&[u8]>, size: u32) -> isize {
+    let _ = (level, option);
+    set_option(file, IPPROTO_IPV6, IPV6_JOIN_GROUP, Value::Same, value, size)
+}
+
+#[partial]
+pub(crate) fn setsockopt_ipv6_drop_membership(file: u32, level: u32, option: u32, value: Option<&[u8]>, size: u32) -> isize {
+    let _ = (level, option);
+    set_option(file, IPPROTO_IPV6, IPV6_LEAVE_GROUP, Value::Same, value, size)
+}

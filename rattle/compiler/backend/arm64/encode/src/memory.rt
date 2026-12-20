@@ -1,0 +1,235 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Loads and stores: the offset forms, pairs, literals, and the ordered, exclusive and LSE atomic forms.
+//! In every base register field 31 is sp; in rt, rt2 and rs it is the zero register.
+
+use crate::imm::Offset;
+use crate::{ZR, field, reg};
+
+/// What an access does with the register. The vector forms name b, h, s, d or q registers.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Access {
+    Store,
+    Load,
+    /// LDRSB, LDRSH and LDRSW to an x register; in `pair`, LDPSW.
+    LoadSigned64,
+    /// LDRSB and LDRSH to a w register.
+    LoadSigned32,
+    StoreVector,
+    LoadVector,
+}
+
+/// How many bytes it moves. Sixteen is only for the vector forms.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Bytes {
+    One,
+    Two,
+    Four,
+    Eight,
+    Sixteen,
+}
+
+/// How a register offset is extended. Lsl reads the whole of an x register.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Index {
+    Uxtw,
+    Lsl,
+    Sxtw,
+    Sxtx,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PairIndex {
+    Offset,
+    Pre,
+    Post,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Literal {
+    W,
+    X,
+    Sw,
+    S,
+    D,
+    Q,
+}
+
+/// [rn] op= rs, with the old value to rt. Swp stores rs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Atomic {
+    Add,
+    Clr,
+    Eor,
+    Set,
+    Smax,
+    Smin,
+    Umax,
+    Umin,
+    Swp,
+}
+
+/// log2 of the bytes, by which a scaled offset counts.
+pub fn scale(b: Bytes) -> u32 {
+    match b {
+        Bytes::One => 0,
+        Bytes::Two => 1,
+        Bytes::Four => 2,
+        Bytes::Eight => 3,
+        Bytes::Sixteen => 4,
+    }
+}
+
+/// size, V and opc, at bits 31-30, 26 and 23-22.
+fn access_bits(op: Access, b: Bytes) -> u32 {
+    let size = if b == Bytes::Sixteen { 0 } else { scale(b) };
+    let wide = b == Bytes::Sixteen;
+    let (v, opc) = match op {
+        Access::Store => (0, 0),
+        Access::Load => (0, 1),
+        Access::LoadSigned64 => (0, 2),
+        Access::LoadSigned32 => (0, 3),
+        Access::StoreVector => (1, if wide { 2 } else { 0 }),
+        Access::LoadVector => (1, if wide { 3 } else { 1 }),
+    };
+    size << 30 | v << 26 | opc << 22
+}
+
+/// `imm12` counts the access's bytes, as `imm::offset_form` gives it.
+pub fn load_store_scaled(op: Access, b: Bytes, rt: u32, rn: u32, imm12: u32) -> u32 {
+    access_bits(op, b) | 0x3900_0000 | field(imm12, 12) << 10 | reg(rn) << 5 | reg(rt)
+}
+
+fn nine(op: Access, b: Bytes, form: u32, rt: u32, rn: u32, imm9: u32) -> u32 {
+    access_bits(op, b) | 0x3800_0000 | form | field(imm9, 9) << 12 | reg(rn) << 5 | reg(rt)
+}
+
+/// LDUR and STUR: `imm9` is a signed count of bytes.
+pub fn load_store_unscaled(op: Access, b: Bytes, rt: u32, rn: u32, imm9: u32) -> u32 {
+    nine(op, b, 0, rt, rn, imm9)
+}
+
+/// Writes rn + imm9 back to rn after the access.
+pub fn load_store_post(op: Access, b: Bytes, rt: u32, rn: u32, imm9: u32) -> u32 {
+    nine(op, b, 0x400, rt, rn, imm9)
+}
+
+/// Writes rn + imm9 back to rn before the access.
+pub fn load_store_pre(op: Access, b: Bytes, rt: u32, rn: u32, imm9: u32) -> u32 {
+    nine(op, b, 0xC00, rt, rn, imm9)
+}
+
+fn index_bits(index: Index) -> u32 {
+    match index {
+        Index::Uxtw => 2,
+        Index::Lsl => 3,
+        Index::Sxtw => 6,
+        Index::Sxtx => 7,
+    }
+}
+
+/// At rn + rm, rm extended and, where `scaled`, multiplied by the access's bytes.
+pub fn load_store_reg(op: Access, b: Bytes, rt: u32, rn: u32, rm: u32, index: Index, scaled: bool) -> u32 {
+    let s = if scaled { 0x1000 } else { 0 };
+    access_bits(op, b) | 0x3820_0800 | reg(rm) << 16 | index_bits(index) << 13 | s | reg(rn) << 5 | reg(rt)
+}
+
+/// The access at a form that has one; a `Register` offset has none, and goes to `load_store_reg`.
+pub fn load_store_offset(op: Access, b: Bytes, rt: u32, rn: u32, form: Offset) -> Option<u32> {
+    match form {
+        Offset::Scaled { imm12 } => Some(load_store_scaled(op, b, rt, rn, imm12)),
+        Offset::Unscaled { imm9 } => Some(load_store_unscaled(op, b, rt, rn, imm9)),
+        Offset::Register => None,
+    }
+}
+
+/// `offset` is the 19-bit field from `imm::branch19`.
+pub fn load_literal(kind: Literal, rt: u32, offset: u32) -> u32 {
+    let bits = match kind {
+        Literal::W => 0x1800_0000,
+        Literal::X => 0x5800_0000,
+        Literal::Sw => 0x9800_0000,
+        Literal::S => 0x1C00_0000,
+        Literal::D => 0x5C00_0000,
+        Literal::Q => 0x9C00_0000,
+    };
+    bits | field(offset, 19) << 5 | reg(rt)
+}
+
+/// LDP, STP and LDPSW: Four and Eight bytes for general registers, and Sixteen too for vector ones.
+/// `imm7` counts the bytes of one register, as `imm::pair` gives it.
+pub fn pair(op: Access, b: Bytes, index: PairIndex, rt: u32, rt2: u32, rn: u32, imm7: u32) -> u32 {
+    let (opc, v, load) = match op {
+        Access::Store => (if b == Bytes::Eight { 2 } else { 0 }, 0, 0),
+        Access::Load => (if b == Bytes::Eight { 2 } else { 0 }, 0, 1),
+        Access::LoadSigned64 | Access::LoadSigned32 => (1, 0, 1),
+        Access::StoreVector => (scale(b) - 2, 1, 0),
+        Access::LoadVector => (scale(b) - 2, 1, 1),
+    };
+    let form = match index {
+        PairIndex::Offset => 0x0100_0000,
+        PairIndex::Pre => 0x0180_0000,
+        PairIndex::Post => 0x0080_0000,
+    };
+    field(opc, 2) << 30
+        | 0x2800_0000
+        | v << 26
+        | form
+        | load << 22
+        | field(imm7, 7) << 15
+        | reg(rt2) << 10
+        | reg(rn) << 5
+        | reg(rt)
+}
+
+/// The exclusive and ordered forms take One to Eight bytes.
+fn ordered(b: Bytes, bits: u32, rs: u32, rt: u32, rn: u32) -> u32 {
+    scale(b) << 30 | bits | reg(rs) << 16 | 0x7C00 | reg(rn) << 5 | reg(rt)
+}
+
+/// LDAR.
+pub fn load_acquire(b: Bytes, rt: u32, rn: u32) -> u32 {
+    ordered(b, 0x08C0_8000, ZR, rt, rn)
+}
+
+/// STLR.
+pub fn store_release(b: Bytes, rt: u32, rn: u32) -> u32 {
+    ordered(b, 0x0880_8000, ZR, rt, rn)
+}
+
+/// LDXR, or LDAXR where `acquire`.
+pub fn load_exclusive(b: Bytes, acquire: bool, rt: u32, rn: u32) -> u32 {
+    ordered(b, if acquire { 0x0840_8000 } else { 0x0840_0000 }, ZR, rt, rn)
+}
+
+/// STXR, or STLXR where `release`; rs gets 0 where the store happened.
+pub fn store_exclusive(b: Bytes, release: bool, rs: u32, rt: u32, rn: u32) -> u32 {
+    ordered(b, if release { 0x0800_8000 } else { 0x0800_0000 }, rs, rt, rn)
+}
+
+/// CAS, CASA, CASL and CASAL: compares [rn] with rs, stores rt where they are equal, and leaves the old
+/// value in rs.
+pub fn compare_swap(b: Bytes, acquire: bool, release: bool, rs: u32, rt: u32, rn: u32) -> u32 {
+    let a = if acquire { 0x0040_0000 } else { 0 };
+    let r = if release { 0x8000 } else { 0 };
+    ordered(b, 0x08A0_0000 | a | r, rs, rt, rn)
+}
+
+/// The LSE memory operations.
+pub fn atomic(op: Atomic, b: Bytes, acquire: bool, release: bool, rs: u32, rt: u32, rn: u32) -> u32 {
+    let bits = match op {
+        Atomic::Add => 0,
+        Atomic::Clr => 0x1000,
+        Atomic::Eor => 0x2000,
+        Atomic::Set => 0x3000,
+        Atomic::Smax => 0x4000,
+        Atomic::Smin => 0x5000,
+        Atomic::Umax => 0x6000,
+        Atomic::Umin => 0x7000,
+        Atomic::Swp => 0x8000,
+    };
+    let a = if acquire { 0x0080_0000 } else { 0 };
+    let r = if release { 0x0040_0000 } else { 0 };
+    scale(b) << 30 | 0x3820_0000 | a | r | reg(rs) << 16 | bits | reg(rn) << 5 | reg(rt)
+}

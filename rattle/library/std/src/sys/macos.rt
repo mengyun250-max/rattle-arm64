@@ -1,0 +1,481 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! aarch64-macos: the calls of `sys/linux.rt`, with the same names and signatures, made directly with
+//! libSystem (`sys::darwin`), not through the runtime's Linux-over-libSystem shim. Each answers as Linux
+//! does: the result, or minus Linux's errno, so `io::decode` and std's errors stay as they are. Where std
+//! still passes Linux's flags or reads Linux's layouts, the conversion is here, in Rattle, and not in C.
+
+use crate::io;
+use crate::sys::darwin;
+
+/// Minus Linux's number for this thread's errno.
+#[partial]
+fn failed() -> isize {
+    -(darwin::linux_errno(darwin::errno()) as isize)
+}
+
+/// The answer of a libSystem call that returns -1 and sets errno.
+#[partial]
+fn answer(result: isize) -> isize {
+    if result < 0 { failed() } else { result }
+}
+
+/// The calls of `intrinsics`, which take raw pointers and sizes.
+pub(crate) mod raw {
+    use super::{answer, failed};
+    use crate::sys::darwin;
+
+    // g11: P5.3's vectored and positioned IO, seeking, syncing, and the path calls of `fs`.
+    pub(crate) use super::files::raw::{
+        fdatasync, fsync, ftruncate, lseek, mkdirat, preadv, preadv2, pread64, pwritev, pwritev2, pwrite64, readv,
+        renameat2, unlinkat, writev,
+    };
+
+    #[partial]
+    pub(crate) unsafe fn read(file: u32, buffer: *mut u8, size: usize) -> isize {
+        answer(unsafe { darwin::read(file as i32, buffer, size) })
+    }
+
+    #[partial]
+    pub(crate) unsafe fn write(file: u32, bytes: *const u8, size: usize) -> isize {
+        answer(unsafe { darwin::write(file as i32, bytes, size) })
+    }
+
+    /// Linux closes the descriptor even when it says EINTR, and so does Darwin; std takes that as done.
+    #[partial]
+    pub(crate) unsafe fn close(file: u32) -> isize {
+        if unsafe { darwin::close(file as i32) } < 0 && darwin::errno() != darwin::EINTR {
+            return failed();
+        }
+        0
+    }
+
+    /// `flags` and `mode` are Linux's; `path` ends with its zero.
+    #[partial]
+    pub(crate) unsafe fn openat(directory: u32, path: *const u8, flags: u32, mode: u32, path_size: usize) -> isize {
+        let _ = path_size;
+        let darwin_flags = match super::open_flags(flags) {
+            Some(it) => it,
+            None => return -super::L_EOPNOTSUPP,
+        };
+        let file = unsafe { darwin::openat(super::at(directory), path, darwin_flags, (), mode & 0o7777) };
+        if file < 0 {
+            return failed();
+        }
+        if flags & super::L_O_DIRECT != 0 {
+            unsafe { darwin::fcntl_set(file, darwin::F_NOCACHE, (), 1) };
+        }
+        file as isize
+    }
+
+    /// Fills the 144 bytes at `status` as Linux's `struct stat`.
+    #[partial]
+    pub(crate) unsafe fn fstat(file: u32, status: *mut u8) -> isize {
+        let mut found = darwin::NO_STAT;
+        let result = unsafe { darwin::fstat(file as i32, &raw mut found) };
+        super::status(result, &found, unsafe { core::slice::from_raw_parts_mut(status, super::LINUX_STAT_BYTES) })
+    }
+
+    /// `flags` are Linux's AT_ flags: SYMLINK_NOFOLLOW, NO_AUTOMOUNT (which Darwin needn't) and EMPTY_PATH.
+    #[partial]
+    pub(crate) unsafe fn newfstatat(directory: u32, path: *const u8, status: *mut u8, flags: u32, path_size: usize) -> isize {
+        let _ = path_size;
+        if flags & !(super::L_AT_SYMLINK_NOFOLLOW | super::L_AT_NO_AUTOMOUNT | super::L_AT_EMPTY_PATH) != 0 {
+            return -super::L_EINVAL;
+        }
+        let mut found = darwin::NO_STAT;
+        let result = if flags & super::L_AT_EMPTY_PATH != 0 && unsafe { *path } == 0 {
+            if directory == super::L_AT_FDCWD {
+                unsafe { darwin::stat(b".\0".as_ptr(), &raw mut found) }
+            } else {
+                unsafe { darwin::fstat(directory as i32, &raw mut found) }
+            }
+        } else {
+            let nofollow = if flags & super::L_AT_SYMLINK_NOFOLLOW != 0 { darwin::AT_SYMLINK_NOFOLLOW } else { 0 };
+            unsafe { darwin::fstatat(super::at(directory), path, &raw mut found, nofollow) }
+        };
+        super::status(result, &found, unsafe { core::slice::from_raw_parts_mut(status, super::LINUX_STAT_BYTES) })
+    }
+
+    /// Linux's `getdents64`: Darwin's entries, repacked in place as `struct linux_dirent64`s.
+    #[partial]
+    pub(crate) unsafe fn getdents64(file: u32, buffer: *mut u8, size: u32) -> isize {
+        super::entries(file as i32, buffer, size as usize)
+    }
+}
+
+#[partial]
+pub(crate) fn read(file: u32, buffer: &mut [u8]) -> isize {
+    let size = buffer.len();
+    let start: *mut u8 = io::start_for(buffer.as_mut_ptr(), size);
+    unsafe { raw::read(file, start, size) }
+}
+
+#[partial]
+pub(crate) fn write(file: u32, bytes: &[u8]) -> isize {
+    let size = bytes.len();
+    let start: *const u8 = io::start_for(bytes.as_ptr(), size);
+    unsafe { raw::write(file, start, size) }
+}
+
+#[partial]
+pub(crate) unsafe fn close(file: u32) -> isize {
+    unsafe { raw::close(file) }
+}
+
+#[partial]
+pub(crate) fn exit_group(status: u8) -> ! {
+    unsafe { darwin::exit_now(status as i32) };
+    crate::intrinsics::abort()
+}
+
+// ---- time
+
+/// The clocks that `clock_gettime` takes, in Darwin's numbers.
+pub(crate) const CLOCK_REALTIME: u32 = darwin::CLOCK_REALTIME;
+/// Linux's monotonic clock stops while the machine sleeps, as Darwin's CLOCK_UPTIME_RAW does; Darwin's
+/// CLOCK_MONOTONIC would count the sleep too.
+pub(crate) const CLOCK_MONOTONIC: u32 = darwin::CLOCK_UPTIME_RAW;
+
+/// `clock` is one of Darwin's clocks, such as `CLOCK_MONOTONIC` here. The 16 bytes are Linux's `timespec`,
+/// which is Darwin's too.
+///
+/// libSystem writes the reading straight into `buffer`, with no copy: P5.2's byte-at-a-time copy made a read
+/// cost about 2 µs (P5.3's `clock` probe measures it).
+#[partial]
+pub(crate) fn clock_gettime(clock: u32, buffer: &mut [u8]) -> isize {
+    if buffer.len() < 16 {
+        return -L_EFAULT;
+    }
+    if unsafe { darwin::clock_gettime_into(clock, buffer.as_mut_ptr()) } < 0 {
+        return failed();
+    }
+    0
+}
+
+// ---- bytes
+
+/// Puts a little-endian u64 at `at`.
+#[partial]
+fn put8(bytes: &mut [u8], at: usize, value: u64) {
+    let all = value.to_le_bytes();
+    let mut index = 0;
+    while index < 8 {
+        bytes[at + index] = all[index];
+        index += 1;
+    }
+}
+
+// ---- files
+
+/// Linux's numbers that std passes or expects here: its errno values, AT_ and O_ flags (x86-64's).
+const L_EIO: isize = 5;
+const L_EFAULT: isize = 14;
+const L_EINVAL: isize = 22;
+const L_ENOSYS: isize = 38;
+const L_EOPNOTSUPP: isize = 95;
+
+const L_AT_FDCWD: u32 = 0xffff_ff9c;
+const L_AT_SYMLINK_NOFOLLOW: u32 = 0x100;
+const L_AT_NO_AUTOMOUNT: u32 = 0x800;
+const L_AT_EMPTY_PATH: u32 = 0x1000;
+
+const L_O_ACCMODE: u32 = 0o3;
+const L_O_CREAT: u32 = 0o100;
+const L_O_EXCL: u32 = 0o200;
+const L_O_NOCTTY: u32 = 0o400;
+const L_O_TRUNC: u32 = 0o1000;
+const L_O_APPEND: u32 = 0o2000;
+const L_O_NONBLOCK: u32 = 0o4000;
+const L_O_DSYNC: u32 = 0o10000;
+const L_O_ASYNC: u32 = 0o20000;
+const L_O_DIRECT: u32 = 0o40000;
+const L_O_DIRECTORY: u32 = 0o200000;
+const L_O_NOFOLLOW: u32 = 0o400000;
+const L_O_CLOEXEC: u32 = 0o2000000;
+const L_O_SYNC: u32 = 0o4000000;
+const L_O_PATH: u32 = 0o10000000;
+const L_O_TMPFILE: u32 = 0o20000000;
+
+/// Linux's x86-64 `struct stat`, which std's `fs::status` reads.
+const LINUX_STAT_BYTES: usize = 144;
+
+/// A directory's descriptor: Linux's AT_FDCWD is -100, and Darwin's (-2) is no descriptor on Linux.
+fn at(directory: u32) -> i32 {
+    if directory == L_AT_FDCWD {
+        return darwin::AT_FDCWD;
+    }
+    if directory as i32 == darwin::AT_FDCWD {
+        return -1;
+    }
+    directory as i32
+}
+
+/// Darwin's open flags for Linux's, or `None` for O_TMPFILE, which Darwin lacks.
+fn open_flags(linux: u32) -> Option<i32> {
+    if linux & L_O_TMPFILE != 0 {
+        return None;
+    }
+    // Linux's access mode 3 asks for ioctl access only.
+    let mut flags = if linux & L_O_ACCMODE == 3 { darwin::O_RDWR } else { (linux & L_O_ACCMODE) as i32 };
+    if linux & L_O_CREAT != 0 {
+        flags |= darwin::O_CREAT;
+    }
+    if linux & L_O_EXCL != 0 {
+        flags |= darwin::O_EXCL;
+    }
+    if linux & L_O_NOCTTY != 0 {
+        flags |= darwin::O_NOCTTY;
+    }
+    if linux & L_O_TRUNC != 0 {
+        flags |= darwin::O_TRUNC;
+    }
+    if linux & L_O_APPEND != 0 {
+        flags |= darwin::O_APPEND;
+    }
+    if linux & L_O_NONBLOCK != 0 {
+        flags |= darwin::O_NONBLOCK;
+    }
+    if linux & L_O_SYNC != 0 {
+        flags |= darwin::O_SYNC;
+    } else if linux & L_O_DSYNC != 0 {
+        flags |= darwin::O_DSYNC;
+    }
+    if linux & L_O_ASYNC != 0 {
+        flags |= darwin::O_ASYNC;
+    }
+    if linux & L_O_DIRECTORY != 0 {
+        flags |= darwin::O_DIRECTORY;
+    }
+    if linux & L_O_NOFOLLOW != 0 {
+        flags |= darwin::O_NOFOLLOW;
+    }
+    if linux & L_O_CLOEXEC != 0 {
+        flags |= darwin::O_CLOEXEC;
+    }
+    if linux & L_O_PATH != 0 {
+        // A descriptor only to name the file. Darwin has none, so this opens it to read, and a link itself
+        // where Linux would.
+        flags &= darwin::O_DIRECTORY | darwin::O_CLOEXEC | darwin::O_NOFOLLOW;
+        if flags & darwin::O_NOFOLLOW != 0 && flags & darwin::O_DIRECTORY == 0 {
+            flags = (flags & !darwin::O_NOFOLLOW) | darwin::O_SYMLINK;
+        }
+    }
+    Some(flags)
+}
+
+#[partial]
+pub(crate) fn openat(directory: u32, path: &[u8], flags: u32, mode: u32) -> isize {
+    unsafe { raw::openat(directory, path.as_ptr(), flags, mode, path.len()) }
+}
+
+#[partial]
+pub(crate) fn fstat(file: u32, buffer: &mut [u8]) -> isize {
+    unsafe { raw::fstat(file, buffer.as_mut_ptr()) }
+}
+
+#[partial]
+pub(crate) fn newfstatat(directory: u32, path: &[u8], buffer: &mut [u8], flags: u32) -> isize {
+    unsafe { raw::newfstatat(directory, path.as_ptr(), buffer.as_mut_ptr(), flags, path.len()) }
+}
+
+#[partial]
+pub(crate) fn lstat(path: &[u8], buffer: &mut [u8]) -> isize {
+    let mut found = darwin::NO_STAT;
+    let result = unsafe { darwin::lstat(path.as_ptr(), &raw mut found) };
+    status(result, &found, buffer)
+}
+
+/// Darwin has no `statx`. Linux's ENOSYS, as from an old kernel, makes std fall back on `newfstatat`.
+pub(crate) fn statx(directory: u32, path: &[u8], flags: u32, mask: u32, buffer: &mut [u8]) -> isize {
+    let _ = (directory, path, flags, mask, buffer);
+    -L_ENOSYS
+}
+
+#[partial]
+pub(crate) fn getdents64(file: u32, buffer: &mut [u8], size: u32) -> isize {
+    unsafe { raw::getdents64(file, buffer.as_mut_ptr(), size) }
+}
+
+/// Linux's `struct stat` (x86-64) of Darwin's, into `to`'s first 144 bytes, if `result` is 0.
+#[partial]
+fn status(result: i32, from: &darwin::Stat, to: &mut [u8]) -> isize {
+    if result < 0 {
+        return failed();
+    }
+    let mut index = 0;
+    while index < LINUX_STAT_BYTES {
+        to[index] = 0;
+        index += 1;
+    }
+    put8(to, 0, device(from.device));
+    put8(to, 8, from.inode);
+    put8(to, 16, from.links as u64);
+    put4(to, 24, from.mode as u32);
+    put4(to, 28, from.owner);
+    put4(to, 32, from.group);
+    put8(to, 40, device(from.special));
+    put8(to, 48, from.size as u64);
+    put8(to, 56, from.block_size as i64 as u64);
+    put8(to, 64, from.blocks as u64);
+    put8(to, 72, from.accessed.seconds as u64);
+    put8(to, 80, from.accessed.nanoseconds as u64);
+    put8(to, 88, from.modified.seconds as u64);
+    put8(to, 96, from.modified.nanoseconds as u64);
+    put8(to, 104, from.changed.seconds as u64);
+    put8(to, 112, from.changed.nanoseconds as u64);
+    0
+}
+
+/// Linux's encoding of a device number (glibc's `makedev`), for Darwin's.
+fn device(darwin: i32) -> u64 {
+    let number = darwin as u32 as u64;
+    let (major, minor) = (number >> 24, number & 0xff_ffff);
+    ((major & 0xffff_f000) << 32) | ((major & 0xfff) << 8) | ((minor & 0xffff_ff00) << 12) | (minor & 0xff)
+}
+
+/// Linux's `getdents64` over Darwin's `__getdirentries64`, as the shim did it.
+///
+/// Darwin's record is d_ino, d_seekoff, d_reclen, d_namlen, d_type and the name; Linux's is d_ino, d_off,
+/// d_reclen, d_type and the name, each a multiple of 8 bytes. A Linux record is never longer than Darwin's for
+/// the same name ((27 + n) / 8 * 8 against (32 + n) / 8 * 8), so the copy runs forward through the buffer.
+#[partial]
+fn entries(file: i32, buffer: *mut u8, size: usize) -> isize {
+    let mut base: i64 = 0;
+    let start = unsafe { darwin::lseek(file, 0, darwin::SEEK_CUR) };
+    // Answer what Linux answers without touching the buffer: EBADF for a closed descriptor, EFAULT for null.
+    if unsafe { darwin::fcntl_get(file, darwin::F_GETFD) } < 0 {
+        return failed();
+    }
+    if size > 0 && crate::intrinsics::addr(buffer) == 0 {
+        return -L_EFAULT;
+    }
+    let mut got = 0;
+    let mut first = 0;
+    if size > 0 {
+        let bytes = unsafe { core::slice::from_raw_parts_mut(buffer, size) };
+        // Cleared, to see if a record came (macOS 15, below).
+        if size >= 18 {
+            bytes[16] = 0;
+            bytes[17] = 0;
+        }
+        got = unsafe { darwin::getdirentries64(file, buffer, size, &raw mut base) };
+        if got < 0 {
+            return failed();
+        }
+        if got >= 18 {
+            first = get2(bytes, darwin::DIRENT_RECLEN);
+        }
+    }
+    if got > 0 && (got < 21 || first < 21 || first as isize > got) {
+        // macOS 15 answers a buffer too small for the next entry with the buffer's size, writes no record and
+        // moves on. Take it as "none fitted", from where the call started.
+        unsafe { darwin::lseek(file, start, darwin::SEEK_SET) };
+        got = 0;
+    }
+    if got == 0 && size < 2048 {
+        // Darwin also answers 0 when the next entry doesn't fit, where Linux says EINVAL. 2048 bytes hold any
+        // entry, so if they find one, go back and say EINVAL.
+        let mut probe = [0u8; 2048];
+        let more = unsafe { darwin::getdirentries64(file, probe.as_mut_ptr(), 2048, &raw mut base) };
+        if more != 0 {
+            unsafe { darwin::lseek(file, start, darwin::SEEK_SET) };
+            return if more < 0 { failed() } else { -L_EINVAL };
+        }
+        return 0;
+    }
+    let bytes = unsafe { core::slice::from_raw_parts_mut(buffer, size) };
+    let got = got as usize;
+    let (mut from, mut to) = (0usize, 0usize);
+    while from + darwin::DIRENT_NAME <= got {
+        let inode = get8(bytes, from);
+        let offset = get8(bytes, from + darwin::DIRENT_SEEKOFF);
+        let length = get2(bytes, from + darwin::DIRENT_RECLEN);
+        let name_length = get2(bytes, from + darwin::DIRENT_NAMLEN);
+        let kind = bytes[from + darwin::DIRENT_TYPE];
+        if length < darwin::DIRENT_NAME || from + length > got {
+            return -L_EIO;
+        }
+        let record = (19 + name_length + 1 + 7) / 8 * 8;
+        // The name moves forward (to + 19 < from + 21), so a forward copy keeps it.
+        let mut index = 0;
+        while index < name_length {
+            bytes[to + 19 + index] = bytes[from + darwin::DIRENT_NAME + index];
+            index += 1;
+        }
+        let mut rest = to + 19 + name_length;
+        while rest < to + record {
+            bytes[rest] = 0;
+            rest += 1;
+        }
+        put8(bytes, to, inode);
+        put8(bytes, to + 8, offset);
+        bytes[to + 16] = record as u8;
+        bytes[to + 17] = (record >> 8) as u8;
+        bytes[to + 18] = kind;
+        from += length;
+        to += record;
+    }
+    to as isize
+}
+
+/// Puts a little-endian u32 at `at`.
+#[partial]
+fn put4(bytes: &mut [u8], at: usize, value: u32) {
+    let all = value.to_le_bytes();
+    let mut index = 0;
+    while index < 4 {
+        bytes[at + index] = all[index];
+        index += 1;
+    }
+}
+
+#[partial]
+fn get8(bytes: &[u8], at: usize) -> u64 {
+    let mut value = 0u64;
+    let mut index = 8;
+    while index > 0 {
+        index -= 1;
+        value = (value << 8) | bytes[at + index] as u64;
+    }
+    value
+}
+
+#[partial]
+fn get2(bytes: &[u8], at: usize) -> usize {
+    bytes[at] as usize | (bytes[at + 1] as usize) << 8
+}
+
+// ---- P5.3: the other calls, a file for each group (sys/macos/NAME.rt)
+
+// g5: threads and time
+mod threads;
+pub(crate) use threads::*;
+
+// g6: sockets
+mod net;
+pub(crate) use net::*;
+
+// g7: processes and pipes (std::os::darwin::process is the rest)
+mod pipes;
+pub(crate) use pipes::*;
+
+// g8: env and args
+mod identity;
+pub(crate) use identity::*;
+
+// g9: signals
+mod signals;
+pub(crate) use signals::*;
+
+// g10: random bytes
+mod random;
+pub(crate) use random::*;
+
+// g11: the rest of fs and io
+mod files;
+pub(crate) use files::{
+    chmod, chown, copy_file_range, fchmod, fchown, fcntl_dupfd_cloexec, fdatasync, flock, fsync, ftruncate,
+    ioctl_tcgets, lchown, linkat, lseek, mkdir, pread64, pwrite64, readlink, rmdir, symlink, unlinkat, utimensat,
+};

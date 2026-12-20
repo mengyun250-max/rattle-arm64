@@ -28,10 +28,11 @@ use crate::codegen::Codegen;
 use crate::frame::{Repr, Scalar, TABLES, at};
 use crate::long::wide::{gives_two, on_two_words};
 use crate::refusal::Refusal;
+use crate::target::emit_pair;
 use assembler::Instruction::*;
 use assembler::Register::*;
 use assembler::Source::{Imm, Reg};
-use assembler::{AluOp, Condition, LockedOp, Register, RelativeOp, Source, Width};
+use assembler::{AluOp, Condition, Instruction, LockedOp, Register, RelativeOp, Source};
 use base::ItemId;
 use mir::{BinaryOp, Intrinsic, List, Local, Mode, Operand, Ordering, Ty, UnaryOp};
 use object::Runtime;
@@ -229,17 +230,20 @@ impl<'a> Codegen<'a> {
             }
             Intrinsic::WithAddr => self.emit(Mov(Rax, Reg(Rsi))),
 
-            // x86 already orders a load as an acquire, and a store as a release.
-            Intrinsic::AtomicLoad(_, ty) => self.emit(Load(
+            // x86 already orders a load as an acquire, and a store as a release, so there these are
+            // a plain load and store. A64 writes `ldar` and `stlr`.
+            Intrinsic::AtomicLoad(_, ty) => self.emit(Instruction::load_acquire(
                 Rax,
                 self.atomic_scalar(ty)?.width(),
                 at(Rdi, 0),
             )),
-            Intrinsic::AtomicStore(Ordering::AcquireRelease, ty) => self.emit(Store(
-                self.atomic_scalar(ty)?.width(),
-                at(Rdi, 0),
-                Rsi,
-            )),
+            Intrinsic::AtomicStore(Ordering::AcquireRelease, ty) => {
+                self.emit(Instruction::store_release(
+                    self.atomic_scalar(ty)?.width(),
+                    at(Rdi, 0),
+                    Rsi,
+                ))
+            }
             Intrinsic::AtomicStore(Ordering::SeqCst, ty) | Intrinsic::Swap(_, ty) => {
                 self.update(LockedOp::Swap, ty, Rax)?
             }
@@ -251,10 +255,8 @@ impl<'a> Codegen<'a> {
                 self.update(LockedOp::Add, ty, Rax)?;
             }
             Intrinsic::CompareExchange(_, ty) => self.update(LockedOp::CompareSwap, ty, Rdx)?,
-            Intrinsic::Fence => {
-                self.emit(Mov(Rax, Imm(0)));
-                self.emit(Locked(LockedOp::Add, Width::Bits8, TABLES, Rax));
-            }
+            // `mov eax, 0; lock xadd [TABLES], al` on x86, and `mov x6, #0; dmb ish` on A64.
+            Intrinsic::Fence => emit_pair(&mut self.asm, Instruction::fence(TABLES)),
 
             Intrinsic::MapPages => self.call_runtime(Runtime::MapPages),
             Intrinsic::UnmapPages => self.call_runtime(Runtime::UnmapPages),

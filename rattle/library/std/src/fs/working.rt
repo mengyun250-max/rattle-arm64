@@ -8,8 +8,8 @@ use crate::fs::system::{PATH_BYTES, USUAL_PATH_BYTES, start_of, to_string, to_un
 use crate::fs::{AsPath, read_link};
 use crate::io::{self, Error};
 use crate::os::fd::checked;
-use crate::os::linux;
 use crate::path::PathBuf;
+use crate::sys;
 
 const NOT_FOUND: i32 = 2;
 const TOO_LONG: isize = 34;
@@ -19,12 +19,12 @@ const TOO_LONG: isize = 34;
 #[unconfined]
 pub fn current_dir() -> io::Result<PathBuf> {
     let mut usual = [0; USUAL_PATH_BYTES as usize];
-    let answer = linux::getcwd(&mut usual);
+    let answer = sys::getcwd(&mut usual);
     if answer != -TOO_LONG {
         return absolute(&usual, answer);
     }
     let mut longest = [0; PATH_BYTES as usize];
-    let answer = linux::getcwd(&mut longest);
+    let answer = sys::getcwd(&mut longest);
     absolute(&longest, answer)
 }
 
@@ -41,7 +41,7 @@ fn absolute(buffer: &[u8], answer: isize) -> io::Result<PathBuf> {
 #[unconfined]
 pub fn set_current_dir<P: AsPath + Drop>(path: P) -> io::Result<()> {
     let path = to_string(path)?;
-    to_unit(linux::chdir(path.as_slice()))
+    to_unit(sys::chdir(path.as_slice()))
 }
 
 #[partial]

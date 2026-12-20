@@ -1,9 +1,10 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
 
-//! The baseline generator: MIR to x86-64 machine code, in one pass with no register allocation.
+//! The baseline generator: MIR to machine code, in one pass with no register allocation. It writes
+//! x86-64 instructions, which the linked `assembler` crate encodes for x86-64 or for A64.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 #![total(derives)]
 #![never_panics]
 
@@ -24,6 +25,7 @@ mod scratch;
 mod signature;
 mod statement;
 mod statics;
+mod target;
 mod thunks;
 mod value;
 mod vector;

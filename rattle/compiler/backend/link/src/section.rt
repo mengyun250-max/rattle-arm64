@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The executable's sections. Each one starts on a new page, after a page of headers.
+//!
+//! A page is `PAGE_BYTES` for an ELF executable, and `MACOS_PAGE_BYTES` for a Mach-O object, since
+//! arm64 macOS maps 16 KiB pages. `Sizes` keeps the size it was made with.
 
 ghost { from Rattle.limits.specs.TheConstants use MAX_IMAGE_BYTES };
 ghost { from Rattle.link.specs.Link use IsAlignment, max_footprint };
@@ -13,11 +16,11 @@ use object::Contents;
 
 pub const PAGE_BYTES: u64 = 4096;
 
-/// A page of headers, and a page of padding for each section.
-const OVERHEAD_BYTES: u64 = 8 * PAGE_BYTES;
+/// The page of arm64 macOS.
+pub const MACOS_PAGE_BYTES: u64 = 16384;
 
-/// The most room that all items take together.
-const MAX_FOOTPRINT: u64 = MAX_IMAGE_BYTES - OVERHEAD_BYTES;
+/// A page of headers, and a page of padding for each section.
+const OVERHEAD_PAGES: u64 = 8;
 
 /// The size of an entry in `Section::Pointers`.
 pub const POINTER_ENTRY_BYTES: u64 = 24;
@@ -114,14 +117,14 @@ pub struct Widest {
 impl Widest {
     ghost { from Rattle.link.specs.Internal.Sections use moved };
 
-    /// How far a slot is from the first thread local.
+    /// How far a slot is from the first thread local, with pages of `page` bytes.
     #[inline]
-    fn moved(self, slot: u64) -> u64
+    fn moved(self, slot: u64, page: u64) -> u64
         requires { slot ≤ MAX_IMAGE_BYTES }
         ensures value { result ≡ moved self slot }
         ensures fits { result ≤ MAX_IMAGE_BYTES }
     {
-        let spare = self.align - PAGE_BYTES;
+        let spare = self.align - page;
         if slot < self.slot {
             slot + (self.room - spare)
         } else if slot == self.slot {
@@ -153,6 +156,8 @@ pub struct Sizes {
     /// The largest alignment, and at least a page.
     align: u64,
     widest: Widest,
+    /// The size of a page, a power of two from `PAGE_BYTES` up.
+    page: u64,
     ghost aligns: {
         IsAlignment align × (widest.align ≤ align) × (widest.slot + widest.room ≤ thread_locals)
     },
@@ -175,6 +180,11 @@ impl Sizes {
     pub fn new() -> Self
         ensures { IsEmpty result }
     {
+        Sizes::paged(PAGE_BYTES)
+    }
+
+    /// No items yet, in pages of `page` bytes, which is a power of two from `PAGE_BYTES` up.
+    pub fn paged(page: u64) -> Self {
         Sizes {
             pointers: 0,
             rodata: 0,
@@ -183,12 +193,13 @@ impl Sizes {
             bss: 0,
             tables: 0,
             thread_locals: 0,
-            align: PAGE_BYTES,
+            align: page,
             widest: Widest {
-                align: PAGE_BYTES,
+                align: page,
                 slot: 0,
                 room: 0,
             },
+            page,
         }
     }
 
@@ -214,7 +225,7 @@ impl Sizes {
         let total = pointers + rodata + text + variables + bss + tables + thread_locals;
         let align = contents.align();
         let largest = self.align.max(align);
-        if total + (largest - PAGE_BYTES) as u128 > MAX_FOOTPRINT as u128 {
+        if total + (largest - self.page) as u128 > self.max_footprint() as u128 {
             return None;
         }
 
@@ -237,7 +248,26 @@ impl Sizes {
             thread_locals: thread_locals as u64,
             align: largest,
             widest,
+            page: self.page,
         })
+    }
+
+    /// The most room that all items take together.
+    #[inline]
+    fn max_footprint(&self) -> u64 {
+        MAX_IMAGE_BYTES - OVERHEAD_PAGES * self.page
+    }
+
+    pub fn page(&self) -> u64 {
+        self.page
+    }
+
+    /// A section's size with its padding, in this layout's pages.
+    #[inline]
+    pub fn in_pages(&self, size: u64) -> u64
+        requires { size ≤ MAX_IMAGE_BYTES }
+    {
+        (size / self.page + 1) * self.page
     }
 
     #[inline(always)]
@@ -269,18 +299,18 @@ impl Sizes {
         ensures value { result ≡ start_of self.now section }
         ensures fits { result + size_in self.now section ≤ MAX_IMAGE_BYTES }
     {
-        let pointers = PAGE_BYTES;
-        let rodata = pointers + in_pages(self.pointers);
-        let text = rodata + in_pages(self.rodata);
+        let pointers = self.page;
+        let rodata = pointers + self.in_pages(self.pointers);
+        let text = rodata + self.in_pages(self.rodata);
         // Most items are code.
         if let Section::Text = section {
             return text;
         }
 
-        let variables = text + in_pages(self.text);
-        let bss = variables + in_pages(self.variables);
-        let tables = bss + in_pages(self.bss);
-        let thread_locals = tables + in_pages(self.tables);
+        let variables = text + self.in_pages(self.text);
+        let bss = variables + self.in_pages(self.variables);
+        let tables = bss + self.in_pages(self.bss);
+        let thread_locals = tables + self.in_pages(self.tables);
 
         match section {
             Section::Pointers => pointers,
@@ -303,7 +333,7 @@ impl Sizes {
     pub fn locals_end(&self) -> u64
         ensures { result ≡ locals_end self.now }
     {
-        self.start(Section::ThreadLocals) + in_pages(self.thread_locals)
+        self.start(Section::ThreadLocals) + self.in_pages(self.thread_locals)
     }
 
     pub fn align(&self) -> u64
@@ -334,7 +364,7 @@ impl Sizes {
         ensures fits { result ≤ 3 * MAX_IMAGE_BYTES }
     {
         if let Section::ThreadLocals = section {
-            self.first_local() + self.widest.moved(slot)
+            self.first_local() + self.widest.moved(slot, self.page)
         } else {
             self.start(section) + slot
         }
@@ -360,11 +390,12 @@ impl Sizes {
     {
         let in_file = self.pointers + self.rodata + self.text + self.variables;
         let zeros = self.bss + self.tables + self.thread_locals;
-        in_file + zeros + OVERHEAD_BYTES
+        in_file + zeros + OVERHEAD_PAGES * self.page
     }
 }
 
-/// A section's size with its padding. There is always some, so that no segment is empty.
+/// A section's size with its padding, in pages of `PAGE_BYTES`, as the ELF executable has them.
+/// There is always some, so that no segment is empty.
 #[inline]
 pub fn in_pages(size: u64) -> u64
     requires { size ≤ MAX_IMAGE_BYTES }
@@ -384,5 +415,5 @@ impl std::marker::Model for Sizes {
     ghost { use Rattle.link.specs.Types.SectionSizes as whole };
 
     ghost Value = { whole.Sizes };
-    ghost Sizes = { λ pointers rodata text variables bss tables thread_locals align widest. whole.view pointers rodata text variables bss tables thread_locals align widest };
+    ghost Sizes = { λ pointers rodata text variables bss tables thread_locals align widest page. whole.view pointers rodata text variables bss tables thread_locals align widest };
 }

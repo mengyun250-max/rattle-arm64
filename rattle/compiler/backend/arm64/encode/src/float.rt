@@ -1,0 +1,180 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Scalar floats, the moves between them and general registers, and the few vector forms the backend
+//! uses: popcount, 128-bit moves and the halves of a register.
+
+use crate::{Cond, Float, Size, cond_bits, field, ftype, reg, sf};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum FloatTwo {
+    Mul,
+    Div,
+    Add,
+    Sub,
+    Max,
+    Min,
+    MaxNm,
+    MinNm,
+    Nmul,
+}
+
+/// ToS and ToD are FCVT to that format; the rounds are FRINTN, P, M, Z, A, X and I.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum FloatOne {
+    Mov,
+    Abs,
+    Neg,
+    Sqrt,
+    ToS,
+    ToD,
+    RoundN,
+    RoundP,
+    RoundM,
+    RoundZ,
+    RoundA,
+    RoundX,
+    RoundI,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum FloatThree {
+    Madd,
+    Msub,
+    Nmadd,
+    Nmsub,
+}
+
+/// Between integers and floats; ToGeneral and FromGeneral are FMOV of the bits.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Convert {
+    Scvtf,
+    Ucvtf,
+    Fcvtzs,
+    Fcvtzu,
+    Fcvtns,
+    Fcvtas,
+    Fcvtms,
+    Fcvtps,
+    ToGeneral,
+    FromGeneral,
+}
+
+pub fn float_two(f: Float, op: FloatTwo, rd: u32, rn: u32, rm: u32) -> u32 {
+    let opcode = match op {
+        FloatTwo::Mul => 0,
+        FloatTwo::Div => 1,
+        FloatTwo::Add => 2,
+        FloatTwo::Sub => 3,
+        FloatTwo::Max => 4,
+        FloatTwo::Min => 5,
+        FloatTwo::MaxNm => 6,
+        FloatTwo::MinNm => 7,
+        FloatTwo::Nmul => 8,
+    };
+    0x1E20_0800 | ftype(f) << 22 | reg(rm) << 16 | opcode << 12 | reg(rn) << 5 | reg(rd)
+}
+
+pub fn float_one(f: Float, op: FloatOne, rd: u32, rn: u32) -> u32 {
+    let opcode = match op {
+        FloatOne::Mov => 0,
+        FloatOne::Abs => 1,
+        FloatOne::Neg => 2,
+        FloatOne::Sqrt => 3,
+        FloatOne::ToS => 4,
+        FloatOne::ToD => 5,
+        FloatOne::RoundN => 8,
+        FloatOne::RoundP => 9,
+        FloatOne::RoundM => 10,
+        FloatOne::RoundZ => 11,
+        FloatOne::RoundA => 12,
+        FloatOne::RoundX => 14,
+        FloatOne::RoundI => 15,
+    };
+    0x1E20_4000 | ftype(f) << 22 | opcode << 15 | reg(rn) << 5 | reg(rd)
+}
+
+/// FCMP, or FCMPE where `signaling`; with 0.0 where `zero`, and then rm is ignored.
+pub fn float_compare(f: Float, signaling: bool, rn: u32, rm: u32, zero: bool) -> u32 {
+    let e = if signaling { 0x10 } else { 0 };
+    let z = if zero { 0x8 } else { 0 };
+    let m = if zero { 0 } else { reg(rm) };
+    0x1E20_2000 | ftype(f) << 22 | m << 16 | reg(rn) << 5 | e | z
+}
+
+pub fn float_select(f: Float, rd: u32, rn: u32, rm: u32, cond: Cond) -> u32 {
+    0x1E20_0C00 | ftype(f) << 22 | reg(rm) << 16 | cond_bits(cond) << 12 | reg(rn) << 5 | reg(rd)
+}
+
+pub fn float_three(f: Float, op: FloatThree, rd: u32, rn: u32, rm: u32, ra: u32) -> u32 {
+    let bits = match op {
+        FloatThree::Madd => 0,
+        FloatThree::Msub => 0x8000,
+        FloatThree::Nmadd => 0x0020_0000,
+        FloatThree::Nmsub => 0x0020_8000,
+    };
+    0x1F00_0000 | ftype(f) << 22 | bits | reg(rm) << 16 | reg(ra) << 10 | reg(rn) << 5 | reg(rd)
+}
+
+/// FMOV of a constant; `imm8` is from `imm::float8`.
+pub fn float_imm(f: Float, rd: u32, imm8: u32) -> u32 {
+    0x1E20_1000 | ftype(f) << 22 | field(imm8, 8) << 13 | reg(rd)
+}
+
+/// Between a general register of size `s` and a float. ToGeneral and FromGeneral need W with S or X
+/// with D.
+pub fn convert(s: Size, f: Float, op: Convert, rd: u32, rn: u32) -> u32 {
+    let bits = match op {
+        Convert::Scvtf => 0x2_0000,
+        Convert::Ucvtf => 0x3_0000,
+        Convert::Fcvtzs => 0x18_0000,
+        Convert::Fcvtzu => 0x19_0000,
+        Convert::Fcvtns => 0,
+        Convert::Fcvtas => 0x4_0000,
+        Convert::Fcvtms => 0x10_0000,
+        Convert::Fcvtps => 0x8_0000,
+        Convert::ToGeneral => 0x6_0000,
+        Convert::FromGeneral => 0x7_0000,
+    };
+    sf(s) | 0x1E20_0000 | ftype(f) << 22 | bits | reg(rn) << 5 | reg(rd)
+}
+
+/// FMOV of the high 64 bits of a vector register: to x rd where `to_general`, else from x rn.
+pub fn move_high(to_general: bool, rd: u32, rn: u32) -> u32 {
+    let bits = if to_general { 0x9EAE_0000 } else { 0x9EAF_0000 };
+    bits | reg(rn) << 5 | reg(rd)
+}
+
+/// CNT of the low 8 bytes.
+pub fn count_bytes(rd: u32, rn: u32) -> u32 {
+    0x0E20_5800 | reg(rn) << 5 | reg(rd)
+}
+
+/// ADDV of the low 8 bytes into byte 0.
+pub fn add_bytes(rd: u32, rn: u32) -> u32 {
+    0x0E31_B800 | reg(rn) << 5 | reg(rd)
+}
+
+/// ORR of the 16 bytes; with rm = rn it is MOV.
+pub fn vector_orr(rd: u32, rn: u32, rm: u32) -> u32 {
+    0x4EA0_1C00 | reg(rm) << 16 | reg(rn) << 5 | reg(rd)
+}
+
+pub fn vector_eor(rd: u32, rn: u32, rm: u32) -> u32 {
+    0x6E20_1C00 | reg(rm) << 16 | reg(rn) << 5 | reg(rd)
+}
+
+/// MOVI of 0 to all 16 bytes.
+pub fn vector_zero(rd: u32) -> u32 {
+    0x6F00_E400 | reg(rd)
+}
+
+/// INS of x rn into 64-bit lane `lane`, 0 or 1.
+pub fn insert_d(rd: u32, lane: u32, rn: u32) -> u32 {
+    0x4E08_1C00 | field(lane, 1) << 20 | reg(rn) << 5 | reg(rd)
+}
+
+/// UMOV of 64-bit lane `lane` to x rd.
+pub fn extract_d(rd: u32, rn: u32, lane: u32) -> u32 {
+    0x4E08_3C00 | field(lane, 1) << 20 | reg(rn) << 5 | reg(rd)
+}

@@ -1,0 +1,201 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! The front-end check of the assembler through stage0, on stand-ins for std, object and limits: every
+//! public method, every slot form and every lowering in machine.rt. stage0 writes x86 code, so this
+//! doesn't run on the Mac; where it runs, it exits with 42 if the plan's case gives the words that
+//! tests/ref/ref.c gives and clang reproduces, and otherwise with the number of the first part that failed.
+
+use assembler::{
+    Address, AluOp, Assembler, Condition, FloatOp, Instruction, LockedOp, Precision, Register, RelativeOp,
+    Rounding, Source, Width, Xmm,
+};
+use object::Symbol;
+
+/// tests/ref's plan.expect: the words of `plan`.
+const PLAN: [u32; 35] = [
+    0xeb01001f, 0x54ffffe1, 0x17fffffe, 0x94000000, 0x10ffff86, 0x90000006, 0x910000c6, 0xeb01001f, 0x54000343,
+    0xd503201f, 0x14000018, 0x100002e6, 0xd503201f, 0x100002b0, 0xd503201f, 0x9100021f, 0x1e612000, 0xda9f73f0,
+    0xd500405f, 0xba000609, 0x540001c0, 0xd503201f, 0x54000186, 0xd503201f, 0x54000041, 0x14000000, 0x54000047,
+    0x14000000, 0xab010000, 0xd500401f, 0x54000089, 0xd503201f, 0x54000049, 0x14000000, 0xd65f03c0,
+];
+
+/// Its relocations' offsets.
+const PLAN_RELOCATIONS: [u32; 5] = [0x0c, 0x14, 0x64, 0x6c, 0x84];
+
+fn symbol(id: u32) -> Symbol {
+    Symbol { id }
+}
+
+fn word_at(bytes: &[u8], at: usize) -> u32 {
+    bytes[at] as u32 | (bytes[at + 1] as u32) << 8 | (bytes[at + 2] as u32) << 16 | (bytes[at + 3] as u32) << 24
+}
+
+/// test.c's plan_case, through the Rattle crate.
+fn plan(asm: &mut Assembler) {
+    let cmp = Instruction::Alu(AluOp::Cmp, Register::Rdi, Source::Reg(Register::Rsi));
+    let back = asm.label_here();
+    asm.emit(cmp);
+    asm.jump(RelativeOp::JumpIf(Condition::NotEqual), back);
+    asm.jump(RelativeOp::Jump, back);
+    asm.refer(RelativeOp::Call, symbol(1));
+    asm.jump(RelativeOp::LoadAddress(Register::Rax), back);
+    asm.refer(RelativeOp::LoadAddress(Register::Rax), symbol(2));
+    let forward = asm.new_label();
+    let f = forward.label();
+    asm.emit(cmp);
+    asm.jump(RelativeOp::JumpIf(Condition::Below), f);
+    asm.jump(RelativeOp::Jump, f);
+    asm.jump(RelativeOp::LoadAddress(Register::Rax), f);
+    asm.jump(RelativeOp::LoadAddress(Register::Rsp), f);
+    asm.emit(Instruction::Ucomis(Precision::Double, Xmm::Xmm0, Xmm::Xmm1));
+    asm.jump(RelativeOp::JumpIf(Condition::Equal), f);
+    asm.jump(RelativeOp::JumpIf(Condition::Parity), f);
+    asm.refer(RelativeOp::JumpIf(Condition::Equal), symbol(3));
+    asm.refer(RelativeOp::JumpIf(Condition::Parity), symbol(3));
+    asm.emit(Instruction::Alu(AluOp::Add, Register::Rdi, Source::Reg(Register::Rsi)));
+    asm.jump(RelativeOp::JumpIf(Condition::BelowOrEqual), f);
+    asm.refer(RelativeOp::JumpIf(Condition::Above), symbol(3));
+    asm.bind(forward);
+    asm.emit(Instruction::Ret);
+}
+
+fn plan_matches() -> bool {
+    let mut asm = Assembler::new();
+    plan(&mut asm);
+    let Ok(code) = asm.finish() else {
+        return false;
+    };
+    let bytes = code.bytes();
+    if bytes.len() != 4 * PLAN.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < PLAN.len() {
+        if word_at(bytes, 4 * i) != PLAN[i] {
+            return false;
+        }
+        i += 1;
+    }
+    let relocations = code.relocations();
+    if relocations.len() != PLAN_RELOCATIONS.len() {
+        return false;
+    }
+    let mut j = 0;
+    while j < PLAN_RELOCATIONS.len() {
+        if relocations[j].offset() != PLAN_RELOCATIONS[j] {
+            return false;
+        }
+        j += 1;
+    }
+    true
+}
+
+/// Every lowering of machine.rt, and the flags each leaves for a read after it.
+fn lowerings(asm: &mut Assembler) {
+    let at = Address { base: Register::Rbx, offset: 24 };
+    let far = Address { base: Register::Rsp, offset: 0x12345 };
+    let ops = [LockedOp::Swap, LockedOp::Add, LockedOp::CompareSwap];
+    let widths = [Width::Bits8, Width::Bits16, Width::Bits32, Width::Bits64];
+    let mut i = 0;
+    while i < 3 {
+        let mut w = 0;
+        while w < 4 {
+            asm.emit(Instruction::Locked(ops[i], widths[w], at, Register::Rcx));
+            asm.emit(Instruction::Locked(ops[i], widths[w], far, Register::R12));
+            w += 1;
+        }
+        i += 1;
+    }
+    asm.emit(Instruction::Set(Condition::Equal, Register::Rdx));
+    let float_ops = [
+        FloatOp::Add,
+        FloatOp::Sub,
+        FloatOp::Mul,
+        FloatOp::Div,
+        FloatOp::Sqrt,
+        FloatOp::Round(Rounding::TiesEven),
+        FloatOp::Round(Rounding::TowardNegative),
+        FloatOp::Round(Rounding::TowardPositive),
+        FloatOp::Round(Rounding::TowardZero),
+    ];
+    let precisions = [Precision::Single, Precision::Double];
+    let mut p = 0;
+    while p < 2 {
+        let precision = precisions[p];
+        asm.emit(Instruction::ToXmm(Xmm::Xmm2, Register::Rdi));
+        let mut k = 0;
+        while k < 9 {
+            asm.emit(Instruction::Float(float_ops[k], precision, Xmm::Xmm2, Xmm::Xmm3));
+            k += 1;
+        }
+        asm.emit(Instruction::MulAdd(precision, Xmm::Xmm0, Xmm::Xmm1, Xmm::Xmm2));
+        asm.emit(Instruction::IntToFloat(precision, Xmm::Xmm4, Register::R8));
+        asm.emit(Instruction::FloatToInt(precision, Register::Rax, Xmm::Xmm4));
+        asm.emit(Instruction::FloatToFloat(precision, Xmm::Xmm5, Xmm::Xmm6));
+        asm.emit(Instruction::FromXmm(precision, Register::Rsi, Xmm::Xmm2));
+        asm.emit(Instruction::Ucomis(precision, Xmm::Xmm2, Xmm::Xmm7));
+        asm.emit(Instruction::Set(Condition::Parity, Register::Rcx));
+        asm.emit(Instruction::Cmov(Condition::Above, Register::Rax, Register::Rdx));
+        p += 1;
+    }
+    asm.emit(Instruction::LoadWide(at));
+    asm.emit(Instruction::EqualWide(far));
+    asm.emit(Instruction::SignsWide(Register::R9));
+    asm.emit(Instruction::SpreadWide(Xmm::Xmm1));
+    asm.emit(Instruction::StoreWide(Address { base: Register::Rbp, offset: -64 }));
+    asm.emit(Instruction::ClearHighHalves);
+    asm.emit(Instruction::Alu(AluOp::Sub, Register::Rdi, Source::Imm(5)));
+    asm.emit(Instruction::Relative(RelativeOp::JumpIf(Condition::Less), 8));
+    asm.emit(Instruction::Relative(RelativeOp::Jump, 0));
+    asm.emit(Instruction::Relative(RelativeOp::LoadAddress(Register::Rcx), 0xFFFF_FFF0));
+    asm.emit(Instruction::Relative(RelativeOp::LoadAddress(Register::Rsp), 4));
+    asm.emit(Instruction::Relative(RelativeOp::Call, 0));
+    asm.emit(Instruction::Syscall);
+}
+
+/// finish_before, append and clear, and a label that a second jump names after it is bound.
+fn joining() -> bool {
+    let mut body = Assembler::new();
+    lowerings(&mut body);
+    let top = body.new_label();
+    let t = top.label();
+    body.jump(RelativeOp::Jump, t);
+    body.bind(top);
+    body.jump(RelativeOp::Call, t);
+    body.emit(Instruction::Ret);
+    let mut prologue = Assembler::new();
+    plan(&mut prologue);
+    let Ok(prologue_code) = prologue.finish() else {
+        return false;
+    };
+    let Ok(body_code) = body.finish() else {
+        return false;
+    };
+    let Ok(joined) = prologue.finish_before(&body) else {
+        return false;
+    };
+    if joined.bytes().len() != prologue_code.bytes().len() + body_code.bytes().len() {
+        return false;
+    }
+    if joined.relocations().len() != prologue_code.relocations().len() + body_code.relocations().len() {
+        return false;
+    }
+    let mut again = Assembler::new();
+    again.append(&joined);
+    let short = again.finish_short();
+    again.clear();
+    again.emit(Instruction::Ret);
+    let one = again.finish_short();
+    short.bytes().len() == joined.bytes().len() && one.bytes().len() == 4 && assembler::TARGET.len() == 13
+}
+
+fn main() -> u8 {
+    if !plan_matches() {
+        return 1;
+    }
+    if !joining() {
+        return 2;
+    }
+    42
+}

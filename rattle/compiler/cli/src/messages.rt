@@ -102,8 +102,11 @@ pub fn link_error(error: &link::Error, main: &str) -> String {
             format!("the alignment of `{}` isn't a power of two", name.as_str()),
         Error::Malformed(name) => format!("`{}` is malformed in its object", name.as_str()),
         Error::NoStart => String::from("no object defines where the program starts"),
+        // For aarch64-macos, link::macho also gives it for a section of its Mach-O object that reaches
+        // 2 GiB (link/src/macho/format.rt, MAX_RELOCATED_SECTION_BYTES: a relocation's 32-bit
+        // r_address), far below MAX_IMAGE_BYTES, so the message names both.
         Error::TooLarge => format!(
-            "the program, its `--table-space` and the padding that aligns its statics don't fit in the {} GiB of memory that an executable may use",
+            "the program, its `--table-space` and the padding that aligns its statics don't fit in the {} GiB of memory that an executable may use, or one section of its Mach-O object would reach 2 GiB",
             limits::MAX_IMAGE_BYTES >> 30
         ),
         Error::NamesTooLong => format!(

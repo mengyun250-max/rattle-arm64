@@ -1,0 +1,1440 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Links Mach-O relocatable objects into one signed arm64 macOS executable (`MH_EXECUTE`), with no
+//! `ld` and no `codesign`: Rattle's own object (from [`super::object`]) and any others, such as the
+//! objects that clang made of the runtime's C half and the shim. Each symbol that no object defines
+//! is imported from libSystem, but `__mh_execute_header`, which is the image's header.
+//!
+//! | Segment        | Holds, in this order                                                          |
+//! |----------------|-------------------------------------------------------------------------------|
+//! | `__PAGEZERO`   | the first 4 GiB, with no access                                               |
+//! | `__TEXT`       | the header and load commands, `__text`, `__stubs`, `__const`, `__cstring`, the literals, the rest |
+//! | `__DATA_CONST` | `__got`, then the objects' `__DATA,__const`; read-only after dyld's fixups     |
+//! | `__DATA`       | the variables, `__thread_vars`, `__thread_data`, then the zeros: `__thread_bss`, `__bss`, Rattle's tables and thread locals |
+//! | `__LINKEDIT`   | rebases, binds, exports, symbols, indirect symbols, names, the signature      |
+//!
+//! Segments are aligned to 16 KiB pages. Sections of the same segment and name are joined, in the
+//! objects' order, each part keeping its alignment; a section is never split, so a branch that
+//! Rattle's writer filled in within its `__text` stays right.
+//!
+//! The imports and the pointers that the slide moves are classic `LC_DYLD_INFO_ONLY` opcodes, all
+//! bound at launch: a call to an import goes through a 12-byte stub (`adrp x16`, `ldr x16`, `br x16`)
+//! and a GOT slot, which also serves loads of its address. The commands are `LC_MAIN` at `_main`,
+//! `LC_LOAD_DYLINKER`, `LC_LOAD_DYLIB` of libSystem, `LC_BUILD_VERSION` (the largest `minos` and `sdk`
+//! of the objects, else 13.0), `LC_UUID`, `LC_SYMTAB`, `LC_DYSYMTAB` and `LC_CODE_SIGNATURE`.
+//!
+//! Nothing depends on the time or the paths: the UUID is a hash of the file's page hashes, and the
+//! signature's identifier is given. Unwind tables (`__LD,__compact_unwind`, `__eh_frame`) and debug
+//! sections are left out.
+
+use super::exports::{Export, put_sleb, put_uleb, trie};
+use super::format::{
+    ARM64_RELOC_ADDEND, ARM64_RELOC_BRANCH26, ARM64_RELOC_GOT_LOAD_PAGE21,
+    ARM64_RELOC_GOT_LOAD_PAGEOFF12, ARM64_RELOC_PAGE21, ARM64_RELOC_PAGEOFF12,
+    ARM64_RELOC_SUBTRACTOR, ARM64_RELOC_UNSIGNED, CPU_SUBTYPE_ARM64_ALL, CPU_TYPE_ARM64,
+    LC_BUILD_VERSION, LC_DYSYMTAB, LC_SEGMENT_64, LC_SYMTAB, MH_MAGIC_64, PLATFORM_MACOS, put_name,
+    put_u32s, put_u64s,
+};
+use super::reader;
+use super::reader::{
+    N_ABS, N_EXT, N_SECT, N_UNDF, Parsed, S_THREAD_LOCAL_REGULAR, S_THREAD_LOCAL_VARIABLES,
+    S_THREAD_LOCAL_ZEROFILL, Section, is_named, is_zerofill,
+};
+use super::sign;
+use crate::align::padding_at;
+use pool::Pool;
+use std::collections::HashMap;
+
+const BASE: u64 = 0x1_0000_0000;
+const PAGE: u64 = 0x4000;
+const STUB_BYTES: u64 = 12;
+
+const MH_EXECUTE: u32 = 2;
+/// `MH_NOUNDEFS | MH_DYLDLINK | MH_TWOLEVEL | MH_PIE`.
+const MH_FLAGS: u32 = 0x1 | 0x4 | 0x80 | 0x20_0000;
+const MH_HAS_TLV_DESCRIPTORS: u32 = 0x80_0000;
+
+const LC_LOAD_DYLIB: u32 = 0xc;
+const LC_LOAD_DYLINKER: u32 = 0xe;
+const LC_UUID: u32 = 0x1b;
+const LC_CODE_SIGNATURE: u32 = 0x1d;
+const LC_DYLD_INFO_ONLY: u32 = 0x8000_0022;
+const LC_MAIN: u32 = 0x8000_0028;
+
+const S_NON_LAZY_SYMBOL_POINTERS: u32 = 0x6;
+const S_SYMBOL_STUBS: u32 = 0x8;
+const S_ATTR_PURE_INSTRUCTIONS: u32 = 0x8000_0000;
+const S_ATTR_SOME_INSTRUCTIONS: u32 = 0x400;
+const SG_READ_ONLY: u32 = 0x10;
+const INDIRECT_SYMBOL_LOCAL: u32 = 0x8000_0000;
+const REFERENCED_DYNAMICALLY: u16 = 0x10;
+const EXPORT_THREAD_LOCAL: u64 = 1;
+
+const ARM64_RELOC_TLVP_LOAD_PAGE21: u32 = 8;
+const ARM64_RELOC_TLVP_LOAD_PAGEOFF12: u32 = 9;
+
+const LOAD_ADDRESS: &[u8] = b"__mh_execute_header";
+const ENTRY: &[u8] = b"_main";
+const DYLINKER: &[u8] = b"/usr/lib/dyld";
+const LIBSYSTEM: &[u8] = b"/usr/lib/libSystem.B.dylib";
+const DYLINKER_BYTES: u64 = 32;
+const DYLIB_BYTES: u64 = 56;
+/// 13.0, which `bootstrap/mac-env.sh` sets as the deployment target, for objects that name none.
+const DEFAULT_MINOS: u32 = 13 << 16;
+/// libSystem's compatibility version that the image needs, 1.0.0.
+const LIBSYSTEM_VERSION: u32 = 0x1_0000;
+
+const TEXT: usize = 0;
+const DATA_CONST: usize = 1;
+const DATA: usize = 2;
+
+fn segment_name(segment: usize) -> &'static [u8] {
+    if segment == TEXT {
+        b"__TEXT"
+    } else if segment == DATA_CONST {
+        b"__DATA_CONST"
+    } else {
+        b"__DATA"
+    }
+}
+
+/// The order of `__TEXT`'s sections that come first.
+const TEXT_ORDER: usize = 7;
+
+fn text_section(index: usize) -> &'static [u8] {
+    match index {
+        0 => b"__text",
+        1 => b"__stubs",
+        2 => b"__const",
+        3 => b"__cstring",
+        4 => b"__literal4",
+        5 => b"__literal8",
+        _ => b"__literal16",
+    }
+}
+
+const NONE: usize = usize::MAX;
+
+/// A relocatable object to link, and its name for messages.
+#[derive(Drop)]
+pub struct MachInput {
+    pub name: String,
+    pub bytes: Vec<u8>,
+}
+
+/// A section of the executable.
+#[derive(Drop)]
+struct Output {
+    segment: usize,
+    name: [u8; 16],
+    kind: u32,
+    attributes: u32,
+    align: u32,
+    size: u64,
+    /// Sorts the sections: the segment, the group within it, then the order of first appearance.
+    rank: u64,
+    address: u64,
+    /// In the file; 0 for zeros.
+    offset: u64,
+    reserved1: u32,
+    reserved2: u32,
+    data: Vec<u8>,
+}
+
+impl Output {
+    fn new(segment: usize, name: [u8; 16], kind: u32, attributes: u32, appearance: usize) -> Self {
+        let group = group_of(segment, &name, kind);
+        Output {
+            segment,
+            name,
+            kind,
+            attributes,
+            align: 0,
+            size: 0,
+            rank: (segment as u64) << 48 | group << 32 | appearance as u64,
+            address: 0,
+            offset: 0,
+            reserved1: 0,
+            reserved2: 0,
+            data: Vec::new(),
+        }
+    }
+}
+
+/// Where in the segment a section goes, before its order of appearance.
+fn group_of(segment: usize, name: &[u8; 16], kind: u32) -> u64 {
+    if segment == TEXT {
+        let mut index = 0;
+        while index < TEXT_ORDER {
+            if is_named(name, text_section(index)) {
+                return index as u64;
+            }
+            index += 1;
+        }
+        return TEXT_ORDER as u64;
+    }
+    if segment == DATA_CONST {
+        return if is_named(name, b"__got") { 0 } else { 1 };
+    }
+    // The thread-local template's data, then its zeros, are next to each other.
+    if kind == S_THREAD_LOCAL_VARIABLES {
+        1
+    } else if kind == S_THREAD_LOCAL_REGULAR {
+        2
+    } else if kind == S_THREAD_LOCAL_ZEROFILL {
+        4
+    } else if is_zerofill(kind) {
+        5
+    } else {
+        0
+    }
+}
+
+/// Where a section of an object went: its output, and where in it.
+#[derive(Clone, Copy)]
+struct Place {
+    output: usize,
+    offset: u64,
+}
+
+/// What a symbol of an object stands for.
+#[derive(Clone, Copy)]
+enum Resolution {
+    /// A definition: its object and symbol.
+    Defined(usize, usize),
+    /// libSystem's, by its place in the sorted imports.
+    Import(usize),
+    /// The image's header.
+    Header,
+    /// A symbol that nothing may refer to.
+    Unusable,
+}
+
+/// What a reference goes to, once laid out.
+#[derive(Clone, Copy)]
+enum Target {
+    At(u64),
+    Import(usize),
+}
+
+#[derive(Clone, Copy)]
+struct Segment {
+    kind: usize,
+    address: u64,
+    vm_size: u64,
+    offset: u64,
+    file_size: u64,
+    /// Its sections, in the order of the outputs.
+    first: usize,
+    count: usize,
+}
+
+/// What resolves a reference, after the layout.
+#[derive(Drop)]
+struct World<'a> {
+    inputs: &'a [MachInput],
+    parsed: &'a [Parsed],
+    places: &'a [Vec<Place>],
+    starts: &'a [Vec<u64>],
+    resolutions: &'a [Vec<Resolution>],
+    got_address: u64,
+    got_of_import: &'a [usize],
+    got_of_local: &'a HashMap<u64, usize>,
+    stubs_address: u64,
+    stub_of_import: &'a [usize],
+    /// The first slot of a local in the GOT, after the imports'.
+    first_local_slot: usize,
+    tlv_start: u64,
+    tlv_end: u64,
+}
+
+/// What dyld has to do: the addresses that the slide moves, and the imports' slots, with addends.
+#[derive(Drop)]
+struct Fixups {
+    rebases: Vec<u64>,
+    binds: Vec<(usize, u64, i64)>,
+}
+
+/// Links `inputs` into an executable that starts at `_main` and is signed as `identifier`.
+#[partial]
+pub fn write(inputs: &[MachInput], identifier: &[u8], pool: &Pool) -> Result<Vec<u8>, String> {
+    let mut parsed: Vec<Parsed> = Vec::with_capacity(inputs.len());
+    for input in inputs {
+        match reader::read(input.bytes.as_slice()) {
+            Ok(it) => parsed.push(it),
+            Err(error) => return Err(format!("{} {}", input.name, error)),
+        }
+    }
+    let (mut outputs, places) = gather(inputs, parsed.as_slice())?;
+    let defined = definitions(inputs, parsed.as_slice())?;
+    let imports = imports_of(inputs, parsed.as_slice(), &defined);
+    let mut import_index: HashMap<Vec<u8>, usize> = HashMap::with_capacity(imports.len());
+    for index in 0..imports.len() {
+        import_index.insert(imports[index].clone(), index);
+    }
+    let resolutions = resolutions_of(inputs, parsed.as_slice(), &defined, &import_index)?;
+    let Some(&(entry_input, entry_symbol)) = defined.get(&ENTRY.to_vec()) else {
+        return Err(String::from("no object defines `_main`"));
+    };
+
+    // The GOT holds the imports that are called or loaded, by name, then the defined targets of
+    // GOT loads, in the order of their first use. Each called import has a stub.
+    let mut needs_got = vec![false; imports.len()];
+    let mut needs_stub = vec![false; imports.len()];
+    let mut locals: Vec<Resolution> = Vec::new();
+    let mut got_of_local: HashMap<u64, usize> = HashMap::new();
+    for number in 0..inputs.len() {
+        let bytes = inputs[number].bytes.as_slice();
+        let object = &parsed[number];
+        for index in 0..object.sections.len() {
+            let section = &object.sections[index];
+            if places[number][index].output == NONE {
+                continue;
+            }
+            let mut count = 0;
+            while count < section.relocation_count {
+                let relocation = reader::relocation(bytes, section, count);
+                count += 1;
+                let kind = relocation.kind;
+                let is_got = kind == ARM64_RELOC_GOT_LOAD_PAGE21 || kind == ARM64_RELOC_GOT_LOAD_PAGEOFF12;
+                if !is_got && kind != ARM64_RELOC_BRANCH26 {
+                    continue;
+                }
+                if !relocation.is_extern {
+                    if is_got {
+                        return Err(format!("{} has a GOT load of a section", inputs[number].name));
+                    }
+                    continue;
+                }
+                let resolution = resolutions[number][relocation.symbol as usize];
+                match resolution {
+                    Resolution::Import(import) => {
+                        if is_got {
+                            needs_got[import] = true;
+                        } else {
+                            needs_stub[import] = true;
+                        }
+                    }
+                    Resolution::Defined(..) | Resolution::Header => {
+                        let key = local_key(resolution);
+                        if is_got && !got_of_local.contains_key(&key) {
+                            got_of_local.insert(key, locals.len());
+                            locals.push(resolution);
+                        }
+                    }
+                    Resolution::Unusable => {}
+                }
+            }
+        }
+    }
+    let mut got_of_import = vec![NONE; imports.len()];
+    let mut stub_of_import = vec![NONE; imports.len()];
+    let mut got_imports: Vec<usize> = Vec::new();
+    let mut stubbed: Vec<usize> = Vec::new();
+    for import in 0..imports.len() {
+        if needs_got[import] || needs_stub[import] {
+            got_of_import[import] = got_imports.len();
+            got_imports.push(import);
+        }
+        if needs_stub[import] {
+            stub_of_import[import] = stubbed.len();
+            stubbed.push(import);
+        }
+    }
+    // The locals' slots follow the imports'.
+    let got_slots = got_imports.len() + locals.len();
+    let stubs_output = if stubbed.is_empty() {
+        NONE
+    } else {
+        let index = outputs.len();
+        let mut name = [0u8; 16];
+        name[..7].copy_from_slice(b"__stubs");
+        let mut stubs = Output::new(TEXT, name, S_SYMBOL_STUBS, S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS, index);
+        stubs.align = 2;
+        stubs.size = STUB_BYTES * stubbed.len() as u64;
+        stubs.reserved2 = STUB_BYTES as u32;
+        outputs.push(stubs);
+        index
+    };
+    let got_output = if got_slots == 0 {
+        NONE
+    } else {
+        let index = outputs.len();
+        let mut name = [0u8; 16];
+        name[..5].copy_from_slice(b"__got");
+        let mut got = Output::new(DATA_CONST, name, S_NON_LAZY_SYMBOL_POINTERS, 0, index);
+        got.align = 3;
+        got.size = 8 * got_slots as u64;
+        outputs.push(got);
+        index
+    };
+
+    // The sections in order, then the segments.
+    let mut ranked: Vec<(u64, usize)> = Vec::with_capacity(outputs.len());
+    for index in 0..outputs.len() {
+        ranked.push((outputs[index].rank, index));
+    }
+    ranked.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    let mut order: Vec<usize> = Vec::with_capacity(ranked.len());
+    for &(_, index) in ranked.iter() {
+        order.push(index);
+    }
+    let mut counts = [0usize; 3];
+    for &index in order.iter() {
+        counts[outputs[index].segment] += 1;
+    }
+    let mut present = 0u64;
+    let mut section_count = 0u64;
+    for kind in 0..3usize {
+        if counts[kind] > 0 || kind == TEXT {
+            present += 1;
+            section_count += counts[kind] as u64;
+        }
+    }
+    let commands_bytes = 72 + 72 * present + 80 * section_count + 72 + 48 + 24 + 80 + DYLINKER_BYTES
+        + 24 + 24 + 24 + DYLIB_BYTES + 16;
+    let command_count = 1 + present + 1 + 9;
+    let header_bytes = 32 + commands_bytes;
+
+    let mut segments: Vec<Segment> = Vec::with_capacity(3);
+    let mut address = BASE;
+    let mut file_at = 0u64;
+    let mut first = 0usize;
+    for kind in 0..3usize {
+        let count = counts[kind];
+        if count == 0 && kind != TEXT {
+            continue;
+        }
+        let start = address;
+        let start_file = file_at;
+        let mut at = if kind == TEXT { start + header_bytes } else { start };
+        let mut file_end = start_file + (at - start);
+        for position in first..first + count {
+            let output = &mut outputs[order[position]];
+            at += padding_at(at, 1u64 << output.align);
+            output.address = at;
+            at += output.size;
+            if is_zerofill(output.kind) {
+                output.offset = 0;
+            } else {
+                output.offset = start_file + (output.address - start);
+                file_end = output.offset + output.size;
+            }
+        }
+        let vm_size = rounded(at - start, PAGE);
+        let file_size = rounded(file_end - start_file, PAGE);
+        segments.push(Segment {
+            kind,
+            address: start,
+            vm_size,
+            offset: start_file,
+            file_size,
+            first,
+            count,
+        });
+        address = start + vm_size;
+        file_at = start_file + file_size;
+        first += count;
+    }
+    let linkedit_address = address;
+    let linkedit_offset = file_at;
+
+    // Where each kept section of each object starts.
+    let mut starts: Vec<Vec<u64>> = Vec::with_capacity(inputs.len());
+    for number in 0..inputs.len() {
+        let mut own = Vec::with_capacity(places[number].len());
+        for place in places[number].iter() {
+            own.push(if place.output == NONE { 0 } else { outputs[place.output].address + place.offset });
+        }
+        starts.push(own);
+    }
+    let mut tlv_start = u64::MAX;
+    let mut tlv_end = 0u64;
+    let mut has_tlv = false;
+    for output in outputs.iter() {
+        if output.kind == S_THREAD_LOCAL_REGULAR || output.kind == S_THREAD_LOCAL_ZEROFILL {
+            if output.address < tlv_start {
+                tlv_start = output.address;
+            }
+            if output.address + output.size > tlv_end {
+                tlv_end = output.address + output.size;
+            }
+        }
+        has_tlv = has_tlv || output.kind == S_THREAD_LOCAL_VARIABLES;
+    }
+    let got_address = if got_output == NONE { 0 } else { outputs[got_output].address };
+    let stubs_address = if stubs_output == NONE { 0 } else { outputs[stubs_output].address };
+
+    // The sections' bytes.
+    for index in 0..outputs.len() {
+        if !is_zerofill(outputs[index].kind) {
+            outputs[index].data = vec![0u8; outputs[index].size as usize];
+        }
+    }
+    for number in 0..inputs.len() {
+        let bytes = inputs[number].bytes.as_slice();
+        for index in 0..parsed[number].sections.len() {
+            let place = places[number][index];
+            let section = &parsed[number].sections[index];
+            if place.output == NONE || section.is_zerofill() {
+                continue;
+            }
+            let from = section.offset as usize;
+            let to = place.offset as usize;
+            let size = section.size as usize;
+            outputs[place.output].data[to..to + size].copy_from_slice(&bytes[from..from + size]);
+        }
+    }
+
+    let world = World {
+        inputs,
+        parsed: parsed.as_slice(),
+        places: places.as_slice(),
+        starts: starts.as_slice(),
+        resolutions: resolutions.as_slice(),
+        got_address,
+        got_of_import: got_of_import.as_slice(),
+        got_of_local: &got_of_local,
+        stubs_address,
+        stub_of_import: stub_of_import.as_slice(),
+        first_local_slot: got_imports.len(),
+        tlv_start,
+        tlv_end,
+    };
+    let mut fixups = Fixups {
+        rebases: Vec::new(),
+        binds: Vec::new(),
+    };
+    if got_output != NONE {
+        let got = &mut outputs[got_output];
+        for slot in 0..got_imports.len() {
+            fixups.binds.push((got_imports[slot], got.address + 8 * slot as u64, 0));
+        }
+        for local in 0..locals.len() {
+            let slot = got_imports.len() + local;
+            let Target::At(value) = world.target_of(locals[local])? else {
+                return Err(String::from("a GOT slot of a local is an import"));
+            };
+            let at = 8 * slot;
+            got.data[at..at + 8].copy_from_slice(&value.to_le_bytes());
+            fixups.rebases.push(got.address + at as u64);
+        }
+    }
+    if stubs_output != NONE {
+        let stubs = &mut outputs[stubs_output];
+        for index in 0..stubbed.len() {
+            let here = stubs.address + STUB_BYTES * index as u64;
+            let slot = got_address + 8 * got_of_import[stubbed[index]] as u64;
+            let pages = (((slot >> 12) as i64 - (here >> 12) as i64) as u64 & 0x1f_ffff) as u32;
+            let adrp = 0x9000_0010 | (pages & 3) << 29 | (pages >> 2) << 5;
+            let load = 0xf940_0210 | (((slot & 0xfff) >> 3) as u32) << 10;
+            let at = (STUB_BYTES * index as u64) as usize;
+            stubs.data[at..at + 4].copy_from_slice(&adrp.to_le_bytes());
+            stubs.data[at + 4..at + 8].copy_from_slice(&load.to_le_bytes());
+            stubs.data[at + 8..at + 12].copy_from_slice(&0xd61f_0200u32.to_le_bytes());
+        }
+    }
+    for number in 0..inputs.len() {
+        for index in 0..parsed[number].sections.len() {
+            let place = places[number][index];
+            if place.output == NONE || parsed[number].sections[index].relocation_count == 0 {
+                continue;
+            }
+            relocate(&world, number, index, &mut outputs[place.output], &mut fixups)?;
+        }
+    }
+
+    // __LINKEDIT.
+    let rebase = rebase_opcodes(&mut fixups.rebases, segments.as_slice())?;
+    let bind = bind_opcodes(&mut fixups.binds, imports.as_slice(), segments.as_slice())?;
+    let mut ordinal = vec![0u8; outputs.len()];
+    for position in 0..order.len() {
+        ordinal[order[position]] = (position + 1) as u8;
+    }
+    if order.len() > 255 {
+        return Err(String::from("the executable would have more than 255 sections"));
+    }
+    let table = symbol_table(&world, outputs.as_slice(), ordinal.as_slice(), imports.as_slice());
+    let mut indirect: Vec<u8> = Vec::new();
+    if stubs_output != NONE {
+        outputs[stubs_output].reserved1 = 0;
+        for &import in stubbed.iter() {
+            put_u32s(&mut indirect, &[table.first_import + import as u32]);
+        }
+    }
+    if got_output != NONE {
+        outputs[got_output].reserved1 = (indirect.len() / 4) as u32;
+        for &import in got_imports.iter() {
+            put_u32s(&mut indirect, &[table.first_import + import as u32]);
+        }
+        for _ in 0..locals.len() {
+            put_u32s(&mut indirect, &[INDIRECT_SYMBOL_LOCAL]);
+        }
+    }
+    let exports = trie(table.exports.as_slice())?;
+
+    let mut at = linkedit_offset;
+    let rebase_offset = if rebase.is_empty() { 0 } else { at };
+    at += rebase.len() as u64;
+    let bind_offset = at;
+    at += bind.len() as u64;
+    let export_offset = at;
+    at += exports.len() as u64;
+    let symbols_offset = at;
+    at += table.entries.len() as u64;
+    let indirect_offset = if indirect.is_empty() { 0 } else { at };
+    at = rounded(at + indirect.len() as u64, 8);
+    let names_offset = at;
+    at += table.names.len() as u64;
+    let signature_offset = rounded(at, 16);
+    let signature_bytes = sign::size(identifier, signature_offset);
+    let file_bytes = signature_offset + signature_bytes;
+    if file_bytes >= 1 << 32 {
+        return Err(String::from("the executable would take 4 GiB or more"));
+    }
+    let linkedit_bytes = file_bytes - linkedit_offset;
+
+    let mut minos = 0;
+    let mut sdk = 0;
+    for object in parsed.iter() {
+        if object.minos > minos {
+            minos = object.minos;
+        }
+        if object.sdk > sdk {
+            sdk = object.sdk;
+        }
+    }
+    if minos == 0 {
+        minos = DEFAULT_MINOS;
+    }
+    if sdk == 0 {
+        sdk = minos;
+    }
+    let Target::At(entry) = world.target_of(Resolution::Defined(entry_input, entry_symbol))? else {
+        return Err(String::from("`_main` is an import"));
+    };
+
+    // The header and load commands.
+    let mut head: Vec<u8> = Vec::with_capacity(header_bytes as usize);
+    let flags = MH_FLAGS | if has_tlv { MH_HAS_TLV_DESCRIPTORS } else { 0 };
+    put_u32s(
+        &mut head,
+        &[
+            MH_MAGIC_64,
+            CPU_TYPE_ARM64,
+            CPU_SUBTYPE_ARM64_ALL,
+            MH_EXECUTE,
+            command_count as u32,
+            commands_bytes as u32,
+            flags,
+            0,
+        ],
+    );
+    put_segment(&mut head, b"__PAGEZERO", 0, BASE, 0, 0, 0, 0, 0);
+    for segment in segments.iter() {
+        let protection = if segment.kind == TEXT { 5 } else { 3 };
+        let segment_flags = if segment.kind == DATA_CONST { SG_READ_ONLY } else { 0 };
+        put_segment(
+            &mut head,
+            segment_name(segment.kind),
+            segment.address,
+            segment.vm_size,
+            segment.offset,
+            segment.file_size,
+            protection,
+            segment.count as u32,
+            segment_flags,
+        );
+        for position in segment.first..segment.first + segment.count {
+            let output = &outputs[order[position]];
+            put_name(&mut head, reader::name_of(&output.name));
+            put_name(&mut head, segment_name(output.segment));
+            put_u64s(&mut head, &[output.address, output.size]);
+            put_u32s(
+                &mut head,
+                &[
+                    output.offset as u32,
+                    output.align,
+                    0,
+                    0,
+                    output.kind | output.attributes,
+                    output.reserved1,
+                    output.reserved2,
+                    0,
+                ],
+            );
+        }
+    }
+    put_segment(
+        &mut head,
+        b"__LINKEDIT",
+        linkedit_address,
+        rounded(linkedit_bytes, PAGE),
+        linkedit_offset,
+        linkedit_bytes,
+        1,
+        0,
+        0,
+    );
+    put_u32s(
+        &mut head,
+        &[
+            LC_DYLD_INFO_ONLY,
+            48,
+            rebase_offset as u32,
+            rebase.len() as u32,
+            bind_offset as u32,
+            bind.len() as u32,
+            0,
+            0,
+            0,
+            0,
+            export_offset as u32,
+            exports.len() as u32,
+        ],
+    );
+    let symbol_count = table.locals + table.externals + imports.len() as u32;
+    put_u32s(
+        &mut head,
+        &[LC_SYMTAB, 24, symbols_offset as u32, symbol_count, names_offset as u32, table.names.len() as u32],
+    );
+    put_u32s(
+        &mut head,
+        &[
+            LC_DYSYMTAB,
+            80,
+            0,
+            table.locals,
+            table.locals,
+            table.externals,
+            table.first_import,
+            imports.len() as u32,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            indirect_offset as u32,
+            (indirect.len() / 4) as u32,
+            0,
+            0,
+            0,
+            0,
+        ],
+    );
+    put_u32s(&mut head, &[LC_LOAD_DYLINKER, DYLINKER_BYTES as u32, 12]);
+    put_padded(&mut head, DYLINKER, DYLINKER_BYTES - 12);
+    let uuid_at = head.len() + 8;
+    put_u32s(&mut head, &[LC_UUID, 24, 0, 0, 0, 0]);
+    put_u32s(&mut head, &[LC_BUILD_VERSION, 24, PLATFORM_MACOS, minos, sdk, 0]);
+    put_u32s(&mut head, &[LC_MAIN, 24]);
+    put_u64s(&mut head, &[entry - BASE, 0]);
+    put_u32s(&mut head, &[LC_LOAD_DYLIB, DYLIB_BYTES as u32, 24, 2, LIBSYSTEM_VERSION, LIBSYSTEM_VERSION]);
+    put_padded(&mut head, LIBSYSTEM, DYLIB_BYTES - 24);
+    put_u32s(&mut head, &[LC_CODE_SIGNATURE, 16, signature_offset as u32, signature_bytes as u32]);
+    if head.len() as u64 != header_bytes {
+        return Err(String::from("internal: the load commands' size is wrong"));
+    }
+
+    // The file, up to the signature.
+    let mut file = vec![0u8; signature_offset as usize];
+    file[..head.len()].copy_from_slice(head.as_slice());
+    for output in outputs.iter() {
+        if !is_zerofill(output.kind) {
+            let at = output.offset as usize;
+            file[at..at + output.data.len()].copy_from_slice(output.data.as_slice());
+        }
+    }
+    let parts: [(&[u8], u64); 6] = [
+        (rebase.as_slice(), rebase_offset),
+        (bind.as_slice(), bind_offset),
+        (exports.as_slice(), export_offset),
+        (table.entries.as_slice(), symbols_offset),
+        (indirect.as_slice(), indirect_offset),
+        (table.names.as_slice(), names_offset),
+    ];
+    for &(part, offset) in parts.iter() {
+        if !part.is_empty() {
+            let at = offset as usize;
+            file[at..at + part.len()].copy_from_slice(part);
+        }
+    }
+
+    // The UUID is a hash of the pages' hashes; then the pages that hold it are hashed again.
+    let mut hashes = sign::hash_pages(file.as_slice(), pool);
+    let mut digest = Vec::with_capacity(32);
+    sign::digest::sha256(&mut digest, hashes.as_slice());
+    let mut uuid = [0u8; 16];
+    uuid.copy_from_slice(&digest[..16]);
+    uuid[6] = (uuid[6] & 0x0f) | 0x40;
+    uuid[8] = (uuid[8] & 0x3f) | 0x80;
+    file[uuid_at..uuid_at + 16].copy_from_slice(&uuid);
+    let first_page = (uuid_at as u64) >> sign::PAGE_SHIFT;
+    let last_page = (uuid_at as u64 + 15) >> sign::PAGE_SHIFT;
+    let mut page = first_page;
+    while page <= last_page {
+        let mut hash = Vec::with_capacity(32);
+        sign::hash_page(&mut hash, file.as_slice(), page);
+        let at = (page * sign::HASH_BYTES) as usize;
+        hashes[at..at + 32].copy_from_slice(hash.as_slice());
+        page += 1;
+    }
+    let text_bytes = segments[0].file_size;
+    sign::write(&mut file, identifier, hashes.as_slice(), signature_offset, text_bytes);
+    if file.len() as u64 != file_bytes {
+        return Err(String::from("internal: the signature's size is wrong"));
+    }
+    Ok(file)
+}
+
+impl<'a> World<'a> {
+    /// The address of a definition, or the import.
+    fn target_of(&self, resolution: Resolution) -> Result<Target, String> {
+        match resolution {
+            Resolution::Defined(number, index) => {
+                let object = &self.parsed[number];
+                let symbol = object.symbols[index];
+                if symbol.type_bits() == N_ABS {
+                    return Ok(Target::At(symbol.value));
+                }
+                let section = symbol.section as usize - 1;
+                if self.places[number][section].output == NONE {
+                    return Err(format!(
+                        "{} refers to `{}`, in a section that isn't linked",
+                        self.inputs[number].name,
+                        text(reader::symbol_name(self.inputs[number].bytes.as_slice(), &symbol))
+                    ));
+                }
+                let offset = symbol.value - object.sections[section].address;
+                Ok(Target::At(self.starts[number][section] + offset))
+            }
+            Resolution::Import(import) => Ok(Target::Import(import)),
+            Resolution::Header => Ok(Target::At(BASE)),
+            Resolution::Unusable => Err(String::from("a reference to a symbol of an unknown kind")),
+        }
+    }
+
+    /// What symbol `index` of object `number` refers to.
+    fn target(&self, number: usize, index: u32) -> Result<Target, String> {
+        self.target_of(self.resolutions[number][index as usize])
+    }
+
+    /// The GOT slot of what symbol `index` of object `number` stands for.
+    fn got_slot(&self, number: usize, index: u32) -> u64 {
+        let slot = match self.resolutions[number][index as usize] {
+            Resolution::Import(import) => self.got_of_import[import],
+            resolution => match self.got_of_local.get(&local_key(resolution)) {
+                Some(&local) => self.first_local_slot + local,
+                None => 0,
+            },
+        };
+        self.got_address + 8 * slot as u64
+    }
+}
+
+fn local_key(resolution: Resolution) -> u64 {
+    match resolution {
+        Resolution::Defined(number, index) => (number as u64) << 32 | index as u64,
+        _ => u64::MAX,
+    }
+}
+
+/// Joins the sections of each segment and name, and says where each object's section goes.
+fn gather(inputs: &[MachInput], parsed: &[Parsed]) -> Result<(Vec<Output>, Vec<Vec<Place>>), String> {
+    let mut outputs: Vec<Output> = Vec::new();
+    let mut places: Vec<Vec<Place>> = Vec::with_capacity(parsed.len());
+    for number in 0..parsed.len() {
+        let object = &parsed[number];
+        let mut own = Vec::with_capacity(object.sections.len());
+        for section in object.sections.iter() {
+            if !section.is_kept() || (section.size == 0 && !section.is_zerofill()) {
+                own.push(Place { output: NONE, offset: 0 });
+                continue;
+            }
+            let segment = if is_named(&section.segment, b"__TEXT") {
+                TEXT
+            } else if is_named(&section.segment, b"__DATA") && is_named(&section.name, b"__const") {
+                DATA_CONST
+            } else if is_named(&section.segment, b"__DATA_CONST") {
+                DATA_CONST
+            } else if is_named(&section.segment, b"__DATA") {
+                DATA
+            } else {
+                return Err(format!(
+                    "{} has a section in segment `{}`",
+                    inputs[number].name,
+                    text(reader::name_of(&section.segment))
+                ));
+            };
+            let mut found = NONE;
+            for index in 0..outputs.len() {
+                if outputs[index].segment == segment && same_name(&outputs[index].name, &section.name) {
+                    found = index;
+                    break;
+                }
+            }
+            if found == NONE {
+                found = outputs.len();
+                outputs.push(Output::new(segment, section.name, section.kind(), 0, found));
+            }
+            let output = &mut outputs[found];
+            if output.kind != section.kind() {
+                return Err(format!(
+                    "{} has a section `{}` of another type",
+                    inputs[number].name,
+                    text(reader::name_of(&section.name))
+                ));
+            }
+            output.attributes |= section.flags & 0xffff_ff00;
+            output.size += padding_at(output.size, 1u64 << section.align);
+            own.push(Place {
+                output: found,
+                offset: output.size,
+            });
+            output.size += section.size;
+            if section.align > output.align {
+                output.align = section.align;
+            }
+            if output.size >= 1 << 32 {
+                return Err(String::from("a section of the executable would take 4 GiB or more"));
+            }
+        }
+        places.push(own);
+    }
+    Ok((outputs, places))
+}
+
+fn same_name(a: &[u8; 16], b: &[u8; 16]) -> bool {
+    let mut index = 0;
+    while index < 16 {
+        if a[index] != b[index] {
+            return false;
+        }
+        index += 1;
+    }
+    true
+}
+
+/// Each external symbol that an object defines, by name.
+fn definitions(inputs: &[MachInput], parsed: &[Parsed]) -> Result<HashMap<Vec<u8>, (usize, usize)>, String> {
+    let mut defined: HashMap<Vec<u8>, (usize, usize)> = HashMap::new();
+    for number in 0..parsed.len() {
+        let bytes = inputs[number].bytes.as_slice();
+        let symbols = &parsed[number].symbols;
+        for index in 0..symbols.len() {
+            let symbol = symbols[index];
+            if symbol.is_stab() || !symbol.is_external() {
+                continue;
+            }
+            let kind = symbol.type_bits();
+            let name = reader::symbol_name(bytes, &symbol);
+            if kind == N_UNDF && symbol.value != 0 {
+                return Err(format!("{} has a common symbol `{}`", inputs[number].name, text(name)));
+            }
+            if kind == N_SECT || kind == N_ABS {
+                let key = name.to_vec();
+                if defined.contains_key(&key) {
+                    return Err(format!("`{}` is defined twice", text(name)));
+                }
+                defined.insert(key, (number, index));
+            }
+        }
+    }
+    Ok(defined)
+}
+
+/// The undefined symbols that no object defines, sorted, each once.
+fn imports_of(
+    inputs: &[MachInput],
+    parsed: &[Parsed],
+    defined: &HashMap<Vec<u8>, (usize, usize)>,
+) -> Vec<Vec<u8>> {
+    let mut names: Vec<Vec<u8>> = Vec::new();
+    for number in 0..parsed.len() {
+        let bytes = inputs[number].bytes.as_slice();
+        for symbol in parsed[number].symbols.iter() {
+            if symbol.is_stab() || !symbol.is_external() || !symbol.is_undefined() {
+                continue;
+            }
+            let name = reader::symbol_name(bytes, symbol);
+            if name == LOAD_ADDRESS {
+                continue;
+            }
+            let key = name.to_vec();
+            if !defined.contains_key(&key) {
+                names.push(key);
+            }
+        }
+    }
+    names.sort_unstable_by(|a, b| a.cmp(b));
+    let mut unique: Vec<Vec<u8>> = Vec::with_capacity(names.len());
+    for name in names.into_iter() {
+        let is_new = match unique.last() {
+            Some(last) => last.as_slice() != name.as_slice(),
+            None => true,
+        };
+        if is_new {
+            unique.push(name);
+        }
+    }
+    unique
+}
+
+fn resolutions_of(
+    inputs: &[MachInput],
+    parsed: &[Parsed],
+    defined: &HashMap<Vec<u8>, (usize, usize)>,
+    import_index: &HashMap<Vec<u8>, usize>,
+) -> Result<Vec<Vec<Resolution>>, String> {
+    let mut all = Vec::with_capacity(parsed.len());
+    for number in 0..parsed.len() {
+        let bytes = inputs[number].bytes.as_slice();
+        let symbols = &parsed[number].symbols;
+        let mut own = Vec::with_capacity(symbols.len());
+        for index in 0..symbols.len() {
+            let symbol = symbols[index];
+            let kind = symbol.type_bits();
+            let resolution = if symbol.is_stab() {
+                Resolution::Unusable
+            } else if kind == N_SECT || kind == N_ABS {
+                Resolution::Defined(number, index)
+            } else if kind == N_UNDF && symbol.is_external() {
+                let name = reader::symbol_name(bytes, &symbol);
+                let key = name.to_vec();
+                if let Some(&(other, at)) = defined.get(&key) {
+                    Resolution::Defined(other, at)
+                } else if name == LOAD_ADDRESS {
+                    Resolution::Header
+                } else if let Some(&import) = import_index.get(&key) {
+                    Resolution::Import(import)
+                } else {
+                    return Err(format!("internal: `{}` has no import", text(name)));
+                }
+            } else {
+                Resolution::Unusable
+            };
+            own.push(resolution);
+        }
+        all.push(own);
+    }
+    Ok(all)
+}
+
+/// Fills in the references of section `index` of object `number`, which is in `output`.
+fn relocate(
+    world: &World<'_>,
+    number: usize,
+    index: usize,
+    output: &mut Output,
+    fixups: &mut Fixups,
+) -> Result<(), String> {
+    let input = &world.inputs[number];
+    let bytes = input.bytes.as_slice();
+    let object = &world.parsed[number];
+    let section = &object.sections[index];
+    let place = world.places[number][index];
+    let mut addend: i64 = 0;
+    let mut subtrahend: Option<u64> = None;
+    let mut count = 0;
+    while count < section.relocation_count {
+        let relocation = reader::relocation(bytes, section, count);
+        count += 1;
+        let at = (place.offset + relocation.offset) as usize;
+        let here = output.address + place.offset + relocation.offset;
+        let kind = relocation.kind;
+        if kind == ARM64_RELOC_ADDEND {
+            let value = relocation.symbol as i64;
+            addend = if value >= 0x80_0000 { value - 0x100_0000 } else { value };
+            continue;
+        }
+        if kind == ARM64_RELOC_SUBTRACTOR {
+            if !relocation.is_extern {
+                return Err(refusal(input, section, "a SUBTRACTOR of a section"));
+            }
+            match world.target(number, relocation.symbol)? {
+                Target::At(value) => subtrahend = Some(value),
+                Target::Import(_) => return Err(refusal(input, section, "a SUBTRACTOR of an import")),
+            }
+            continue;
+        }
+        if kind == ARM64_RELOC_UNSIGNED {
+            let width = if relocation.length == 3 {
+                8
+            } else if relocation.length == 2 {
+                4
+            } else {
+                return Err(refusal(input, section, "an UNSIGNED of 1 or 2 bytes"));
+            };
+            let stored = if width == 8 {
+                reader::u64_at(output.data.as_slice(), at)
+            } else {
+                reader::u32_at(output.data.as_slice(), at) as i32 as i64 as u64
+            };
+            let target = if relocation.is_extern {
+                match world.target(number, relocation.symbol)? {
+                    Target::At(value) => Target::At(value.wrapping_add(stored)),
+                    other => other,
+                }
+            } else {
+                let other = relocation.symbol as usize - 1;
+                if world.places[number][other].output == NONE {
+                    return Err(refusal(input, section, "a pointer into a section that isn't linked"));
+                }
+                let offset = stored.wrapping_sub(object.sections[other].address);
+                Target::At(world.starts[number][other].wrapping_add(offset))
+            };
+            if let Some(minus) = subtrahend {
+                subtrahend = None;
+                let Target::At(value) = target else {
+                    return Err(refusal(input, section, "a difference to an import"));
+                };
+                let difference = value.wrapping_sub(minus);
+                if width == 8 {
+                    output.data[at..at + 8].copy_from_slice(&difference.to_le_bytes());
+                } else {
+                    let small = difference as i64;
+                    if small < -(1i64 << 31) || small >= 1i64 << 31 {
+                        return Err(refusal(input, section, "a 32-bit difference that doesn't fit"));
+                    }
+                    output.data[at..at + 4].copy_from_slice(&(difference as u32).to_le_bytes());
+                }
+                continue;
+            }
+            if output.segment == TEXT {
+                return Err(refusal(input, section, "an absolute pointer in __TEXT"));
+            }
+            if width != 8 {
+                return Err(refusal(input, section, "a 32-bit absolute pointer"));
+            }
+            match target {
+                Target::At(value) => {
+                    if output.kind == S_THREAD_LOCAL_VARIABLES && world.tlv_start <= value && value < world.tlv_end {
+                        // A descriptor's offset in the thread-local template.
+                        let offset = value - world.tlv_start;
+                        output.data[at..at + 8].copy_from_slice(&offset.to_le_bytes());
+                    } else {
+                        output.data[at..at + 8].copy_from_slice(&value.to_le_bytes());
+                        fixups.rebases.push(here);
+                    }
+                }
+                Target::Import(import) => {
+                    output.data[at..at + 8].copy_from_slice(&0u64.to_le_bytes());
+                    fixups.binds.push((import, here, stored as i64));
+                }
+            }
+            continue;
+        }
+        if subtrahend.is_some() {
+            return Err(refusal(input, section, "a SUBTRACTOR with no UNSIGNED"));
+        }
+        if !relocation.is_extern {
+            return Err(refusal(input, section, "an instruction's relocation to a section"));
+        }
+        if relocation.length != 2 {
+            return Err(refusal(input, section, "an instruction's relocation that isn't 4 bytes"));
+        }
+        let mut word = reader::u32_at(output.data.as_slice(), at);
+        if kind == ARM64_RELOC_BRANCH26 {
+            let destination = match world.target(number, relocation.symbol)? {
+                Target::Import(import) => world.stubs_address + STUB_BYTES * world.stub_of_import[import] as u64,
+                Target::At(value) => {
+                    let steps = ((word & 0x03ff_ffff) ^ 0x0200_0000) as i64 - 0x0200_0000;
+                    value.wrapping_add((steps * 4) as u64)
+                }
+            };
+            let distance = destination.wrapping_sub(here) as i64;
+            if distance % 4 != 0 || distance < -(1i64 << 27) || distance >= 1i64 << 27 {
+                return Err(refusal(input, section, "a branch that doesn't reach"));
+            }
+            word = (word & 0xfc00_0000) | ((distance >> 2) as u64 & 0x03ff_ffff) as u32;
+        } else if kind == ARM64_RELOC_PAGE21 || kind == ARM64_RELOC_GOT_LOAD_PAGE21 || kind == ARM64_RELOC_TLVP_LOAD_PAGE21 {
+            let destination = if kind == ARM64_RELOC_GOT_LOAD_PAGE21 {
+                world.got_slot(number, relocation.symbol)
+            } else {
+                match world.target(number, relocation.symbol)? {
+                    Target::At(value) => value.wrapping_add(addend as u64),
+                    Target::Import(_) => return Err(refusal(input, section, "an adrp of an import")),
+                }
+            };
+            let pages = (destination >> 12) as i64 - (here >> 12) as i64;
+            if pages < -(1i64 << 20) || pages >= 1i64 << 20 {
+                return Err(refusal(input, section, "an adrp that doesn't reach"));
+            }
+            let bits = (pages as u64 & 0x1f_ffff) as u32;
+            word = (word & 0x9f00_001f) | (bits & 3) << 29 | (bits >> 2) << 5;
+        } else if kind == ARM64_RELOC_PAGEOFF12 || kind == ARM64_RELOC_GOT_LOAD_PAGEOFF12 || kind == ARM64_RELOC_TLVP_LOAD_PAGEOFF12 {
+            let destination = if kind == ARM64_RELOC_GOT_LOAD_PAGEOFF12 {
+                world.got_slot(number, relocation.symbol)
+            } else {
+                match world.target(number, relocation.symbol)? {
+                    Target::At(value) => value.wrapping_add(addend as u64),
+                    Target::Import(_) => return Err(refusal(input, section, "a page offset of an import")),
+                }
+            };
+            let low = (destination & 0xfff) as u32;
+            if kind == ARM64_RELOC_TLVP_LOAD_PAGEOFF12 {
+                // The `ldr` of the descriptor's address becomes an `add` of it.
+                if word & 0xffc0_0000 != 0xf940_0000 {
+                    return Err(refusal(input, section, "a TLVP page offset on no ldr"));
+                }
+                word = 0x9100_0000 | low << 10 | (word & 0x3ff);
+            } else if word & 0x3b00_0000 == 0x3900_0000 {
+                // A load or store with an unsigned offset, scaled by its size.
+                let mut scale = word >> 30;
+                if word & 0x0480_0000 == 0x0480_0000 && scale == 0 {
+                    scale = 4;
+                }
+                if low & ((1u32 << scale) - 1) != 0 {
+                    return Err(refusal(input, section, "a page offset that isn't aligned"));
+                }
+                word = (word & 0xffc0_03ff) | (low >> scale) << 10;
+            } else if word & 0x1f00_0000 == 0x1100_0000 {
+                word = (word & 0xffc0_03ff) | low << 10;
+            } else {
+                return Err(refusal(input, section, "a page offset on an instruction that takes none"));
+            }
+        } else {
+            return Err(refusal(input, section, "a relocation of an unknown kind"));
+        }
+        addend = 0;
+        output.data[at..at + 4].copy_from_slice(&word.to_le_bytes());
+    }
+    Ok(())
+}
+
+fn refusal(input: &MachInput, section: &Section, what: &str) -> String {
+    format!(
+        "{} has {} in `{}`",
+        input.name,
+        what,
+        text(reader::name_of(&section.name))
+    )
+}
+
+/// The segment (as numbered among the load commands) and the offset in it of `address`.
+fn segment_of(segments: &[Segment], address: u64) -> Result<(u8, u64), String> {
+    for index in 0..segments.len() {
+        let segment = segments[index];
+        if segment.address <= address && address - segment.address < segment.vm_size {
+            return Ok(((index + 1) as u8, address - segment.address));
+        }
+    }
+    Err(String::from("internal: a fixup outside the segments"))
+}
+
+/// `REBASE_OPCODE_*`: runs of pointers 8 bytes apart.
+fn rebase_opcodes(rebases: &mut Vec<u64>, segments: &[Segment]) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    if rebases.is_empty() {
+        return Ok(out);
+    }
+    rebases.sort_unstable_by(|a, b| a.cmp(b));
+    out.push(0x11); // SET_TYPE_IMM, a pointer
+    let mut index = 0;
+    let mut current: Option<(u8, u64)> = None;
+    while index < rebases.len() {
+        let (segment, offset) = segment_of(segments, rebases[index])?;
+        let mut run = 1;
+        while index + run < rebases.len() && rebases[index + run] == rebases[index] + 8 * run as u64 {
+            let (next, _) = segment_of(segments, rebases[index + run])?;
+            if next != segment {
+                break;
+            }
+            run += 1;
+        }
+        match current {
+            Some((at_segment, at)) if at_segment == segment && offset >= at => {
+                if offset > at {
+                    out.push(0x30); // ADD_ADDR_ULEB
+                    put_uleb(&mut out, offset - at);
+                }
+            }
+            _ => {
+                out.push(0x20 | segment); // SET_SEGMENT_AND_OFFSET_ULEB
+                put_uleb(&mut out, offset);
+            }
+        }
+        if run < 16 {
+            out.push(0x50 | run as u8); // DO_REBASE_IMM_TIMES
+        } else {
+            out.push(0x60); // DO_REBASE_ULEB_TIMES
+            put_uleb(&mut out, run as u64);
+        }
+        current = Some((segment, offset + 8 * run as u64));
+        index += run;
+    }
+    out.push(0); // DONE
+    pad8(&mut out);
+    Ok(out)
+}
+
+/// `BIND_OPCODE_*`: every import of libSystem, bound when the image loads.
+fn bind_opcodes(binds: &mut Vec<(usize, u64, i64)>, imports: &[Vec<u8>], segments: &[Segment]) -> Result<Vec<u8>, String> {
+    binds.sort_unstable_by(|a, b| if a.0 != b.0 { a.0.cmp(&b.0) } else { a.1.cmp(&b.1) });
+    let mut out = Vec::new();
+    out.push(0x11); // SET_DYLIB_ORDINAL_IMM, libSystem
+    let mut last = NONE;
+    for &(import, address, addend) in binds.iter() {
+        if import != last {
+            out.push(0x40); // SET_SYMBOL_TRAILING_FLAGS_IMM
+            out.extend_from_slice(imports[import].as_slice());
+            out.push(0);
+            out.push(0x51); // SET_TYPE_IMM, a pointer
+            last = import;
+        }
+        let (segment, offset) = segment_of(segments, address)?;
+        out.push(0x70 | segment); // SET_SEGMENT_AND_OFFSET_ULEB
+        put_uleb(&mut out, offset);
+        if addend != 0 {
+            out.push(0x60); // SET_ADDEND_SLEB
+            put_sleb(&mut out, addend);
+        }
+        out.push(0x90); // DO_BIND
+        if addend != 0 {
+            out.push(0x60);
+            put_sleb(&mut out, 0);
+        }
+    }
+    out.push(0); // DONE
+    pad8(&mut out);
+    Ok(out)
+}
+
+fn pad8(out: &mut Vec<u8>) {
+    let padded = (out.len() + 7) / 8 * 8;
+    out.resize(padded, 0);
+}
+
+/// The symbol table: the locals, the exported symbols by name (with the header's), then the
+/// imports by name.
+#[derive(Drop)]
+struct Table {
+    entries: Vec<u8>,
+    names: Vec<u8>,
+    locals: u32,
+    externals: u32,
+    first_import: u32,
+    exports: Vec<Export>,
+}
+
+fn symbol_table(world: &World<'_>, outputs: &[Output], ordinal: &[u8], imports: &[Vec<u8>]) -> Table {
+    let mut names: Vec<u8> = Vec::new();
+    names.extend_from_slice(b" \0");
+    let mut entries: Vec<u8> = Vec::new();
+    let mut externals: Vec<(Vec<u8>, u8, u8, u16, u64)> = Vec::new();
+    let mut locals = 0u32;
+    for number in 0..world.parsed.len() {
+        let bytes = world.inputs[number].bytes.as_slice();
+        let object = &world.parsed[number];
+        for index in 0..object.symbols.len() {
+            let symbol = object.symbols[index];
+            let kind = symbol.type_bits();
+            if symbol.is_stab() || (kind != N_SECT && kind != N_ABS) {
+                continue;
+            }
+            let (section, value) = if kind == N_SECT {
+                let place = world.places[number][symbol.section as usize - 1];
+                if place.output == NONE {
+                    continue;
+                }
+                let Ok(Target::At(value)) = world.target_of(Resolution::Defined(number, index)) else {
+                    continue;
+                };
+                (ordinal[place.output], value)
+            } else {
+                (0, symbol.value)
+            };
+            let name = reader::symbol_name(bytes, &symbol);
+            if symbol.is_exported() {
+                externals.push((name.to_vec(), kind | N_EXT, section, 0, value));
+            } else {
+                put_symbol(&mut entries, &mut names, name, kind, section, 0, value);
+                locals += 1;
+            }
+        }
+    }
+    externals.push((LOAD_ADDRESS.to_vec(), N_SECT | N_EXT, 1, REFERENCED_DYNAMICALLY, BASE));
+    externals.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    let mut exports = Vec::with_capacity(externals.len());
+    for index in 0..externals.len() {
+        let entry = &externals[index];
+        let value = entry.4;
+        put_symbol(&mut entries, &mut names, entry.0.as_slice(), entry.1, entry.2, entry.3, value);
+        if entry.1 & 0x0e == N_SECT {
+            let mut flags = 0;
+            for output in outputs.iter() {
+                if output.kind == S_THREAD_LOCAL_VARIABLES && output.address <= value && value < output.address + output.size {
+                    flags = EXPORT_THREAD_LOCAL;
+                }
+            }
+            exports.push(Export {
+                name: entry.0.clone(),
+                flags,
+                address: value - BASE,
+            });
+        }
+    }
+    for name in imports.iter() {
+        put_symbol(&mut entries, &mut names, name.as_slice(), N_UNDF | N_EXT, 0, 1 << 8, 0);
+    }
+    pad8(&mut names);
+    let count = externals.len() as u32;
+    Table {
+        entries,
+        names,
+        locals,
+        externals: count,
+        first_import: locals + count,
+        exports,
+    }
+}
+
+fn put_symbol(entries: &mut Vec<u8>, names: &mut Vec<u8>, name: &[u8], kind: u8, section: u8, description: u16, value: u64) {
+    let offset = if name.is_empty() { 0 } else { names.len() as u32 };
+    if !name.is_empty() {
+        names.extend_from_slice(name);
+        names.push(0);
+    }
+    put_u32s(entries, &[offset]);
+    entries.push(kind);
+    entries.push(section);
+    entries.extend_from_slice(&description.to_le_bytes());
+    put_u64s(entries, &[value]);
+}
+
+fn put_segment(
+    out: &mut Vec<u8>,
+    name: &[u8],
+    address: u64,
+    vm_size: u64,
+    offset: u64,
+    file_size: u64,
+    protection: u32,
+    sections: u32,
+    flags: u32,
+) {
+    put_u32s(out, &[LC_SEGMENT_64, 72 + 80 * sections]);
+    put_name(out, name);
+    put_u64s(out, &[address, vm_size, offset, file_size]);
+    put_u32s(out, &[protection, protection, sections, flags]);
+}
+
+fn put_padded(out: &mut Vec<u8>, text: &[u8], size: u64) {
+    out.extend_from_slice(text);
+    out.resize(out.len() + (size as usize - text.len()), 0);
+}
+
+fn rounded(value: u64, align: u64) -> u64 {
+    value + padding_at(value, align)
+}
+
+/// A name for a message.
+fn text(bytes: &[u8]) -> String {
+    let mut out = String::new();
+    for &byte in bytes {
+        out.push(if byte >= 0x20 && byte < 0x7f { byte as char } else { '?' });
+    }
+    out
+}

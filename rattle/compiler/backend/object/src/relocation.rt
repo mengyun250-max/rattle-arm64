@@ -12,8 +12,26 @@ ghost { from Rattle.object.specs.Formats.RelocationField use format as format_of
 
 use crate::Symbol;
 use encoding::{DecodeError, DecodeErrorKind, Decoder, Encode, Encoder};
+use limits::MAX_OFFSET;
 
 const JUMP: u32 = 0xE9;
+
+/// The largest image in which a `Branch26` reaches every address: `b` and `bl` reach from 128 MiB
+/// before to 4 bytes less than 128 MiB after.
+const BRANCH_REACH: u64 = (1 << 27) - 4;
+
+/// The same for a `Cond19`, which reaches 1 MiB.
+const CONDITION_REACH: u64 = (1 << 20) - 4;
+
+/// The same for an `adrp`, which reaches 2^20 pages of 4 KiB either way.
+const PAGE_REACH: u64 = (1 << 32) - 4096;
+
+/// The bits of each arm64 instruction that a field leaves as they are.
+const BRANCH_KEEP: u32 = 0xFC00_0000;
+const CONDITION_KEEP: u32 = 0xFF00_001F;
+const ADRP_KEEP: u32 = 0x9F00_001F;
+const LOW12_KEEP: u32 = 0xFFC0_03FF;
+const MOVE_KEEP: u32 = 0xFFE0_001F;
 
 /// Which part of the distance to its target a relocation holds.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -36,6 +54,29 @@ pub enum Field {
     WordLow,
     /// The high half of that distance. It comes right after the `WordLow`.
     WordHigh,
+    /// arm64: the `imm26` of a `b` or `bl`, from the distance to the target from the instruction's
+    /// start. The instruction's other bits stay. The linker may send it through a stub, which
+    /// overwrites `x16`.
+    Branch26,
+    /// arm64: the `imm19` of a `b.cond`, `cbz`, `cbnz` or literal `ldr`, the same way. The linker may
+    /// send it through a stub, which overwrites `x16`.
+    Cond19,
+    /// arm64: an `adrp` and then an `add` (immediate, unshifted) from its register. The `adrp` holds
+    /// the distance from its own 4 KiB page to the target's, and the `add` the target's place in its
+    /// page (Mach-O's `PAGE21` and `PAGEOFF12`).
+    AdrpAdd,
+    /// arm64: an `adrp` and then a load or store with an unsigned offset from its register. The offset
+    /// counts in units of the access's size, which the instruction gives.
+    AdrpLdr,
+    /// arm64: a `movz` and three `movk`s that shift by 0, 16, 32 and 48. Together they hold the address
+    /// that the linker gives the target, not a distance, as for a marker that stands for a number.
+    MovWide,
+    /// arm64: that address as eight bytes of data.
+    Abs64,
+    /// A `Branch26` with a stub this many bytes after its start, for a target that isn't close.
+    Branch26OrStub(u32),
+    /// The same for a `Cond19`.
+    Cond19OrStub(u32),
 }
 
 impl Field {
@@ -46,11 +87,48 @@ impl Field {
     {
         match self {
             Field::Address(_) | Field::AddressOrStub(_) => 7,
+            Field::AdrpAdd | Field::AdrpLdr | Field::Abs64 => 8,
+            Field::MovWide => 16,
             _ => 4,
         }
     }
 
-    /// What its last four bytes hold if it is at the address `place`, unless it goes to a stub.
+    /// The size of the largest image in which it reaches every address, whatever the distance.
+    pub fn reach(self) -> u64 {
+        match self {
+            Field::Near | Field::Address(_) => MAX_OFFSET as u64,
+            Field::Branch26 => BRANCH_REACH,
+            Field::Cond19 => CONDITION_REACH,
+            Field::AdrpAdd | Field::AdrpLdr | Field::Branch26OrStub(_) | Field::Cond19OrStub(_) => {
+                PAGE_REACH
+            }
+            _ => u64::MAX,
+        }
+    }
+
+    /// Whether an arm64 instruction holds it. `WordLow` and `WordHigh` are data, and suit both.
+    pub fn is_a64(self) -> bool {
+        matches!(
+            self,
+            Field::Branch26
+                | Field::Cond19
+                | Field::AdrpAdd
+                | Field::AdrpLdr
+                | Field::MovWide
+                | Field::Abs64
+                | Field::Branch26OrStub(_)
+                | Field::Cond19OrStub(_)
+        )
+    }
+
+    /// Whether an x86 instruction holds it.
+    pub fn is_x86(self) -> bool {
+        !self.is_a64() && !matches!(self, Field::WordLow | Field::WordHigh)
+    }
+
+    /// What its last four bytes hold if it is at the address `place`, unless it goes to a stub. For
+    /// the arm64 kinds, it is the immediate of the first instruction before it is moved into place:
+    /// the `imm26` or `imm19`, the `adrp`'s 21 bits of pages, the `movz`'s 16 bits, or the low half.
     #[inline]
     pub fn value(self, place: u64, target: u64) -> u32
         ensures { result ≡ field_value self place target }
@@ -64,6 +142,11 @@ impl Field {
             Field::FarHigh => distance.wrapping_add(10) / (1 << 31),
             Field::WordLow => distance,
             Field::WordHigh => distance.wrapping_add(4) / (1 << 32),
+            Field::Branch26 | Field::Branch26OrStub(_) => distance / 4 % (1 << 26),
+            Field::Cond19 | Field::Cond19OrStub(_) => distance / 4 % (1 << 19),
+            Field::AdrpAdd | Field::AdrpLdr => pages(place, target),
+            Field::MovWide => target % (1 << 16),
+            Field::Abs64 => target,
         };
         (value % (1 << 32)) as u32
     }
@@ -91,6 +174,20 @@ impl Encode for Field {
                 7u8.encode(out);
                 gap.encode(out);
             }
+            Field::Branch26 => 8u8.encode(out),
+            Field::Cond19 => 9u8.encode(out),
+            Field::AdrpAdd => 10u8.encode(out),
+            Field::AdrpLdr => 11u8.encode(out),
+            Field::MovWide => 12u8.encode(out),
+            Field::Abs64 => 13u8.encode(out),
+            Field::Branch26OrStub(gap) => {
+                14u8.encode(out);
+                gap.encode(out);
+            }
+            Field::Cond19OrStub(gap) => {
+                15u8.encode(out);
+                gap.encode(out);
+            }
         }
     }
 
@@ -104,6 +201,14 @@ impl Encode for Field {
             5 => Ok(Field::Address(u8::decode(input)?)),
             6 => Ok(Field::NearOrStub(u32::decode(input)?)),
             7 => Ok(Field::AddressOrStub(u32::decode(input)?)),
+            8 => Ok(Field::Branch26),
+            9 => Ok(Field::Cond19),
+            10 => Ok(Field::AdrpAdd),
+            11 => Ok(Field::AdrpLdr),
+            12 => Ok(Field::MovWide),
+            13 => Ok(Field::Abs64),
+            14 => Ok(Field::Branch26OrStub(u32::decode(input)?)),
+            15 => Ok(Field::Cond19OrStub(u32::decode(input)?)),
             _ => Err(input.error(DecodeErrorKind::InvalidValue)),
         }
     }
@@ -153,11 +258,15 @@ impl<Target: Copy> Relocation<Target> {
         self.offset() as u64 + self.field().width() as u64
     }
 
-    /// Whether it only reaches a target within 2 GiB.
+    /// Whether it only reaches a target within 2 GiB, or on arm64 within 128 MiB or 1 MiB, so that it
+    /// takes a stub in a larger image.
     pub fn is_near(&self) -> bool
         ensures { result ≡ is_near self.now.field }
     {
-        matches!(self.field, Field::Near | Field::Address(_))
+        matches!(
+            self.field,
+            Field::Near | Field::Address(_) | Field::Branch26 | Field::Cond19
+        )
     }
 
     /// Fills in the relocation, in code that starts at the address `base`.
@@ -228,8 +337,86 @@ fn fill(bytes: &mut [u8], field: Field, offset: usize, place: u64, target: u64)
                 overwrite(bytes, offset + 1, gap);
             }
         }
+        Field::Branch26 => patch(bytes, offset, BRANCH_KEEP, value),
+        Field::Cond19 => patch(bytes, offset, CONDITION_KEEP, value * 32),
+        Field::Branch26OrStub(gap) => {
+            let distance = close_or(place, target, 1 << 27, gap);
+            patch(bytes, offset, BRANCH_KEEP, (distance / 4 % (1 << 26)) as u32);
+        }
+        Field::Cond19OrStub(gap) => {
+            let distance = close_or(place, target, 1 << 20, gap);
+            patch(bytes, offset, CONDITION_KEEP, (distance / 4 % (1 << 19) * 32) as u32);
+        }
+        Field::AdrpAdd => {
+            patch(bytes, offset, ADRP_KEEP, page_bits(value));
+            patch(bytes, offset + 4, LOW12_KEEP, (target % 4096 * 1024) as u32);
+        }
+        Field::AdrpLdr => {
+            patch(bytes, offset, ADRP_KEEP, page_bits(value));
+            let size = access_size(read(bytes, offset + 4));
+            patch(bytes, offset + 4, LOW12_KEEP, (target % 4096 / size * 1024) as u32);
+        }
+        Field::MovWide => {
+            patch(bytes, offset, MOVE_KEEP, (target % (1 << 16) * 32) as u32);
+            patch(bytes, offset + 4, MOVE_KEEP, (target / (1 << 16) % (1 << 16) * 32) as u32);
+            patch(bytes, offset + 8, MOVE_KEEP, (target / (1 << 32) % (1 << 16) * 32) as u32);
+            patch(bytes, offset + 12, MOVE_KEEP, (target / (1 << 48) * 32) as u32);
+        }
+        Field::Abs64 => bytes[offset..offset + 8].copy_from_slice(&target.to_le_bytes()),
         _ => overwrite(bytes, offset, value),
     }
+}
+
+/// The distance from the 4 KiB page of `place` to that of `target`, in pages, as 21 bits.
+fn pages(place: u64, target: u64) -> u64 {
+    (target / 4096).wrapping_sub(place / 4096) % (1 << 21)
+}
+
+/// Those 21 bits where an `adrp` holds them: the low two in bits 29 and 30, the rest from bit 5.
+fn page_bits(pages: u32) -> u32 {
+    pages % 4 * (1 << 29) + pages / 4 % (1 << 19) * 32
+}
+
+/// The distance to `target` if a branch at `place` reaches it within `half` either way, and
+/// otherwise `gap`, the distance to its stub.
+fn close_or(place: u64, target: u64, half: u64, gap: u32) -> u64 {
+    let distance = target.wrapping_sub(place);
+    if distance.wrapping_add(half) < 2 * half {
+        distance
+    } else {
+        gap as u64
+    }
+}
+
+/// How many bytes a load or store with an unsigned offset moves, which is the unit of its offset:
+/// 2 to the power of its size field in bits 30 and 31, or 16 for a 128-bit vector access.
+fn access_size(word: u32) -> u64 {
+    let size = word / (1 << 30);
+    let is_vector = word / (1 << 26) % 2 == 1;
+    let is_wide = word / (1 << 23) % 2 == 1;
+    match size {
+        0 if is_vector && is_wide => 16,
+        0 => 1,
+        1 => 2,
+        2 => 4,
+        _ => 8,
+    }
+}
+
+/// Sets the bits of an arm64 instruction outside `keep`.
+#[inline(always)]
+fn patch(bytes: &mut [u8], offset: usize, keep: u32, bits: u32)
+    requires { offset + 4 ≤ length bytes.old }
+{
+    let word = read(bytes, offset);
+    overwrite(bytes, offset, (word & keep) | (bits & !keep));
+}
+
+#[inline(always)]
+fn read(bytes: &[u8], offset: usize) -> u32
+    requires { offset + 4 ≤ length bytes.now }
+{
+    u32::from_le_bytes([bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3]])
 }
 
 fn is_close(place: u64, width: u64, target: u64) -> bool

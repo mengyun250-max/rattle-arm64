@@ -1,0 +1,50 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! aarch64-macos, pipes: Linux's `pipe2` over `pipe` and `fcntl`. Darwin has no `pipe2`, so the flags are set
+//! after the pipe is made, not at once (the shim did the same).
+
+use super::{L_EFAULT, L_EINVAL, failed};
+use crate::sys::darwin;
+
+const L_O_NONBLOCK: u32 = 0o4000;
+const L_O_CLOEXEC: u32 = 0o2000000;
+const F_SETFD: i32 = 2;
+const F_GETFL: i32 = 3;
+const F_SETFL: i32 = 4;
+const FD_CLOEXEC: i32 = 1;
+
+unsafe extern "C" {
+    #[partial]
+    #[link_name = "pipe"]
+    fn darwin_pipe(both: *mut i32) -> i32;
+}
+
+/// The read end, then the write end, go to `both` as two little-endian u32s.
+#[partial]
+pub(crate) fn pipe2(both: &mut [u8], flags: u32) -> isize {
+    if flags & !(L_O_NONBLOCK | L_O_CLOEXEC) != 0 {
+        return -L_EINVAL;
+    }
+    if both.len() < 8 {
+        return -L_EFAULT;
+    }
+    let mut files: [i32; 2] = [-1, -1];
+    if unsafe { darwin_pipe(files.as_mut_ptr()) } < 0 {
+        return failed();
+    }
+    let mut index = 0;
+    while index < 2 {
+        if flags & L_O_CLOEXEC != 0 {
+            unsafe { darwin::fcntl_set(files[index], F_SETFD, (), FD_CLOEXEC) };
+        }
+        if flags & L_O_NONBLOCK != 0 {
+            let now = unsafe { darwin::fcntl_get(files[index], F_GETFL) };
+            unsafe { darwin::fcntl_set(files[index], F_SETFL, (), now | darwin::O_NONBLOCK) };
+        }
+        index += 1;
+    }
+    both[..4].copy_from_slice(&(files[0] as u32).to_le_bytes());
+    both[4..8].copy_from_slice(&(files[1] as u32).to_le_bytes());
+    0
+}

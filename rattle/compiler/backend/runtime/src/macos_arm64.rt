@@ -1,0 +1,156 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! The runtime of a program for arm64 macOS (aarch64-macos). The link writes a Mach-O object (see
+//! `link::link_macho_object`), and `cc` links it with darwin/shim.c and darwin/threads.c:
+//! `cc prog.o shim.o threads.o -o prog`.
+//!
+//! - Start is C's `main` (`start.rt`). It runs Rattle's `main` on a stack of its own, mapped with a
+//!   16 KiB guard, with the limit in x27 and the thread pointer in x28 (0), and returns `main`'s `u8`.
+//! - Pages come from `mmap` with MAP_PRIVATE | MAP_ANON (0x1002), and RemapPages gives null.
+//! - Wait and Wake use `__ulock_wait2` and `__ulock_wake`.
+//! - Spawn starts a pthread, as abi/ffi/hosted's routines.rt does on Linux (`spawn.rt`).
+//! - Each system call is a routine that calls the shim, which answers as Linux would
+//!   (`routines.rt`).
+//!
+//! The routines are A64 words of their own, with only `Branch26` and `AdrpAdd` relocations. The
+//! tables are made through the `assembler` crate, which must be the A64 one (compiler/backend/arm64
+//! /assembler); with the x86 one, those calls would have x86 relocations, which the Mach-O writer
+//! refuses as `Malformed`.
+//!
+//! A system call's routine is named as the call, such as `write`, where the x86 runtime has `_write`;
+//! the names are only for people, and this needs no `format!`. The writer names the start `_main`.
+//!
+//! No theorem covers this runtime: the arm64 port builds without proofs.
+
+mod encode;
+mod routines;
+mod spawn;
+mod start;
+mod words;
+
+use crate::{Calls, Fills, RuntimeConfig};
+use assembler::Assembler;
+use base::ItemId;
+use object::{
+    Code, Declaration, Definition, Field, Marker, Object, Relocation, Runtime, Symbol, foreign_id,
+};
+use words::{Target, Words};
+
+/// C runs on the Rattle stack, in the room below each stack's limit, so there is at least this much.
+pub const FOREIGN_STACK_BYTES: u64 = limits::DEFAULT_FOREIGN_STACK_BYTES;
+
+/// The room below each stack's limit: what the code asks for, and at least room for C.
+pub fn reserve_for(reserve: u32) -> u64 {
+    (reserve as u64).max(FOREIGN_STACK_BYTES)
+}
+
+/// An object that calls `main` and returns its result to libSystem, which exits with it. The caller
+/// checks that `main` is a function that isn't generic, takes nothing and returns a `u8`. Each stack
+/// keeps `reserve_for(reserve)` bytes below its limit.
+pub fn object(
+    main: Declaration,
+    calls: &Calls,
+    fills: &Fills,
+    defaults: RuntimeConfig,
+    reserve: u32,
+) -> Object {
+    let reserve = reserve_for(reserve);
+    let tables = crate::table_bytes(defaults.table_space());
+    let entry = main.symbol();
+    let start = start_code(entry, fills, defaults.stack_size(), tables, reserve);
+
+    let mut definitions = Vec::new();
+    definitions.push(crate::routine(Runtime::Start, "_start", start));
+    definitions.push(routine(Runtime::Overflow, "_overflow", &routines::overflow(), entry));
+    definitions.push(routine(Runtime::MapPages, "_map_pages", &routines::map_pages(), entry));
+    definitions.push(routine(Runtime::UnmapPages, "_unmap_pages", &routines::unmap_pages(), entry));
+    definitions.push(routine(Runtime::Spawn, "_spawn", &spawn::spawn(reserve), entry));
+    definitions.push(routine(Runtime::Wait, "_wait", &routines::wait(), entry));
+    definitions.push(routine(Runtime::Wake, "_wake", &routines::wake(), entry));
+    definitions.push(crate::routine(
+        Runtime::IgnoreAction,
+        "_ignore_action",
+        crate::ignore_action(),
+    ));
+    definitions.push(routine(Runtime::Panic, "_panic", &routines::panic(), entry));
+    definitions.push(routine(Runtime::RemapPages, "_remap_pages", &routines::remap_pages(), entry));
+    definitions.push(crate::settings(tables));
+    definitions.push(crate::inputs::bounds());
+
+    if calls.has(ItemId::root("report")) {
+        let symbol = Runtime::SystemCall(ItemId::root("report"));
+        definitions.push(routine(symbol, "report", &routines::report(), entry));
+    }
+    for call in crate::calls::CALLS {
+        if calls.has(ItemId::root(call.0)) {
+            let symbol = Runtime::SystemCall(ItemId::root(call.0));
+            let code = routines::system_call(call.1, call.2);
+            definitions.push(routine(symbol, call.0, &code, entry));
+        }
+    }
+    Object::new(definitions, imports(main, fills))
+}
+
+/// The start's two halves, with the tables between them.
+fn start_code(main: Symbol, fills: &Fills, stack: u64, tables: u64, reserve: u64) -> Code {
+    let head = start::head(stack, tables, reserve, crate::slots::END as u32);
+    let mut asm = Assembler::new();
+    asm.append(&code_of(&head, main));
+    fills.make_tables(&mut asm);
+    asm.append(&code_of(&start::tail(), main));
+    asm.finish_short()
+}
+
+fn routine(symbol: Runtime, name: &str, words: &Words, main: Symbol) -> Definition {
+    crate::routine(symbol, name, code_of(words, main))
+}
+
+/// The fills' imports, `main`, and the C functions that the routines call.
+fn imports(main: Declaration, fills: &Fills) -> Vec<Declaration> {
+    let mut all = fills.imports.clone();
+    all.push(main);
+    for name in routines::FOREIGN {
+        all.push(Declaration::foreign(name));
+    }
+    all
+}
+
+/// The words as code. Every routine has a fixed size well within `Words`' room, so one that doesn't
+/// fit is a bug here.
+fn code_of(words: &Words, main: Symbol) -> Code {
+    if !words.is_whole() {
+        panic!("runtime: a macOS routine doesn't fit its words");
+    }
+    let mut bytes = Vec::with_capacity(4 * words.count());
+    for index in 0..words.count() {
+        bytes.extend_from_slice(&words.word(index).to_le_bytes());
+    }
+    let mut relocations = Vec::with_capacity(words.reference_count());
+    for index in 0..words.reference_count() {
+        let reference = words.reference(index);
+        let field = match reference.field {
+            words::Field::Branch26 => Field::Branch26,
+            words::Field::AdrpAdd => Field::AdrpAdd,
+        };
+        relocations.push(Relocation::new(reference.offset, field, symbol_of(reference.target, main)));
+    }
+    Code::new(bytes, relocations)
+}
+
+fn symbol_of(target: Target, main: Symbol) -> Symbol {
+    match target {
+        Target::Foreign(name) => Symbol::Function(foreign_id(name)),
+        Target::Main => main,
+        Target::Settings => Symbol::Runtime(Runtime::Settings),
+        Target::InputBounds => Symbol::Static(ItemId::input_bounds()),
+        Target::Overflow => Symbol::Runtime(Runtime::Overflow),
+        Target::LoadAddress => Symbol::Marker(Marker::LoadAddress),
+        Target::PointersStart => Symbol::Marker(Marker::PointersStart),
+        Target::PointersEnd => Symbol::Marker(Marker::PointersEnd),
+        Target::LocalsStart => Symbol::Marker(Marker::LocalsStart),
+        Target::LocalsEnd => Symbol::Marker(Marker::LocalsEnd),
+        Target::FirstLocal => Symbol::Marker(Marker::FirstLocal),
+        Target::LocalsAlign => Symbol::Marker(Marker::LocalsAlign),
+    }
+}

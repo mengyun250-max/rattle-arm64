@@ -29,7 +29,7 @@ mod vectored;
 
 use core::result;
 use crate::intrinsics;
-use crate::os::linux;
+use crate::sys;
 use vectored::lists;
 pub(crate) use error::{Message, described, message};
 pub(crate) use output::write_whole;
@@ -94,7 +94,7 @@ pub fn read(file: u32, buffer: &mut [u8]) -> result::Result<usize, Errno>
         × (result ≡ specs.io.decode Ok (λ error. Err (record { field-0 = error })) it.call.result)
     }
 {
-    decode(linux::read(file, buffer))
+    decode(sys::read(file, buffer))
 }
 
 /// Writes the start of the bytes, and returns how many that was.
@@ -112,7 +112,7 @@ pub fn write(file: u32, bytes: &[u8]) -> result::Result<usize, Errno>
         × (result ≡ specs.io.decode Ok (λ error. Err (record { field-0 = error })) it.call.result)
     }
 {
-    decode(linux::write(file, bytes))
+    decode(sys::write(file, bytes))
 }
 
 /// Linux checks even an empty buffer's address, and nothing says that a slice's is low enough.

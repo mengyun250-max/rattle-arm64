@@ -1,0 +1,24 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! CommonCrypto's SHA-256, which libSystem re-exports. Nothing here is proved: a foreign function's
+//! contract is taken as an axiom, and this one states none.
+
+unsafe extern "C" {
+    /// Writes the SHA-256 of the `size` bytes at `data` to the 32 bytes at `digest`, and returns `digest`.
+    #[partial]
+    #[link_name = "CC_SHA256"]
+    fn cc_sha256(data: *const u8, size: u32, digest: *mut u8) -> *mut u8;
+}
+
+/// SHA-256 of `data`, appended to `out`.
+#[partial]
+pub(crate) fn sha256(out: &mut Vec<u8>, data: &[u8]) {
+    if data.len() as u64 > u32::MAX as u64 {
+        // (CC_SHA256's size is 32 bits)
+        return super::super::sha256_into(out, data);
+    }
+    let mut digest = [0u8; 32];
+    unsafe { cc_sha256(data.as_ptr(), data.len() as u32, digest.as_mut_ptr()) };
+    out.extend_from_slice(&digest);
+}

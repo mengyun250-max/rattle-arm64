@@ -6,6 +6,7 @@ use crate::fs::path::{Terminated, done};
 use crate::fs::{AsPath, File};
 use crate::intrinsics;
 use crate::io;
+use crate::sys;
 
 impl File {
     /// Unlike `fs::create_dir`, this keeps a claim.
@@ -44,6 +45,6 @@ impl File {
     {
         let len = path.len();
         let start = path.as_ptr();
-        unsafe { intrinsics::mkdirat(AT_FDCWD, start, 0o777, len) }
+        unsafe { sys::raw::mkdirat(AT_FDCWD, start, 0o777, len) }
     }
 }

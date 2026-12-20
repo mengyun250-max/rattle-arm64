@@ -76,7 +76,12 @@ fn build_listed<'a>(
     started: &'a Started,
     most_threads: usize,
 ) -> Result<(), String> {
-    let schedule = Schedule::new(arguments.limits, arguments.effort(), arguments.level());
+    let schedule = Schedule::new(
+        arguments.limits,
+        arguments.effort(),
+        arguments.target,
+        arguments.level(),
+    );
     let mut build = Build::new();
     if pool.threads() == 1 {
         build.add_in_turn(schedule, listed, pool)?;

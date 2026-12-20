@@ -20,9 +20,9 @@ use core::time::Duration;
 use crate::io::{self, Error, ErrorKind, IoSlice, Write, message};
 use crate::net::Shutdown;
 use crate::os::fd::{OwnedFd, checked};
-use crate::os::linux;
 use crate::time::Instant;
 use crate::vec::Vec;
+use crate::sys;
 
 pub(crate) const AF_UNIX: u8 = 1;
 pub(crate) const AF_INET: u8 = 2;
@@ -74,12 +74,12 @@ impl Socket {
     #[unconfined]
     pub(crate) fn new(family: Family, kind: Kind) -> io::Result<Socket> {
         Socket::from_answer(match (family, kind) {
-            (Family::Unix, Kind::Stream) => linux::socket(AF_UNIX as u32, STREAM, 0),
-            (Family::Unix, Kind::Datagrams) => linux::socket(AF_UNIX as u32, DATAGRAMS, 0),
-            (Family::V4, Kind::Stream) => linux::socket(AF_INET as u32, STREAM, 0),
-            (Family::V4, Kind::Datagrams) => linux::socket(AF_INET as u32, DATAGRAMS, 0),
-            (Family::V6, Kind::Stream) => linux::socket(AF_INET6 as u32, STREAM, 0),
-            (Family::V6, Kind::Datagrams) => linux::socket(AF_INET6 as u32, DATAGRAMS, 0),
+            (Family::Unix, Kind::Stream) => sys::socket(AF_UNIX as u32, STREAM, 0),
+            (Family::Unix, Kind::Datagrams) => sys::socket(AF_UNIX as u32, DATAGRAMS, 0),
+            (Family::V4, Kind::Stream) => sys::socket(AF_INET as u32, STREAM, 0),
+            (Family::V4, Kind::Datagrams) => sys::socket(AF_INET as u32, DATAGRAMS, 0),
+            (Family::V6, Kind::Stream) => sys::socket(AF_INET6 as u32, STREAM, 0),
+            (Family::V6, Kind::Datagrams) => sys::socket(AF_INET6 as u32, DATAGRAMS, 0),
         })
     }
 
@@ -94,8 +94,8 @@ impl Socket {
     pub(crate) fn pair(kind: Kind) -> io::Result<(Socket, Socket)> {
         let mut both = [0; 8];
         checked(match kind {
-            Kind::Stream => linux::socketpair(AF_UNIX as u32, STREAM, 0, &mut both),
-            Kind::Datagrams => linux::socketpair(AF_UNIX as u32, DATAGRAMS, 0, &mut both),
+            Kind::Stream => sys::socketpair(AF_UNIX as u32, STREAM, 0, &mut both),
+            Kind::Datagrams => sys::socketpair(AF_UNIX as u32, DATAGRAMS, 0, &mut both),
         })?;
 
         let [a, b, c, d, e, f, g, h] = both;
@@ -121,14 +121,14 @@ impl Socket {
         if size == 0 || size > 128 {
             return Err(Error::from(ErrorKind::InvalidInput));
         }
-        done(linux::bind(self.0.descriptor, Some(address), size as u32))
+        done(sys::bind(self.0.descriptor, Some(address), size as u32))
     }
 
     #[partial]
     #[never_panics]
     #[unconfined]
     pub(crate) fn listen(&self, backlog: u32) -> io::Result<()> {
-        done(linux::listen(self.0.descriptor, backlog))
+        done(sys::listen(self.0.descriptor, backlog))
     }
 
     #[partial]
@@ -138,7 +138,7 @@ impl Socket {
         loop {
             let mut address = [0; 128];
             let mut size = [128, 0, 0, 0];
-            let answer = linux::accept4(self.0.descriptor, &mut address, &mut size, SOCK_CLOEXEC);
+            let answer = sys::accept4(self.0.descriptor, &mut address, &mut size, SOCK_CLOEXEC);
             if answer != INTERRUPTED {
                 return Ok((Socket::from_answer(answer)?, RawAddress::filled(address, size)));
             }
@@ -164,7 +164,7 @@ impl Socket {
         if size == 0 || size > 128 {
             return Err(Error::from(ErrorKind::InvalidInput));
         }
-        Ok(linux::connect(self.0.descriptor, Some(address), size as u32))
+        Ok(sys::connect(self.0.descriptor, Some(address), size as u32))
     }
 
     #[partial]
@@ -203,7 +203,7 @@ impl Socket {
 
         let [a, b, c, d] = self.0.descriptor.to_le_bytes();
         let mut entry = [a, b, c, d, POLLOUT, 0, 0, 0];
-        let answer = linux::poll(&mut entry, 1, millis);
+        let answer = sys::poll(&mut entry, 1, millis);
         Ok(answer != INTERRUPTED && checked(answer)? > 0)
     }
 
@@ -216,7 +216,7 @@ impl Socket {
             Shutdown::Write => 1,
             Shutdown::Both => 2,
         };
-        done(linux::shutdown(self.0.descriptor, how))
+        done(sys::shutdown(self.0.descriptor, how))
     }
 
     #[partial]
@@ -225,7 +225,7 @@ impl Socket {
     pub(crate) fn local_address(&self) -> io::Result<RawAddress> {
         let mut address = [0; 128];
         let mut size = [128, 0, 0, 0];
-        done(linux::getsockname(self.0.descriptor, &mut address, &mut size))?;
+        done(sys::getsockname(self.0.descriptor, &mut address, &mut size))?;
         Ok(RawAddress::filled(address, size))
     }
 
@@ -235,7 +235,7 @@ impl Socket {
     pub(crate) fn peer_address(&self) -> io::Result<RawAddress> {
         let mut address = [0; 128];
         let mut size = [128, 0, 0, 0];
-        done(linux::getpeername(self.0.descriptor, &mut address, &mut size))?;
+        done(sys::getpeername(self.0.descriptor, &mut address, &mut size))?;
         Ok(RawAddress::filled(address, size))
     }
 
@@ -266,7 +266,7 @@ impl Socket {
     pub(crate) fn write(&self, bytes: &[u8]) -> io::Result<usize>
         ensures { specs.streams.AtMost bytes.now result }
     {
-        let answer = linux::sendto(self.0.descriptor, bytes, MSG_NOSIGNAL, None, 0);
+        let answer = sys::sendto(self.0.descriptor, bytes, MSG_NOSIGNAL, None, 0);
         io::described(io::decode(answer))
     }
 
@@ -290,9 +290,9 @@ impl Socket {
     #[unconfined]
     pub(crate) fn receive_data(&self, buffer: &mut [u8], peeks: bool) -> io::Result<usize> {
         checked(if peeks {
-            linux::recvfrom_no_address(self.0.descriptor, buffer, MSG_PEEK, 0)
+            sys::recvfrom_no_address(self.0.descriptor, buffer, MSG_PEEK, 0)
         } else {
-            linux::recvfrom_no_address(self.0.descriptor, buffer, 0, 0)
+            sys::recvfrom_no_address(self.0.descriptor, buffer, 0, 0)
         })
     }
 
@@ -304,9 +304,9 @@ impl Socket {
         let mut sender = [0; 128];
         let mut size = [128, 0, 0, 0];
         let answer = if peeks {
-            linux::recvfrom(self.0.descriptor, buffer, MSG_PEEK, &mut sender, &mut size)
+            sys::recvfrom(self.0.descriptor, buffer, MSG_PEEK, &mut sender, &mut size)
         } else {
-            linux::recvfrom(self.0.descriptor, buffer, 0, &mut sender, &mut size)
+            sys::recvfrom(self.0.descriptor, buffer, 0, &mut sender, &mut size)
         };
         Ok((checked(answer)?, RawAddress::filled(sender, size)))
     }
@@ -319,7 +319,7 @@ impl Socket {
         if size == 0 || size > 128 {
             return Err(Error::from(ErrorKind::InvalidInput));
         }
-        checked(linux::sendto(self.0.descriptor, bytes, MSG_NOSIGNAL, Some(address), size as u32))
+        checked(sys::sendto(self.0.descriptor, bytes, MSG_NOSIGNAL, Some(address), size as u32))
     }
 }
 

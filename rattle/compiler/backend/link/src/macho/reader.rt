@@ -1,0 +1,352 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Reads an arm64 Mach-O relocatable object (`MH_OBJECT`): its sections, symbols and relocations,
+//! for [`super::executable`]. Every offset that the file gives is checked here, once, against the
+//! file's length, so the linker reads the rest without checks: a section's bytes, its relocations
+//! (and the field each one patches, and the symbol or section it names), the symbols and their
+//! names, and each defined symbol's section.
+
+use super::format::{CPU_TYPE_ARM64, LC_BUILD_VERSION, LC_SEGMENT_64, LC_SYMTAB, MH_MAGIC_64, MH_OBJECT};
+
+pub const N_STAB: u8 = 0xe0;
+pub const N_PEXT: u8 = 0x10;
+pub const N_TYPE: u8 = 0x0e;
+pub const N_EXT: u8 = 0x01;
+pub const N_UNDF: u8 = 0x0;
+pub const N_ABS: u8 = 0x2;
+pub const N_SECT: u8 = 0xe;
+
+pub const S_ZEROFILL: u32 = 0x1;
+pub const S_GB_ZEROFILL: u32 = 0xc;
+pub const S_THREAD_LOCAL_REGULAR: u32 = 0x11;
+pub const S_THREAD_LOCAL_ZEROFILL: u32 = 0x12;
+pub const S_THREAD_LOCAL_VARIABLES: u32 = 0x13;
+pub const S_ATTR_DEBUG: u32 = 0x0200_0000;
+
+/// `ARM64_RELOC_ADDEND`, whose symbol field is the addend of the relocation that follows it.
+pub const ADDEND: u32 = 10;
+
+#[derive(Clone, Copy)]
+pub struct Section {
+    pub name: [u8; 16],
+    pub segment: [u8; 16],
+    pub address: u64,
+    pub size: u64,
+    pub offset: u32,
+    pub align: u32,
+    pub relocations: u32,
+    pub relocation_count: u32,
+    pub flags: u32,
+}
+
+impl Section {
+    pub fn kind(&self) -> u32 {
+        self.flags & 0xff
+    }
+
+    pub fn is_zerofill(&self) -> bool {
+        is_zerofill(self.kind())
+    }
+
+    /// Unwind tables and debug sections aren't linked: the executable has no unwind info.
+    pub fn is_kept(&self) -> bool {
+        if self.flags & S_ATTR_DEBUG != 0 || is_named(&self.segment, b"__LD") || is_named(&self.segment, b"__DWARF") {
+            return false;
+        }
+        !(is_named(&self.segment, b"__TEXT") && is_named(&self.name, b"__eh_frame"))
+    }
+}
+
+pub fn is_zerofill(kind: u32) -> bool {
+    kind == S_ZEROFILL || kind == S_GB_ZEROFILL || kind == S_THREAD_LOCAL_ZEROFILL
+}
+
+/// Whether a 16-byte name, padded with zeros, is `name`.
+pub fn is_named(field: &[u8; 16], name: &[u8]) -> bool {
+    let mut index = 0;
+    while index < 16 {
+        let byte = if index < name.len() { name[index] } else { 0 };
+        if field[index] != byte {
+            return false;
+        }
+        index += 1;
+    }
+    true
+}
+
+/// The bytes of a 16-byte name, up to its first zero.
+pub fn name_of(field: &[u8; 16]) -> &[u8] {
+    let mut length = 0;
+    while length < 16 && field[length] != 0 {
+        length += 1;
+    }
+    &field[..length]
+}
+
+/// `nlist_64`, with its name as a range of the file.
+#[derive(Clone, Copy)]
+pub struct Symbol {
+    pub name_start: usize,
+    pub name_end: usize,
+    pub kind: u8,
+    pub section: u8,
+    pub value: u64,
+}
+
+impl Symbol {
+    pub fn is_stab(&self) -> bool {
+        self.kind & N_STAB != 0
+    }
+
+    pub fn is_external(&self) -> bool {
+        self.kind & N_EXT != 0
+    }
+
+    /// External, and not private to the image.
+    pub fn is_exported(&self) -> bool {
+        self.kind & N_EXT != 0 && self.kind & N_PEXT == 0
+    }
+
+    pub fn type_bits(&self) -> u8 {
+        self.kind & N_TYPE
+    }
+
+    pub fn is_undefined(&self) -> bool {
+        self.kind & N_TYPE == N_UNDF
+    }
+}
+
+/// `relocation_info`, with `length` the log of the field's size in bytes.
+#[derive(Clone, Copy)]
+pub struct Relocation {
+    pub offset: u64,
+    pub symbol: u32,
+    pub length: u32,
+    pub is_extern: bool,
+    pub kind: u32,
+}
+
+#[derive(Drop)]
+pub struct Parsed {
+    pub sections: Vec<Section>,
+    pub symbols: Vec<Symbol>,
+    /// The largest `minos` and `sdk` of its LC_BUILD_VERSION, or 0.
+    pub minos: u32,
+    pub sdk: u32,
+}
+
+/// The relocation `index` of `section`, which `read` checked.
+pub fn relocation(bytes: &[u8], section: &Section, index: u32) -> Relocation {
+    let at = section.relocations as usize + 8 * index as usize;
+    let address = u32_at(bytes, at);
+    let info = u32_at(bytes, at + 4);
+    Relocation {
+        offset: address as u64,
+        symbol: info & 0xff_ffff,
+        length: (info >> 25) & 3,
+        is_extern: (info >> 27) & 1 == 1,
+        kind: info >> 28,
+    }
+}
+
+pub fn symbol_name<'a>(bytes: &'a [u8], symbol: &Symbol) -> &'a [u8] {
+    &bytes[symbol.name_start..symbol.name_end]
+}
+
+/// Reads and checks the object.
+pub fn read(bytes: &[u8]) -> Result<Parsed, String> {
+    if bytes.len() < 32 {
+        return Err(String::from("is too short for a Mach-O header"));
+    }
+    if u32_at(bytes, 0) != MH_MAGIC_64 || u32_at(bytes, 4) != CPU_TYPE_ARM64 || u32_at(bytes, 12) != MH_OBJECT {
+        return Err(String::from("is not an arm64 Mach-O object (MH_OBJECT)"));
+    }
+    let count = u32_at(bytes, 16);
+    let commands_end = 32 + u32_at(bytes, 20) as u64;
+    if commands_end > bytes.len() as u64 {
+        return Err(String::from("has load commands past its end"));
+    }
+    let mut parsed = Parsed {
+        sections: Vec::new(),
+        symbols: Vec::new(),
+        minos: 0,
+        sdk: 0,
+    };
+    let mut at = 32u64;
+    let mut command = 0;
+    while command < count {
+        if at + 8 > commands_end {
+            return Err(String::from("has a load command past the commands' end"));
+        }
+        let kind = u32_at(bytes, at as usize);
+        let size = u32_at(bytes, at as usize + 4) as u64;
+        if size < 8 || at + size > commands_end {
+            return Err(String::from("has a load command of a bad size"));
+        }
+        if kind == LC_SEGMENT_64 {
+            read_sections(bytes, at, size, &mut parsed)?;
+        } else if kind == LC_SYMTAB {
+            if size < 24 {
+                return Err(String::from("has a short LC_SYMTAB"));
+            }
+            read_symbols(bytes, at as usize, &mut parsed)?;
+        } else if kind == LC_BUILD_VERSION && size >= 24 {
+            let minos = u32_at(bytes, at as usize + 12);
+            let sdk = u32_at(bytes, at as usize + 16);
+            if minos > parsed.minos {
+                parsed.minos = minos;
+            }
+            if sdk > parsed.sdk {
+                parsed.sdk = sdk;
+            }
+        }
+        at += size;
+        command += 1;
+    }
+    check_symbols(&parsed)?;
+    check_relocations(bytes, &parsed)?;
+    Ok(parsed)
+}
+
+fn read_sections(bytes: &[u8], at: u64, size: u64, parsed: &mut Parsed) -> Result<(), String> {
+    if size < 72 {
+        return Err(String::from("has a short LC_SEGMENT_64"));
+    }
+    let count = u32_at(bytes, at as usize + 64) as u64;
+    if 72 + 80 * count > size {
+        return Err(String::from("has more sections than its LC_SEGMENT_64 holds"));
+    }
+    let mut index = 0;
+    while index < count {
+        let base = (at + 72 + 80 * index) as usize;
+        let mut name = [0u8; 16];
+        let mut segment = [0u8; 16];
+        let mut byte = 0;
+        while byte < 16 {
+            name[byte] = bytes[base + byte];
+            segment[byte] = bytes[base + 16 + byte];
+            byte += 1;
+        }
+        let section = Section {
+            name,
+            segment,
+            address: u64_at(bytes, base + 32),
+            size: u64_at(bytes, base + 40),
+            offset: u32_at(bytes, base + 48),
+            align: u32_at(bytes, base + 52),
+            relocations: u32_at(bytes, base + 56),
+            relocation_count: u32_at(bytes, base + 60),
+            flags: u32_at(bytes, base + 64),
+        };
+        if section.align > 15 {
+            return Err(String::from("has a section aligned to more than 32 KiB"));
+        }
+        if section.size >= 1 << 32 || section.address.wrapping_add(section.size) < section.address {
+            return Err(String::from("has a section of 4 GiB or more"));
+        }
+        if !section.is_zerofill() && section.offset as u64 + section.size > bytes.len() as u64 {
+            return Err(String::from("has a section past its end"));
+        }
+        if section.relocations as u64 + 8 * section.relocation_count as u64 > bytes.len() as u64 {
+            return Err(String::from("has relocations past its end"));
+        }
+        parsed.sections.push(section);
+        index += 1;
+    }
+    Ok(())
+}
+
+fn read_symbols(bytes: &[u8], at: usize, parsed: &mut Parsed) -> Result<(), String> {
+    let symbols = u32_at(bytes, at + 8) as u64;
+    let count = u32_at(bytes, at + 12) as u64;
+    let strings = u32_at(bytes, at + 16) as u64;
+    let strings_size = u32_at(bytes, at + 20) as u64;
+    let length = bytes.len() as u64;
+    if symbols + 16 * count > length || strings + strings_size > length {
+        return Err(String::from("has a symbol table past its end"));
+    }
+    parsed.symbols = Vec::with_capacity(count as usize);
+    let mut index = 0;
+    while index < count {
+        let base = (symbols + 16 * index) as usize;
+        let name = u32_at(bytes, base) as u64;
+        if name >= strings_size && name != 0 {
+            return Err(String::from("has a symbol whose name is past the strings"));
+        }
+        let start = (strings + name) as usize;
+        let mut end = start;
+        let limit = (strings + strings_size) as usize;
+        while end < limit && bytes[end] != 0 {
+            end += 1;
+        }
+        if end == limit && strings_size > 0 {
+            return Err(String::from("has a symbol name with no end"));
+        }
+        parsed.symbols.push(Symbol {
+            name_start: start,
+            name_end: if strings_size == 0 { start } else { end },
+            kind: bytes[base + 4],
+            section: bytes[base + 5],
+            value: u64_at(bytes, base + 8),
+        });
+        index += 1;
+    }
+    Ok(())
+}
+
+/// A defined symbol's section exists, and holds its address.
+fn check_symbols(parsed: &Parsed) -> Result<(), String> {
+    for symbol in parsed.symbols.iter() {
+        if symbol.is_stab() || symbol.type_bits() != N_SECT {
+            continue;
+        }
+        let number = symbol.section as usize;
+        if number == 0 || number > parsed.sections.len() {
+            return Err(String::from("has a symbol in a section that it lacks"));
+        }
+        let section = parsed.sections[number - 1];
+        if symbol.value < section.address || symbol.value - section.address > section.size {
+            return Err(String::from("has a symbol outside its section"));
+        }
+    }
+    Ok(())
+}
+
+/// Each relocation's field lies in its section, and its symbol or section exists.
+fn check_relocations(bytes: &[u8], parsed: &Parsed) -> Result<(), String> {
+    for section in parsed.sections.iter() {
+        let mut index = 0;
+        while index < section.relocation_count {
+            let at = section.relocations as usize + 8 * index as usize;
+            if u32_at(bytes, at) & 0x8000_0000 != 0 {
+                return Err(String::from("has a scattered relocation"));
+            }
+            let relocation = relocation(bytes, section, index);
+            let width = 1u64 << relocation.length;
+            if relocation.offset + width > section.size || section.is_zerofill() {
+                return Err(String::from("has a relocation outside its section"));
+            }
+            if relocation.kind != ADDEND {
+                let limit = if relocation.is_extern {
+                    parsed.symbols.len()
+                } else {
+                    parsed.sections.len() + 1
+                };
+                if relocation.symbol as usize >= limit || (!relocation.is_extern && relocation.symbol == 0) {
+                    return Err(String::from("has a relocation to a symbol or section that it lacks"));
+                }
+            }
+            index += 1;
+        }
+    }
+    Ok(())
+}
+
+pub fn u32_at(bytes: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+}
+
+pub fn u64_at(bytes: &[u8], at: usize) -> u64 {
+    u32_at(bytes, at) as u64 | (u32_at(bytes, at + 4) as u64) << 32
+}

@@ -7,7 +7,7 @@ use crate::fs::AsPath;
 use crate::fs::system::{to_string, to_unit};
 use crate::io;
 use crate::os::fd::{AsFd, AsRawFd};
-use crate::os::linux;
+use crate::sys;
 
 const UNCHANGED: u32 = 0xffff_ffff;
 
@@ -16,7 +16,7 @@ const UNCHANGED: u32 = 0xffff_ffff;
 #[unconfined]
 pub fn chown<P: AsPath + Drop>(path: P, owner: Option<u32>, group: Option<u32>) -> io::Result<()> {
     let path = to_string(path)?;
-    to_unit(linux::chown(path.as_slice(), owner.unwrap_or(UNCHANGED), group.unwrap_or(UNCHANGED)))
+    to_unit(sys::chown(path.as_slice(), owner.unwrap_or(UNCHANGED), group.unwrap_or(UNCHANGED)))
 }
 
 #[partial]
@@ -24,7 +24,7 @@ pub fn chown<P: AsPath + Drop>(path: P, owner: Option<u32>, group: Option<u32>) 
 #[unconfined]
 pub fn fchown<F: AsFd + Drop>(file: F, owner: Option<u32>, group: Option<u32>) -> io::Result<()> {
     let descriptor = file.as_fd().as_raw_fd().cast_unsigned();
-    to_unit(linux::fchown(descriptor, owner.unwrap_or(UNCHANGED), group.unwrap_or(UNCHANGED)))
+    to_unit(sys::fchown(descriptor, owner.unwrap_or(UNCHANGED), group.unwrap_or(UNCHANGED)))
 }
 
 /// Like `chown`, but it changes a symbolic link itself.
@@ -33,5 +33,5 @@ pub fn fchown<F: AsFd + Drop>(file: F, owner: Option<u32>, group: Option<u32>) -
 #[unconfined]
 pub fn lchown<P: AsPath + Drop>(path: P, owner: Option<u32>, group: Option<u32>) -> io::Result<()> {
     let path = to_string(path)?;
-    to_unit(linux::lchown(path.as_slice(), owner.unwrap_or(UNCHANGED), group.unwrap_or(UNCHANGED)))
+    to_unit(sys::lchown(path.as_slice(), owner.unwrap_or(UNCHANGED), group.unwrap_or(UNCHANGED)))
 }

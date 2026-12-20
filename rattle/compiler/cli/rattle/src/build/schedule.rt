@@ -16,6 +16,7 @@ use limits::{
 };
 use mir_library::Layouts;
 use pool::{Agenda, Pool, Started};
+use resolve::BuildTarget;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::mem;
 
@@ -26,6 +27,8 @@ pub const STEPS_PER_CRATE: usize = 5;
 pub struct Schedule<'a> {
     limits: CompilationConfig,
     effort: EffortConfig,
+    /// What each crate is opened for, so that its conditions follow the build's `--target`.
+    target: BuildTarget,
     scratches: Scratches,
     level: Level,
     /// How many the pool has or is about to have, and the most that it may.
@@ -81,7 +84,7 @@ struct Base<'a> {
 
 #[derive(Drop)]
 pub enum Step<'a> {
-    Open(&'a Crate<'a>, CompilationConfig, EffortConfig, Scratches),
+    Open(&'a Crate<'a>, CompilationConfig, EffortConfig, BuildTarget, Scratches),
     Load(&'a [&'a str], Vec<Interfaces>),
     Exchange(Exchange<'a>),
     Finish(Finish<'a>),
@@ -103,10 +106,16 @@ pub enum Done<'a> {
 
 impl<'a> Schedule<'a> {
     #[never_panics]
-    pub fn new(limits: CompilationConfig, effort: EffortConfig, level: Level) -> Self {
+    pub fn new(
+        limits: CompilationConfig,
+        effort: EffortConfig,
+        target: BuildTarget,
+        level: Level,
+    ) -> Self {
         Schedule {
             limits,
             effort,
+            target,
             scratches: Scratches::new(),
             level,
             threads: 1,
@@ -146,7 +155,13 @@ impl<'a> Schedule<'a> {
 
     #[never_panics]
     pub fn add(&mut self, listed: &'a Crate<'a>) {
-        let open = Step::Open(listed, self.limits, self.effort, self.scratches.share());
+        let open = Step::Open(
+            listed,
+            self.limits,
+            self.effort,
+            self.target,
+            self.scratches.share(),
+        );
         add_step(&mut self.ready, on_chain(listed), open);
         if listed.built().is_some() {
             self.built.insert(listed.name);
@@ -384,9 +399,9 @@ impl<'a> Agenda for Schedule<'a> {
     #[unconfined]
     fn run(step: Step<'a>, pool: &Pool) -> Done<'a> {
         match step {
-            Step::Open(listed, limits, effort, scratches) => Done::Opened(
+            Step::Open(listed, limits, effort, target, scratches) => Done::Opened(
                 listed,
-                jobs::open(listed, limits, effort, scratches, pool),
+                jobs::open_for(listed, limits, effort, target, scratches, pool),
             ),
             Step::Load(names, built) => Done::Loaded(names, jobs::load_built(&built)),
             Step::Exchange(exchange) => Done::Exchanged(exchange.parsed.listed, exchange.run(pool)),

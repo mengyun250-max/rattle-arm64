@@ -5,15 +5,17 @@
 
 ghost { from Rattle.assembler.specs.Assembler use Appends, Meets };
 ghost { from Rattle.assembler.specs.Labels use Settles };
+ghost { use Rattle.x64_backend.specs.Targets as targets };
 ghost { use Rattle.x64_refinement.specs.Internal.Startup as spec };
 ghost { from RattleLemmas.Results use IfOk };
 
 use crate::refusal::Refusal;
+use crate::target::{emit_pair, is_a64};
 use assembler::Instruction::Alu;
 use assembler::Register::{R15, Rdi, Rsi, Rsp};
 use assembler::RelativeOp::{Call, Jump, JumpIf, LoadAddress};
 use assembler::Source::{Imm, Reg};
-use assembler::{AluOp, Assembler, Condition};
+use assembler::{AluOp, Assembler, Condition, Instruction};
 use base::ItemId;
 use object::{Code, Runtime, Symbol};
 use recipes::format::routine;
@@ -31,9 +33,12 @@ pub fn startup_thunk(main: ItemId, items: &[ItemId]) -> Result<Code, Refusal>
 }
 
 fn start_and_jump(asm: &mut Assembler, main: ItemId, items: &[ItemId])
-    ensures appends { Appends asm.old asm.new (spec.StartupCode main items.now) }
+    ensures appends { Appends asm.old asm.new (targets.StartupCodeOn main items.now) }
     ensures settles { Settles asm.old asm.new }
 {
+    if is_a64() {
+        return start_and_jump_a64(asm, main, items);
+    }
     asm.emit(Alu(AluOp::Sub, Rsp, Imm(8)));
     asm.emit(Alu(AluOp::Cmp, Rsp, Reg(R15)));
     asm.refer(JumpIf(Condition::Less), Symbol::Runtime(Runtime::Overflow));
@@ -41,6 +46,22 @@ fn start_and_jump(asm: &mut Assembler, main: ItemId, items: &[ItemId])
     start_all(asm, items);
 
     asm.emit(Alu(AluOp::Add, Rsp, Imm(8)));
+    asm.refer(Jump, Symbol::Function(main));
+}
+
+/// On A64, `sp` stays 16-aligned, and each `bl` overwrites x30, which holds where `main` returns
+/// to. So this keeps x30 in a frame until it jumps.
+fn start_and_jump_a64(asm: &mut Assembler, main: ItemId, items: &[ItemId])
+    ensures appends { Appends asm.old asm.new (targets.StartupCodeA64 main items.now) }
+    ensures settles { Settles asm.old asm.new }
+{
+    emit_pair(asm, Instruction::open_frame());
+    asm.emit(Alu(AluOp::Cmp, Rsp, Reg(R15)));
+    asm.refer(JumpIf(Condition::Less), Symbol::Runtime(Runtime::Overflow));
+
+    start_all(asm, items);
+
+    emit_pair(asm, Instruction::close_frame());
     asm.refer(Jump, Symbol::Function(main));
 }
 

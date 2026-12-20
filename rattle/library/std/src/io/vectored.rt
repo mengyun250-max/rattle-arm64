@@ -10,6 +10,7 @@ use core::marker::{Owns, PhantomData};
 use core::result;
 use crate::intrinsics;
 use crate::io::{Errno, decode};
+use crate::sys;
 
 /// Linux refuses a longer list.
 const MAX_BUFFERS: usize = 1024;
@@ -122,7 +123,7 @@ pub fn read_vectored(file: u32, buffers: &mut [IoSliceMut<'_>]) -> result::Resul
     }
 {
     let count = usable(buffers.len());
-    decode(unsafe { intrinsics::readv(file, buffers.as_mut_ptr(), count) })
+    decode(unsafe { sys::raw::readv(file, buffers.as_mut_ptr(), count) })
 }
 
 /// Writes the start of the buffers' bytes, in order, and returns how many that was. It makes one call, which
@@ -140,7 +141,7 @@ pub fn write_vectored(file: u32, buffers: &[IoSlice<'_>]) -> result::Result<usiz
     }
 {
     let count = usable(buffers.len());
-    decode(unsafe { intrinsics::writev(file, buffers.as_ptr(), count) })
+    decode(unsafe { sys::raw::writev(file, buffers.as_ptr(), count) })
 }
 
 /// `read_vectored`, from this offset. It doesn't move the file's cursor.
@@ -163,7 +164,7 @@ pub fn read_vectored_at(
     }
 {
     let count = usable(buffers.len());
-    decode(unsafe { intrinsics::preadv(file, buffers.as_mut_ptr(), count, offset) })
+    decode(unsafe { sys::raw::preadv(file, buffers.as_mut_ptr(), count, offset) })
 }
 
 /// `write_vectored`, with an offset. The contract says only what was asked: Linux ignores the offset if the
@@ -185,7 +186,7 @@ pub fn write_vectored_at(
     }
 {
     let count = usable(buffers.len());
-    decode(unsafe { intrinsics::pwritev(file, buffers.as_ptr(), count, offset) })
+    decode(unsafe { sys::raw::pwritev(file, buffers.as_ptr(), count, offset) })
 }
 
 /// `read_vectored_at`, with Linux's `RWF_` flags. An offset of `usize::MAX` uses the cursor, and moves it.
@@ -210,7 +211,7 @@ pub fn read_vectored_with(
     }
 {
     let count = usable(buffers.len());
-    decode(unsafe { intrinsics::preadv2(file, buffers.as_mut_ptr(), count, offset, 0, flags) })
+    decode(unsafe { sys::raw::preadv2(file, buffers.as_mut_ptr(), count, offset, 0, flags) })
 }
 
 /// `write_vectored_at`, with Linux's `RWF_` flags. An offset of `usize::MAX` uses the cursor, and `RWF_APPEND`
@@ -259,7 +260,7 @@ fn write_with_options(
     }
 {
     let count = usable(buffers.len());
-    decode(unsafe { intrinsics::pwritev2(file, buffers.as_ptr(), count, offset, 0, flags) })
+    decode(unsafe { sys::raw::pwritev2(file, buffers.as_ptr(), count, offset, 0, flags) })
 }
 
 pub(crate) fn usable(count: usize) -> usize

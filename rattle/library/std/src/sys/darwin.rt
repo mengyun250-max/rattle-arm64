@@ -1,0 +1,216 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Darwin's libSystem, as std calls it on aarch64-macos: its C functions, with Darwin's own constants,
+//! errno values and struct layouts (those of macOS 13 and later on Apple silicon, from the SDK's headers;
+//! P5.2's `darwin-check.c` prints each one, and its `check-darwin.sh` compares them with this file).
+//!
+//! On macOS raw system calls are no stable ABI, and Apple supports only libSystem, so these are C calls.
+//! Nothing here is proved: a foreign function's contract is taken as an axiom, and these state none.
+//! A variadic function is declared with a `()` parameter where its variadic arguments start, since
+//! Apple's arm64 convention puts those on the stack.
+
+unsafe extern "C" {
+    #[partial]
+    pub(crate) fn read(file: i32, buffer: *mut u8, size: usize) -> isize;
+
+    #[partial]
+    pub(crate) fn write(file: i32, bytes: *const u8, size: usize) -> isize;
+
+    #[partial]
+    pub(crate) fn close(file: i32) -> i32;
+
+    /// Ends the process at once, as Linux's `exit_group` does: no C handlers, no flushing.
+    #[partial]
+    #[link_name = "_exit"]
+    pub(crate) fn exit_now(status: i32);
+
+    #[partial]
+    pub(crate) fn clock_gettime(clock: u32, time: *mut Timespec) -> i32;
+
+    // g5: the clock read without a copy
+    /// The same, into 16 bytes that std holds: a `timespec` is Linux's 16 bytes too.
+    #[partial]
+    #[link_name = "clock_gettime"]
+    pub(crate) fn clock_gettime_into(clock: u32, time: *mut u8) -> i32;
+
+    /// `mode` is a variadic argument, which C promotes to an int.
+    #[partial]
+    pub(crate) fn openat(directory: i32, path: *const u8, flags: i32, variadic: (), mode: u32) -> i32;
+
+    #[partial]
+    #[link_name = "fcntl"]
+    pub(crate) fn fcntl_get(file: i32, command: i32) -> i32;
+
+    #[partial]
+    #[link_name = "fcntl"]
+    pub(crate) fn fcntl_set(file: i32, command: i32, variadic: (), value: i32) -> i32;
+
+    #[partial]
+    pub(crate) fn lseek(file: i32, offset: i64, origin: i32) -> i64;
+
+    #[partial]
+    pub(crate) fn fstat(file: i32, status: *mut Stat) -> i32;
+
+    #[partial]
+    pub(crate) fn fstatat(directory: i32, path: *const u8, status: *mut Stat, flags: i32) -> i32;
+
+    #[partial]
+    pub(crate) fn stat(path: *const u8, status: *mut Stat) -> i32;
+
+    #[partial]
+    pub(crate) fn lstat(path: *const u8, status: *mut Stat) -> i32;
+
+    /// A directory's next entries, as `struct dirent`s, from its descriptor's position on. It is libSystem's
+    /// own call under `readdir` (exported, but not in the SDK's headers; the shim and Rust's std use it too).
+    /// The public route, `fdopendir` and `readdir`, needs a `DIR` that std's `ReadDir` doesn't keep yet.
+    #[partial]
+    #[link_name = "__getdirentries64"]
+    pub(crate) fn getdirentries64(file: i32, buffer: *mut u8, size: usize, base: *mut i64) -> isize;
+
+    /// Where this thread's `errno` is.
+    #[partial]
+    #[link_name = "__error"]
+    pub(crate) fn errno_location() -> *mut i32;
+}
+
+// ---- errno
+
+pub(crate) const EINTR: i32 = 4;
+pub(crate) const EFAULT: i32 = 14;
+pub(crate) const EAGAIN: i32 = 35;
+
+/// The highest of Darwin's errno values (`ELAST`).
+pub(crate) const ELAST: i32 = 107;
+
+/// Linux's number for each of Darwin's errno values, 0 to `ELAST`: std's `io::Error` still reads Linux's
+/// numbers. It is the shim's `rattle_linux_errno`, which P5.2's `errno-table.c` prints: so a call answers
+/// the same here as through the shim. A value above `ELAST` is Linux's EIO, as there.
+const LINUX_ERRNO: [u8; 108] = [
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 35, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28,
+    29, 30, 31, 32, 33, 34, 11, 115, 114, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103,
+    104, 105, 106, 107, 108, 109, 110, 111, 40, 36, 112, 113, 39, 11, 87, 122, 116, 66, 5, 5, 5, 5, 5, 37, 38,
+    22, 13, 13, 5, 5, 75, 8, 8, 8, 8, 125, 43, 42, 84, 61, 74, 72, 61, 67, 63, 60, 71, 62, 95, 1, 131, 130, 105,
+    1,
+];
+
+const LINUX_EIO: u8 = 5;
+
+/// Linux's number for a Darwin errno.
+pub(crate) fn linux_errno(darwin: i32) -> u8 {
+    if darwin < 0 || darwin > ELAST {
+        return LINUX_EIO;
+    }
+    LINUX_ERRNO[darwin as usize]
+}
+
+/// This thread's `errno`.
+#[partial]
+pub(crate) fn errno() -> i32 {
+    unsafe { *errno_location() }
+}
+
+// ---- time
+
+/// A `struct timespec`. Linux's has the same layout: seconds, then nanoseconds, each 8 bytes.
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub(crate) struct Timespec {
+    pub(crate) seconds: i64,
+    pub(crate) nanoseconds: i64,
+}
+
+/// Darwin's `clockid_t` values.
+pub(crate) const CLOCK_REALTIME: u32 = 0;
+/// It counts the time the machine sleeps: Linux's BOOTTIME.
+pub(crate) const CLOCK_MONOTONIC: u32 = 6;
+/// It stops while the machine sleeps, as Linux's MONOTONIC does. Rust's `Instant` uses it on macOS.
+pub(crate) const CLOCK_UPTIME_RAW: u32 = 8;
+
+// ---- files
+
+pub(crate) const O_RDWR: i32 = 0x2;
+pub(crate) const O_ACCMODE: i32 = 0x3;
+pub(crate) const O_NONBLOCK: i32 = 0x4;
+pub(crate) const O_APPEND: i32 = 0x8;
+pub(crate) const O_ASYNC: i32 = 0x40;
+pub(crate) const O_SYNC: i32 = 0x80;
+pub(crate) const O_NOFOLLOW: i32 = 0x100;
+pub(crate) const O_CREAT: i32 = 0x200;
+pub(crate) const O_TRUNC: i32 = 0x400;
+pub(crate) const O_EXCL: i32 = 0x800;
+pub(crate) const O_NOCTTY: i32 = 0x2_0000;
+pub(crate) const O_DIRECTORY: i32 = 0x10_0000;
+/// Open a symbolic link itself.
+pub(crate) const O_SYMLINK: i32 = 0x20_0000;
+pub(crate) const O_DSYNC: i32 = 0x40_0000;
+pub(crate) const O_CLOEXEC: i32 = 0x100_0000;
+
+/// The directory of a path that `openat` and the like take relative to the working directory.
+pub(crate) const AT_FDCWD: i32 = -2;
+pub(crate) const AT_SYMLINK_NOFOLLOW: i32 = 0x20;
+
+pub(crate) const F_GETFD: i32 = 1;
+/// Leave the file out of the cache: Linux's O_DIRECT, roughly.
+pub(crate) const F_NOCACHE: i32 = 48;
+
+pub(crate) const SEEK_SET: i32 = 0;
+pub(crate) const SEEK_CUR: i32 = 1;
+
+/// `struct stat` (64-bit inodes, as every arm64 program has), 144 bytes.
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub(crate) struct Stat {
+    /// `dev_t`: the major number in the top 8 bits, the minor in the low 24.
+    pub(crate) device: i32,
+    pub(crate) mode: u16,
+    pub(crate) links: u16,
+    pub(crate) inode: u64,
+    pub(crate) owner: u32,
+    pub(crate) group: u32,
+    pub(crate) special: i32,
+    pub(crate) padding: u32,
+    pub(crate) accessed: Timespec,
+    pub(crate) modified: Timespec,
+    pub(crate) changed: Timespec,
+    pub(crate) born: Timespec,
+    pub(crate) size: i64,
+    pub(crate) blocks: i64,
+    pub(crate) block_size: i32,
+    pub(crate) flags: u32,
+    pub(crate) generation: u32,
+    pub(crate) spare: i32,
+    pub(crate) more_spare: [i64; 2],
+}
+
+const NO_TIME: Timespec = Timespec { seconds: 0, nanoseconds: 0 };
+
+pub(crate) const NO_STAT: Stat = Stat {
+    device: 0,
+    mode: 0,
+    links: 0,
+    inode: 0,
+    owner: 0,
+    group: 0,
+    special: 0,
+    padding: 0,
+    accessed: NO_TIME,
+    modified: NO_TIME,
+    changed: NO_TIME,
+    born: NO_TIME,
+    size: 0,
+    blocks: 0,
+    block_size: 0,
+    flags: 0,
+    generation: 0,
+    spare: 0,
+    more_spare: [0, 0],
+};
+
+/// Where a `struct dirent` (64-bit inodes) has its fields: d_ino u64, d_seekoff u64, d_reclen u16,
+/// d_namlen u16, d_type u8, then the name and a zero. Its `d_type` values are Linux's.
+pub(crate) const DIRENT_SEEKOFF: usize = 8;
+pub(crate) const DIRENT_RECLEN: usize = 16;
+pub(crate) const DIRENT_NAMLEN: usize = 18;
+pub(crate) const DIRENT_TYPE: usize = 20;
+pub(crate) const DIRENT_NAME: usize = 21;

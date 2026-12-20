@@ -9,12 +9,16 @@
 //!
 //! A call stays on the stack that it came on if the record names that stack. Otherwise we don't know
 //! where the stack ends, so the call borrows another.
+//!
+//! With the A64 `assembler` (aarch64-macos), `r14` is x28 and `r15` is x27 by the port's register map,
+//! so the record keeps and restores those. There `_enter` differs in how it is reached and how it
+//! returns (see [`enter`]), and a mapped record has a whole 16 KiB page.
 
 ghost { from Rattle.assembler.specs.Labels use IsMade, SettlesWithin };
 
 use crate::routines::{
-    FRAME_BYTES, GUARD, at, call_libc, close_frame, define, map_region, open_frame, routine,
-    unmap_region,
+    A64_FRAME_BYTES, FRAME_BYTES, GUARD, at, call_libc, close_frame, define, map_region, open_frame,
+    routine, unmap_region,
 };
 use adapters::RED_ZONE_BYTES;
 use assembler::AluOp::{Add, And, Cmp, Sub};
@@ -22,7 +26,7 @@ use assembler::Instruction::{Alu, CallIndirect, FromXmm, Lea, Mov, Ret, Store, T
 use assembler::Register::{R10, R11, R12, R13, R14, R15, Rax, Rbp, Rbx, Rcx, Rdi, Rdx, Rsi, Rsp};
 use assembler::RelativeOp::{Call, Jump, JumpIf, LoadAddress};
 use assembler::Source::{Imm, Mem, Reg};
-use assembler::{Address, Assembler, Condition, Label, Precision, Register, Width, Xmm};
+use assembler::{Address, Assembler, Condition, Instruction, Label, Precision, Register, Width, Xmm};
 use base::{ItemId, Name};
 use object::{Code, Contents, Declaration, Definition, Marker, Runtime, Symbol, foreign_id};
 
@@ -49,14 +53,24 @@ const OPEN: i32 = 40;
 /// A record on a stack takes this much, with the stack's limit above it.
 const PUSHED_BYTES: i32 = 64;
 
-/// A mapped record has a page to itself, and then come the thread locals.
-const RECORD_PAGE: i32 = 4096;
+/// A mapped record has a page to itself, and then come the thread locals: 4 KiB on x86-64 Linux and
+/// 16 KiB on arm64 macOS.
+fn record_page() -> i32 {
+    if Instruction::WRITES_A64 { 16384 } else { 4096 }
+}
 
 /// The key has a pushed record's address plus this, which marks it even once its stack is reused.
 const PUSHED: i32 = 1;
 
 /// Above `_enter`'s frame, the red zone and the return address come C's stack arguments.
 const STACK_ARGUMENTS: i32 = FRAME_BYTES + RED_ZONE_BYTES + 8;
+
+/// On A64, the last word of `_enter`'s frame has C's stack pointer, where its stack arguments start.
+const C_STACK: i32 = A64_FRAME_BYTES - 8;
+
+/// On A64, the room below `_enter`'s frame for C's result while a borrowed stack is freed: x0, x1 and
+/// d0 to d3.
+const KEPT_RESULT_BYTES: i32 = 48;
 
 pub fn definitions(reserve: i32) -> Vec<Definition> {
     vec![
@@ -174,13 +188,27 @@ fn free_record(asm: &mut Assembler)
 }
 
 /// Calls `r11` with `r10` at C's stack arguments. The others are in the red zone already.
+///
+/// On A64 (Apple's arm64 C convention, which has no red zone here) an entry adapter saves what C gave
+/// it below C's `sp` and jumps here with `b`: x30 is C's return address, `r11` the continuation, `r10`
+/// C's `sp`, where its stack arguments start, and `sp` at or below the adapter's save area, a multiple
+/// of 16. This keeps x19-x21 and x27-x30 in its frame, which also has `r10`, readies the thread and
+/// calls `r11` with `r10` as it was, on this stack or a borrowed one. The continuation finds what the
+/// adapter saved from `r10`, leaves C's result in x0, x1 and d0-d3, and returns with `sp` as it was.
+/// Then this restores C's registers, sets `sp` to `r10` and returns to C.
 fn enter(reserve: i32) -> Code {
     let mut asm = Assembler::new();
     let elsewhere = asm.new_label();
+    let is_a64 = Instruction::WRITES_A64;
 
-    asm.emit(Alu(Sub, Rsp, Imm(RED_ZONE_BYTES)));
+    if !is_a64 {
+        asm.emit(Alu(Sub, Rsp, Imm(RED_ZONE_BYTES)));
+    }
     open_frame(&mut asm);
     store(&mut asm, at(Rsp, 0), R11);
+    if is_a64 {
+        store(&mut asm, at(Rsp, C_STACK), R10);
+    }
     find_record(&mut asm);
     asm.emit(Mov(R14, Mem(at(R12, LOCALS))));
 
@@ -189,8 +217,14 @@ fn enter(reserve: i32) -> Code {
     call_saved(&mut asm);
 
     let done = asm.label_here();
-    close_frame(&mut asm);
-    asm.emit(Alu(Add, Rsp, Imm(RED_ZONE_BYTES)));
+    if is_a64 {
+        asm.emit(Mov(R10, Mem(at(Rsp, C_STACK))));
+        close_frame(&mut asm);
+        asm.emit(Mov(Rsp, Reg(R10)));
+    } else {
+        close_frame(&mut asm);
+        asm.emit(Alu(Add, Rsp, Imm(RED_ZONE_BYTES)));
+    }
     asm.emit(Ret);
 
     asm.bind(elsewhere);
@@ -201,12 +235,16 @@ fn enter(reserve: i32) -> Code {
     asm.finish_short()
 }
 
-/// Calls the function in the spare word of the frame at `r10`.
+/// Calls the function in the spare word of the frame at `r10`, with `r10` at C's stack arguments.
 fn call_saved(asm: &mut Assembler)
     ensures settles { SettlesWithin asm.old asm.new 512 }
 {
     asm.emit(Mov(R11, Mem(at(R10, 0))));
-    asm.emit(Alu(Add, R10, Imm(STACK_ARGUMENTS)));
+    if Instruction::WRITES_A64 {
+        asm.emit(Mov(R10, Mem(at(R10, C_STACK))));
+    } else {
+        asm.emit(Alu(Add, R10, Imm(STACK_ARGUMENTS)));
+    }
     asm.emit(CallIndirect(R11));
 }
 
@@ -282,6 +320,10 @@ fn borrow_stack(asm: &mut Assembler, reserve: i32)
 fn return_stack(asm: &mut Assembler)
     ensures settles { SettlesWithin asm.old asm.new 2048 }
 {
+    if Instruction::WRITES_A64 {
+        return_stack_a64(asm);
+        return;
+    }
     asm.emit(Mov(R12, Mem(at(Rsp, 16))));
     asm.emit(Mov(Rsi, Mem(at(Rsp, 24))));
     count_open(asm, -1);
@@ -303,6 +345,48 @@ fn return_stack(asm: &mut Assembler)
     asm.emit(ToXmm(Xmm::Xmm0, R15));
     asm.emit(ToXmm(Xmm::Xmm1, Rbp));
 }
+
+/// The same on A64, where C's result is in x0 and x1 (`rdi` and `rsi`) and d0 to d3. They wait below
+/// `_enter`'s frame while the spare is freed.
+fn return_stack_a64(asm: &mut Assembler)
+    ensures settles { SettlesWithin asm.old asm.new 2048 }
+{
+    asm.emit(Mov(R12, Mem(at(Rsp, 16))));
+    asm.emit(Mov(R14, Mem(at(Rsp, 24))));
+    count_open(asm, -1);
+    asm.emit(Mov(Rcx, Mem(at(R12, OWN_STACK))));
+    store(asm, at(R12, STACK), Rcx);
+    asm.emit(Mov(Rsp, Mem(at(Rsp, 8))));
+
+    asm.emit(Alu(Sub, Rsp, Imm(KEPT_RESULT_BYTES)));
+    store(asm, at(Rsp, 0), Rdi);
+    store(asm, at(Rsp, 8), Rsi);
+    for (xmm, offset) in KEPT_FLOATS {
+        asm.emit(FromXmm(Precision::Double, R15, xmm));
+        store(asm, at(Rsp, offset), R15);
+    }
+
+    asm.emit(Mov(Rbx, Mem(at(R12, SPARE))));
+    store(asm, at(R12, SPARE), R14);
+    free_spare(asm);
+
+    asm.emit(Mov(Rdi, Mem(at(Rsp, 0))));
+    asm.emit(Mov(Rsi, Mem(at(Rsp, 8))));
+    for (xmm, offset) in KEPT_FLOATS {
+        asm.emit(Mov(R15, Mem(at(Rsp, offset))));
+        asm.emit(ToXmm(xmm, R15));
+    }
+    asm.emit(Alu(Add, Rsp, Imm(KEPT_RESULT_BYTES)));
+}
+
+/// The float registers in which Apple's C gives a result, an aggregate of up to four floats, and where
+/// each waits.
+const KEPT_FLOATS: [(Xmm, i32); 4] = [
+    (Xmm::Xmm0, 16),
+    (Xmm::Xmm1, 24),
+    (Xmm::Xmm2, 32),
+    (Xmm::Xmm3, 40),
+];
 
 /// Frees the region in `rbx`, unless that is null.
 fn free_spare(asm: &mut Assembler)
@@ -341,7 +425,7 @@ fn adopt_thread() -> Code {
     asm.refer(LoadAddress(R14), Symbol::Marker(Marker::LocalsStart));
     asm.refer(LoadAddress(R13), Symbol::Marker(Marker::LocalsEnd));
     asm.emit(Alu(Sub, R13, Reg(R14)));
-    asm.emit(Alu(Add, R13, Imm(RECORD_PAGE)));
+    asm.emit(Alu(Add, R13, Imm(record_page())));
 
     asm.emit(Mov(Rdi, Reg(R13)));
     asm.refer(Call, Symbol::Runtime(Runtime::MapPages));
@@ -349,7 +433,7 @@ fn adopt_thread() -> Code {
     overflow_if(&mut asm, Condition::Equal);
     asm.emit(Mov(R12, Reg(Rax)));
 
-    asm.emit(Lea(Rsi, at(R12, RECORD_PAGE)));
+    asm.emit(Lea(Rsi, at(R12, record_page())));
     runtime::find_thread_pointer(&mut asm);
     store(&mut asm, at(R12, LOCALS), R14);
     store(&mut asm, at(R12, MAPPED), R13);

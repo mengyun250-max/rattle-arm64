@@ -1,0 +1,58 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! x86_64-linux: the system calls that std makes, as it always made them. Each function is a `use` of the
+//! same item, so a call through here is the call it was, with the same code and the same proof.
+
+/// The calls of `intrinsics`, which take raw pointers and sizes.
+pub(crate) mod raw {
+    pub(crate) use crate::intrinsics::{close, fstat, getdents64, newfstatat, openat, read, write};
+    // g11: the rest of fs and io
+    pub(crate) use crate::intrinsics::{
+        fdatasync, fsync, ftruncate, lseek, mkdirat, preadv, preadv2, pread64, pwritev, pwritev2, pwrite64, readv,
+        renameat2, unlinkat, writev,
+    };
+}
+
+pub(crate) use crate::os::linux::{
+    clock_gettime, close, exit_group, fstat, getdents64, lstat, newfstatat, openat, read, statx, write,
+};
+
+/// Linux's clocks, which `clock_gettime` takes.
+pub(crate) const CLOCK_REALTIME: u32 = 0;
+pub(crate) const CLOCK_MONOTONIC: u32 = 1;
+
+// ---- P5.3: the same items as before, which sys/macos/ makes over libSystem, a block for each group
+
+// g5: threads
+pub(crate) use crate::os::linux::{nanosleep, sched_getaffinity};
+
+// g6: sockets
+pub(crate) use crate::os::linux::{
+    accept4, bind, connect, getpeername, getsockname, getsockopt_broadcast, getsockopt_error,
+    getsockopt_ip_multicast_loop, getsockopt_ip_multicast_ttl, getsockopt_ip_ttl, getsockopt_ipv6_multicast_loop,
+    getsockopt_nodelay, getsockopt_rcvtimeo, getsockopt_sndtimeo, ioctl_fionbio, listen, poll, recvfrom,
+    recvfrom_no_address, sendto, setsockopt_broadcast, setsockopt_ip_add_membership, setsockopt_ip_drop_membership,
+    setsockopt_ip_multicast_loop, setsockopt_ip_multicast_ttl, setsockopt_ip_ttl, setsockopt_ipv6_add_membership,
+    setsockopt_ipv6_drop_membership, setsockopt_ipv6_multicast_loop, setsockopt_nodelay, setsockopt_rcvtimeo,
+    setsockopt_reuseaddr, setsockopt_sndtimeo, shutdown, socket, socketpair,
+};
+
+// g7: pipes
+pub(crate) use crate::os::linux::pipe2;
+
+// g8: the process and its place
+pub(crate) use crate::os::linux::{chdir, getcwd, getpid, getuid};
+
+// g9: signals, from a signalfd that `io::read` reads
+pub(crate) use crate::io::read as read_signal;
+pub(crate) use crate::os::linux::{rt_sigprocmask_block, signalfd4};
+
+// g10: random bytes
+pub(crate) use crate::os::linux::getrandom;
+
+// g11: the rest of fs and io
+pub(crate) use crate::os::linux::{
+    chmod, chown, copy_file_range, fchmod, fchown, fcntl_dupfd_cloexec, fdatasync, flock, fsync, ftruncate,
+    ioctl_tcgets, lchown, linkat, lseek, mkdir, pread64, pwrite64, readlink, rmdir, symlink, unlinkat, utimensat,
+};

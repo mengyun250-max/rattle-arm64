@@ -20,10 +20,9 @@ use crate::fs::logged::Logged;
 use crate::fs::path::Terminated;
 use crate::fs::status::{Metadata, STATUS_BYTES};
 use crate::fs::system::read_rest;
-use crate::intrinsics;
 use crate::io::{self, IoSlice, IoSliceMut, Read, Seek, SeekFrom, Write};
-use crate::os::linux;
 use crate::string::String;
+use crate::sys;
 use crate::vec::Vec;
 
 pub(super) const AT_FDCWD: u32 = 0xffff_ff9c;
@@ -100,7 +99,7 @@ impl File {
             return extended::described(answer);
         }
         let mut status = [0; STATUS_BYTES];
-        io::described(io::decode(linux::fstat(self.descriptor(), &mut status)))?;
+        io::described(io::decode(sys::fstat(self.descriptor(), &mut status)))?;
         Ok(Metadata::of(&status))
     }
 
@@ -310,7 +309,7 @@ impl<level l> Drop<l> for File logic l {
     fn drop(&mut self)
         panics_only_if { ⊥ }
     {
-        unsafe { intrinsics::close(self.descriptor) };
+        unsafe { sys::raw::close(self.descriptor) };
     }
 }
 

@@ -11,7 +11,7 @@ use crate::fs::system::{to_string, to_unit};
 use crate::fs::{AsPath, ReadDir, remove_file, symlink_metadata};
 use crate::io::{self, ErrorKind};
 use crate::os::fd::checked;
-use crate::os::linux;
+use crate::sys;
 use crate::path::RefPath;
 use crate::vec::Vec;
 
@@ -84,7 +84,7 @@ impl DirBuilder {
     #[unconfined]
     fn create_one(&self, path: RefPath<'_>) -> io::Result<()> {
         let string = to_string(path)?;
-        let outcome = to_unit(linux::mkdir(string.as_slice(), self.mode));
+        let outcome = to_unit(sys::mkdir(string.as_slice(), self.mode));
         if outcome.is_err() && self.recursive && path.is_dir() { Ok(()) } else { outcome }
     }
 }
@@ -107,7 +107,7 @@ impl DirBuilderExt for DirBuilder {
 #[unconfined]
 pub fn remove_dir<P: AsPath + Drop>(path: P) -> io::Result<()> {
     let path = to_string(path)?;
-    to_unit(linux::rmdir(path.as_slice()))
+    to_unit(sys::rmdir(path.as_slice()))
 }
 
 /// It follows no symbolic link below the path, even one that is made meanwhile, since it names each
@@ -155,7 +155,7 @@ impl Emptied {
     #[unconfined]
     fn open(parent: u32, name: &OsString) -> io::Result<Emptied> {
         let string = to_string(name)?;
-        let opened = checked(linux::openat(parent, string.as_slice(), READING + O_DIRECTORY + O_NOFOLLOW, 0))?;
+        let opened = checked(sys::openat(parent, string.as_slice(), READING + O_DIRECTORY + O_NOFOLLOW, 0))?;
         let descriptor = (opened & 0xffff_ffff) as u32;
         Ok(Emptied { parent, name: name.clone(), descriptor, entries: ReadDir::new(descriptor, name.as_ref()) })
     }
@@ -175,7 +175,7 @@ impl Drop for Emptied {
 #[unconfined]
 fn remove_in(parent: u32, name: &OsString, flags: u32) -> io::Result<()> {
     let string = to_string(name)?;
-    match to_unit(linux::unlinkat(parent, string.as_slice(), flags)) {
+    match to_unit(sys::unlinkat(parent, string.as_slice(), flags)) {
         Err(error) if error.kind() != ErrorKind::NotFound => Err(error),
         _ => Ok(()),
     }

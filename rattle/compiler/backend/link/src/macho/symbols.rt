@@ -1,0 +1,333 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! The object's symbols, and what each reference goes to.
+//!
+//! Each item has a local symbol, which relocations name, so that no relocation needs an addend. Five
+//! markers are local symbols in `__rattle_tls`. Then come the defined external symbols: `_main`, which
+//! is the runtime's start, and `_NAME` for each foreign function that the object defines under a C
+//! name, which is how `ld` finds a hosted program's exports (`hosted::mach_exports`). Last come the
+//! undefined symbols: `__mh_execute_header`, which `ld` defines at the image's header, and one for each
+//! foreign function that the object uses and doesn't define, with a leading `_`.
+//!
+//! The load address is that header. `Marker::LocalsAlign` is an addend to it, since its distance from
+//! the load address is a number that the runtime reads. dyld fills in the pointers in statics, so
+//! the runtime's list of them is empty: `PointersStart` and `PointersEnd` are one address.
+
+use super::format::*;
+use crate::Error;
+use crate::elf::symbols::write_name;
+use crate::layout::{Layout, Owner};
+use crate::references::is_from_runtime;
+use crate::section::{Section, Sizes};
+use object::{Definition, Marker, Object, Runtime, Symbol};
+use std::collections::{HashMap, HashSet};
+
+/// The markers that are local symbols, in this order after the items.
+const LOCAL_MARKERS: [Marker; 5] = [
+    Marker::PointersStart,
+    Marker::PointersEnd,
+    Marker::LocalsStart,
+    Marker::LocalsEnd,
+    Marker::FirstLocal,
+];
+
+const LOAD_ADDRESS_NAME: &[u8] = b"__mh_execute_header";
+
+/// The C name of the runtime's start, which `ld` makes the entry.
+const START_NAME: &[u8] = b"_main";
+
+/// What a reference goes to in the object.
+#[derive(Clone, Copy)]
+pub enum Target {
+    /// An item or a marker of the object, with its symbol, its section, and its address in the
+    /// object.
+    Local {
+        symbol: u32,
+        section: Section,
+        address: u64,
+    },
+    /// The undefined symbol of a foreign function.
+    Foreign(u32),
+    /// The image's header and this addend, which is how far the target is from the load address.
+    Base { symbol: u32, addend: u64 },
+}
+
+/// Where each section starts in the object, which `ld` keeps within each section.
+#[derive(Clone, Copy)]
+pub struct Addresses {
+    pub(crate) starts: [u64; 6],
+    pub(crate) sizes: Sizes,
+}
+
+impl Addresses {
+    /// The address in the object of what the layout puts at `address` in `section`.
+    #[inline]
+    pub fn of(&self, section: Section, address: u64) -> u64 {
+        self.starts[place_of(section)] + (address - self.sizes.start(section))
+    }
+}
+
+/// The symbols that an object may refer to, beside markers and the runtime: its items, which
+/// have these indices, and its imports.
+#[derive(Drop)]
+pub struct Scope {
+    first: usize,
+    count: usize,
+    imported: HashSet<u128>,
+}
+
+impl Scope {
+    pub fn of(owner: &Owner<'_>) -> Self {
+        let imports = owner.object.imports();
+        let mut imported = HashSet::with_capacity(imports.len());
+        for import in imports {
+            imported.insert(import.symbol().key());
+        }
+        Scope {
+            first: owner.first,
+            count: owner.items.len(),
+            imported,
+        }
+    }
+
+    #[inline]
+    fn declares(&self, symbol: Symbol, index: usize) -> bool {
+        (self.first <= index && index - self.first < self.count)
+            || self.imported.contains(&symbol.key())
+    }
+}
+
+/// `nlist_64` entries and the names that they point into.
+#[derive(Drop)]
+pub struct SymbolTable {
+    pub(crate) entries: Vec<u8>,
+    pub(crate) names: Vec<u8>,
+    pub(crate) locals: u32,
+    pub(crate) defined: u32,
+    pub(crate) undefined: u32,
+    /// The undefined symbol of each foreign function, by its symbol's key.
+    foreign: HashMap<u128, u32>,
+    load_address: u32,
+    item_count: u32,
+}
+
+impl SymbolTable {
+    pub fn new(objects: &[Object], layout: &Layout<'_>, addresses: &Addresses) -> Result<Self, Error> {
+        let Some(start) = layout.find(Symbol::Runtime(Runtime::Start)) else {
+            return Err(Error::NoStart);
+        };
+        let foreign_names = foreign_names(objects, layout);
+        let items = layout.items();
+        let exported = exported_names(layout);
+        let count = items.len() as u64
+            + LOCAL_MARKERS.len() as u64
+            + 2
+            + exported.len() as u64
+            + foreign_names.len() as u64;
+        if count >= MAX_SYMBOLS {
+            return Err(Error::TooLarge);
+        }
+
+        let mut table = SymbolTable {
+            entries: Vec::with_capacity((count * NLIST_BYTES) as usize),
+            names: vec![0],
+            locals: (items.len() + LOCAL_MARKERS.len()) as u32,
+            defined: 0,
+            undefined: 0,
+            foreign: HashMap::with_capacity(foreign_names.len()),
+            load_address: 0,
+            item_count: items.len() as u32,
+        };
+
+        for &item in items {
+            let section = Section::of(item.definition.contents());
+            let address = addresses.of(section, layout.site(item).address);
+            let name = table.names.len() as u32;
+            write_name(&mut table.names, item.definition);
+            write_symbol(&mut table.entries, name, N_SECT, number_of(section), address);
+        }
+        for &marker in LOCAL_MARKERS.iter() {
+            let address = addresses.of(Section::ThreadLocals, marker_address(layout, marker));
+            table.add(marker_name(marker), N_SECT, number_of(Section::ThreadLocals), address);
+        }
+        let start_address = addresses.of(Section::Text, start.site.address);
+        // The defined externals, in the order of their names.
+        let mut defined = vec![(START_NAME.to_vec(), Section::Text, start_address)];
+        for (name, index) in exported {
+            let item = items[index];
+            let section = Section::of(item.definition.contents());
+            defined.push((name, section, addresses.of(section, layout.site(item).address)));
+        }
+        defined.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        table.defined = defined.len() as u32;
+        for (name, section, address) in defined {
+            table.add(name.as_slice(), N_SECT | N_EXT, number_of(section), address);
+        }
+
+        // The undefined symbols, in the order of their names.
+        let mut undefined = foreign_names;
+        undefined.push((LOAD_ADDRESS_NAME.to_vec(), None));
+        undefined.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        for (name, key) in undefined {
+            let symbol = table.locals + table.defined + table.undefined;
+            match key {
+                Some(key) => {
+                    table.foreign.insert(key, symbol);
+                }
+                None => table.load_address = symbol,
+            }
+            table.add(name.as_slice(), N_UNDF | N_EXT, 0, 0);
+            table.undefined += 1;
+        }
+
+        if table.names.len() as u64 >= u32::MAX as u64 {
+            return Err(Error::NamesTooLong);
+        }
+        Ok(table)
+    }
+
+    fn add(&mut self, name: &[u8], kind: u8, section: u8, address: u64) {
+        let offset = self.names.len() as u32;
+        self.names.extend_from_slice(name);
+        self.names.push(0);
+        write_symbol(&mut self.entries, offset, kind, section, address);
+    }
+
+    pub fn count(&self) -> u32 {
+        self.locals + self.defined + self.undefined
+    }
+}
+
+/// Finds what references go to.
+#[derive(Drop)]
+pub struct Resolver<'a, 'b> {
+    pub(crate) table: &'a SymbolTable,
+    pub(crate) layout: &'a Layout<'b>,
+    pub(crate) addresses: Addresses,
+}
+
+impl<'a, 'b> Resolver<'a, 'b> {
+    /// What `user`, an item of the object of `scope`, refers to as `target`.
+    pub fn resolve(&self, scope: &Scope, user: &Definition, target: Symbol) -> Result<Target, Error> {
+        if let Symbol::Marker(marker) = target {
+            return Ok(self.marker(marker));
+        }
+        if let Some(entry) = self.layout.find(target) {
+            if !is_from_runtime(target) && !scope.declares(target, entry.index) {
+                return Err(unknown(user, target));
+            }
+            let section = Section::of(self.layout.items()[entry.index].definition.contents());
+            return Ok(Target::Local {
+                symbol: entry.index as u32,
+                section,
+                address: self.addresses.of(section, entry.site.address),
+            });
+        }
+        let key = target.key();
+        match self.table.foreign.get(&key) {
+            Some(&symbol) if scope.imported.contains(&key) => Ok(Target::Foreign(symbol)),
+            _ => Err(unknown(user, target)),
+        }
+    }
+
+    fn marker(&self, marker: Marker) -> Target {
+        let mut index = 0;
+        while index < LOCAL_MARKERS.len() {
+            if LOCAL_MARKERS[index] as u8 == marker as u8 {
+                let address = marker_address(self.layout, marker);
+                return Target::Local {
+                    symbol: self.table.item_count + index as u32,
+                    section: Section::ThreadLocals,
+                    address: self.addresses.of(Section::ThreadLocals, address),
+                };
+            }
+            index += 1;
+        }
+        // `LoadAddress` and `LocalsAlign`.
+        Target::Base {
+            symbol: self.table.load_address,
+            addend: self.layout.address(Symbol::Marker(marker)),
+        }
+    }
+}
+
+fn unknown(user: &Definition, target: Symbol) -> Error {
+    Error::UnknownTarget(user.declaration().name().clone(), target)
+}
+
+/// Where the layout puts a marker that is a local symbol.
+fn marker_address(layout: &Layout<'_>, marker: Marker) -> u64 {
+    match marker {
+        // The list of pointers is empty, and anywhere.
+        Marker::PointersStart | Marker::PointersEnd => {
+            layout.sizes().start(Section::ThreadLocals)
+        }
+        _ => layout.address(Symbol::Marker(marker)),
+    }
+}
+
+fn marker_name(marker: Marker) -> &'static [u8] {
+    match marker {
+        Marker::LoadAddress => b"rattle.LoadAddress",
+        Marker::PointersStart => b"rattle.PointersStart",
+        Marker::PointersEnd => b"rattle.PointersEnd",
+        Marker::LocalsStart => b"rattle.LocalsStart",
+        Marker::LocalsEnd => b"rattle.LocalsEnd",
+        Marker::FirstLocal => b"rattle.FirstLocal",
+        Marker::LocalsAlign => b"rattle.LocalsAlign",
+    }
+}
+
+/// Each item that is a foreign function with a C identifier for a name, as `_NAME`, by its index: an
+/// export that `hosted::mach_exports` defines. Adapters are foreign functions too, but their names end
+/// in `::adapter`, and hosted's routines (`_enter` and the rest) aren't foreign. `main` stays the
+/// runtime's start.
+fn exported_names(layout: &Layout<'_>) -> Vec<(Vec<u8>, usize)> {
+    let mut seen = HashSet::new();
+    let mut names = Vec::new();
+    let items = layout.items();
+    for index in 0..items.len() {
+        let declaration = items[index].definition.declaration();
+        let name = declaration.name().as_str();
+        if declaration.is_foreign() && is_c_identifier(name) && name != "main" && seen.insert(name) {
+            let mut symbol = vec![b'_'];
+            symbol.extend_from_slice(name.as_bytes());
+            names.push((symbol, index));
+        }
+    }
+    names
+}
+
+/// `[A-Za-z_][A-Za-z0-9_]*`.
+fn is_c_identifier(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    if bytes.is_empty() || (b'0' <= bytes[0] && bytes[0] <= b'9') {
+        return false;
+    }
+    'bytes: for &byte in bytes {
+        let is_letter = (b'a' <= byte && byte <= b'z') || (b'A' <= byte && byte <= b'Z');
+        if !(is_letter || (b'0' <= byte && byte <= b'9') || byte == b'_') {
+            return false;
+        }
+    }
+    true
+}
+
+/// The foreign functions that the objects import and none defines, each once, by their C names and
+/// their keys.
+fn foreign_names(objects: &[Object], layout: &Layout<'_>) -> Vec<(Vec<u8>, Option<u128>)> {
+    let mut seen = HashSet::new();
+    let mut names = Vec::new();
+    for object in objects {
+        for import in object.imports() {
+            let key = import.symbol().key();
+            if import.is_foreign() && !layout.defines(import.symbol()) && seen.insert(key) {
+                let mut name = vec![b'_'];
+                name.extend_from_slice(import.name().as_str().as_bytes());
+                names.push((name, Some(key)));
+            }
+        }
+    }
+    names
+}

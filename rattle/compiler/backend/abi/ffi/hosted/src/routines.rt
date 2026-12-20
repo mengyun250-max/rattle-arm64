@@ -5,10 +5,19 @@
 //!
 //! Foreign code runs on its caller's stack and doesn't check the limit. So each spawned thread's
 //! region is mapped with a guard below it, like the gap that Linux keeps below `main`'s stack.
+//!
+//! The code is x86-shaped. With the A64 `assembler` (aarch64-macos), its registers follow the port's
+//! map (rdi..r9 are x0..x5, rax x6, rbx x19, rbp x29, r12 x20, r13 x21, r14 x28, r15 x27), and three
+//! things differ, each where `Instruction::WRITES_A64` says so:
+//! - a `Call` leaves the return address in x30, not on the stack, so a frame begins with the record
+//!   of x29 and x30, and sp stays a multiple of 16 (a frame is `A64_FRAME_BYTES`);
+//! - C gives its result in x0, which is `rdi`, so [`call_libc`] moves it to `rax`;
+//! - a region is mapped by the runtime's `MapPages`, which is libSystem's `mmap`, since x86's
+//!   `map_stack` is a Linux system call.
 
 ghost { from Rattle.assembler.specs.Labels use IsMade, SettlesWithin };
 
-use crate::boundary::LIBC;
+use crate::boundary::{Boundary, LIBC};
 use crate::enter;
 use assembler::AluOp::{Add, Cmp, Sub};
 use assembler::Instruction::{
@@ -17,7 +26,7 @@ use assembler::Instruction::{
 use assembler::Register::{R10, R11, R12, R13, R14, R15, Rax, Rbp, Rbx, Rcx, Rdi, Rdx, Rsi, Rsp};
 use assembler::RelativeOp::{Call, Jump, JumpIf, LoadAddress};
 use assembler::Source::{Imm, Mem, Reg};
-use assembler::{Address, Assembler, Condition, Label, Register, Width};
+use assembler::{Address, Assembler, Condition, Instruction, Label, Register, Width};
 use base::{ItemId, Name};
 use limits::STACK_GUARD_BYTES;
 use object::{
@@ -41,6 +50,9 @@ const SAVED: [(Register, i32); 6] = [
 
 /// With the return address, this keeps the stack aligned to 16 bytes.
 pub const FRAME_BYTES: i32 = 56;
+
+/// The frame on A64, below the record of x29 and x30. Its last word is spare too.
+pub const A64_FRAME_BYTES: i32 = 64;
 
 /// What `_start` is to call in place of `main`.
 pub fn entry() -> Declaration {
@@ -111,6 +123,24 @@ pub fn export(name: &str, entry: ItemId) -> Definition {
 /// No path has a space.
 pub fn export_symbol(name: &str) -> String {
     format!("export {name}")
+}
+
+/// For a Mach-O object (aarch64-macos), what [`Image::stubs`](crate::Image::stubs) gives on ELF,
+/// with no stubs: there is no image and no join, and `ld` binds each import to the undefined `_name`
+/// that the Mach-O writer gives a foreign function. Each export is a foreign function that this
+/// object defines, by its C name, as a jump to its entry; the writer has to make it external (N_EXT).
+/// An import of an exported name reaches the export. A library has no `main` here, which the caller
+/// refuses first.
+pub fn mach_exports(boundary: &Boundary, objects: &[Object]) -> Object {
+    let mut definitions = Vec::new();
+    for (name, entry) in &boundary.exports {
+        definitions.push(define(
+            Declaration::foreign(name.as_str()),
+            jump_to(Symbol::Function(*entry)),
+        ));
+    }
+    definitions.push(enter::define_drop_locals(boundary.destroy_all));
+    Object::new(definitions, boundary.declare_roots(objects))
 }
 
 /// Defines a foreign function as a jump to this far below the load address.
@@ -265,9 +295,17 @@ pub fn map_region(asm: &mut Assembler, failed: Label)
     ensures settles { SettlesWithin asm.old asm.new 1024 }
 {
     load_mapping_size(asm, Rsi);
-    runtime::map_stack(asm);
-    asm.emit(Alu(Cmp, Rax, Imm(0)));
-    asm.jump(JumpIf(Condition::Less), failed);
+    if Instruction::WRITES_A64 {
+        // `fn(size) -> *mut u8`, which is null if it fails. Its pages are fresh zeros.
+        asm.emit(Mov(Rdi, Reg(Rsi)));
+        asm.refer(Call, Symbol::Runtime(Runtime::MapPages));
+        asm.emit(Alu(Cmp, Rax, Imm(0)));
+        asm.jump(JumpIf(Condition::Equal), failed);
+    } else {
+        runtime::map_stack(asm);
+        asm.emit(Alu(Cmp, Rax, Imm(0)));
+        asm.jump(JumpIf(Condition::Less), failed);
+    }
     asm.emit(Lea(Rbx, at(Rax, GUARD)));
 
     asm.emit(Mov(Rdi, Reg(Rax)));
@@ -308,22 +346,43 @@ fn load_mapping_size(asm: &mut Assembler, to: Register)
     asm.emit(Lea(to, at(R13, GUARD)));
 }
 
+/// On A64 this first pushes the record of x29 and x30 (`stp x29, x30, [sp, #-16]!; mov x29, sp`),
+/// since a `Call` leaves the return address in x30, which the next call overwrites.
 pub fn open_frame(asm: &mut Assembler)
     ensures settles { SettlesWithin asm.old asm.new 128 }
 {
-    asm.emit(Alu(Sub, Rsp, Imm(FRAME_BYTES)));
+    if Instruction::WRITES_A64 {
+        emit_pair(asm, Instruction::open_frame());
+        asm.emit(Alu(Sub, Rsp, Imm(A64_FRAME_BYTES)));
+    } else {
+        asm.emit(Alu(Sub, Rsp, Imm(FRAME_BYTES)));
+    }
     for (register, offset) in SAVED {
         asm.emit(Store(Width::Bits64, at(Rsp, offset), register));
     }
 }
 
+/// On A64, the saved `rbp` is the record's address again, which `Instruction::close_frame` pops
+/// (`mov sp, x29; ldp x29, x30, [sp], #16`).
 pub fn close_frame(asm: &mut Assembler)
     ensures settles { SettlesWithin asm.old asm.new 128 }
 {
     for (register, offset) in SAVED {
         asm.emit(Mov(register, Mem(at(Rsp, offset))));
     }
-    asm.emit(Alu(Add, Rsp, Imm(FRAME_BYTES)));
+    if Instruction::WRITES_A64 {
+        asm.emit(Alu(Add, Rsp, Imm(A64_FRAME_BYTES)));
+        emit_pair(asm, Instruction::close_frame());
+    } else {
+        asm.emit(Alu(Add, Rsp, Imm(FRAME_BYTES)));
+    }
+}
+
+fn emit_pair(asm: &mut Assembler, pair: [Instruction; 2])
+    ensures settles { SettlesWithin asm.old asm.new 32 }
+{
+    asm.emit(pair[0]);
+    asm.emit(pair[1]);
 }
 
 fn return_from_frame(asm: &mut Assembler, value: i32)
@@ -334,10 +393,15 @@ fn return_from_frame(asm: &mut Assembler, value: i32)
     asm.emit(Ret);
 }
 
+/// The arguments go in `rdi`, `rsi`, `rdx` and `rcx`, which are C's first four on both targets. The
+/// result is in `rax`: on A64, C gives it in x0, which is `rdi`, so it is moved.
 pub fn call_libc(asm: &mut Assembler, name: &str)
     ensures settles { SettlesWithin asm.old asm.new 128 }
 {
     asm.refer(Call, Symbol::Function(foreign_id(name)));
+    if Instruction::WRITES_A64 {
+        asm.emit(Mov(Rax, Reg(Rdi)));
+    }
 }
 
 pub fn define(declaration: Declaration, code: Code) -> Definition {

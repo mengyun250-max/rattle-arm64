@@ -1,0 +1,298 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Mach-O's records and constants for a 64-bit arm64 object, under the names that Apple's
+//! `<mach-o/loader.h>`, `<mach-o/nlist.h>` and `<mach-o/arm64/reloc.h>` give them.
+
+use crate::section::Section;
+
+pub const MH_MAGIC_64: u32 = 0xfeed_facf;
+
+pub const CPU_TYPE_ARM64: u32 = 0x0100_000c;
+
+pub const CPU_SUBTYPE_ARM64_ALL: u32 = 0;
+
+pub const MH_OBJECT: u32 = 1;
+
+pub const LC_SYMTAB: u32 = 0x2;
+
+pub const LC_DYSYMTAB: u32 = 0xb;
+
+pub const LC_SEGMENT_64: u32 = 0x19;
+
+pub const LC_BUILD_VERSION: u32 = 0x32;
+
+pub const PLATFORM_MACOS: u32 = 1;
+
+/// 11.0.0, the first release for arm64, as `xxxx.yy.zz` in nibbles.
+pub const MIN_MACOS: u32 = 11 << 16;
+
+pub const VM_PROT_ALL: u32 = 7;
+
+pub const HEADER_BYTES: u64 = 32;
+
+pub const SEGMENT_BYTES: u64 = 72;
+
+pub const SECTION_BYTES: u64 = 80;
+
+pub const BUILD_VERSION_BYTES: u64 = 24;
+
+pub const SYMTAB_BYTES: u64 = 24;
+
+pub const DYSYMTAB_BYTES: u64 = 80;
+
+pub const NLIST_BYTES: u64 = 16;
+
+pub const COMMAND_COUNT: u32 = 4;
+
+pub const S_REGULAR: u32 = 0;
+
+pub const S_ZEROFILL: u32 = 1;
+
+pub const S_ATTR_PURE_INSTRUCTIONS: u32 = 0x8000_0000;
+
+pub const S_ATTR_SOME_INSTRUCTIONS: u32 = 0x400;
+
+pub const N_UNDF: u8 = 0x0;
+
+pub const N_EXT: u8 = 0x1;
+
+pub const N_SECT: u8 = 0xe;
+
+pub const ARM64_RELOC_UNSIGNED: u32 = 0;
+
+/// With the `UNSIGNED` that follows it: that symbol's address minus this one's, plus the addend in place.
+pub const ARM64_RELOC_SUBTRACTOR: u32 = 1;
+
+pub const ARM64_RELOC_BRANCH26: u32 = 2;
+
+pub const ARM64_RELOC_PAGE21: u32 = 3;
+
+pub const ARM64_RELOC_PAGEOFF12: u32 = 4;
+
+pub const ARM64_RELOC_GOT_LOAD_PAGE21: u32 = 5;
+
+pub const ARM64_RELOC_GOT_LOAD_PAGEOFF12: u32 = 6;
+
+pub const ARM64_RELOC_ADDEND: u32 = 10;
+
+/// A relocation's `r_symbolnum` has 24 bits, so no more symbols can be named.
+pub const MAX_SYMBOLS: u64 = 1 << 24;
+
+/// A relocation's `r_address` is a signed 32-bit offset into its section.
+pub const MAX_RELOCATED_SECTION_BYTES: u64 = 1 << 31;
+
+/// An `ARM64_RELOC_ADDEND` holds a signed 24-bit addend.
+pub const MAX_ADDEND: u64 = 1 << 23;
+
+/// The object's sections in order. A section's number is its place here, from 1.
+pub const ORDER: [Section; 6] = [
+    Section::Text,
+    Section::Rodata,
+    Section::Data,
+    Section::Bss,
+    Section::Tables,
+    Section::ThreadLocals,
+];
+
+/// The first three have bytes in the file. The rest are zeros.
+pub const IN_FILE: usize = 3;
+
+/// The section's number in the object. `Section::Pointers` has none, since dyld fills in the
+/// pointers in statics.
+pub fn number_of(section: Section) -> u8 {
+    match section {
+        Section::Text => 1,
+        Section::Rodata => 2,
+        Section::Data => 3,
+        Section::Bss => 4,
+        Section::Tables => 5,
+        Section::ThreadLocals => 6,
+        Section::Pointers => 0,
+    }
+}
+
+/// The section's place in `ORDER`, and in arrays that follow it.
+pub fn place_of(section: Section) -> usize {
+    match section {
+        Section::Text => 0,
+        Section::Rodata => 1,
+        Section::Data => 2,
+        Section::Bss => 3,
+        Section::Tables => 4,
+        Section::ThreadLocals | Section::Pointers => 5,
+    }
+}
+
+pub fn segment_name(section: Section) -> &'static [u8] {
+    match section {
+        Section::Text | Section::Rodata => b"__TEXT",
+        _ => b"__DATA",
+    }
+}
+
+pub fn section_name(section: Section) -> &'static [u8] {
+    match section {
+        Section::Text => b"__text",
+        Section::Rodata => b"__const",
+        Section::Data => b"__data",
+        Section::Bss => b"__bss",
+        Section::Tables => b"__rattle_tables",
+        Section::ThreadLocals | Section::Pointers => b"__rattle_tls",
+    }
+}
+
+pub fn flags_of(section: Section) -> u32 {
+    match section {
+        Section::Text => S_REGULAR | S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS,
+        Section::Rodata | Section::Data | Section::Pointers => S_REGULAR,
+        Section::Bss | Section::Tables | Section::ThreadLocals => S_ZEROFILL,
+    }
+}
+
+pub fn put_u16(out: &mut Vec<u8>, value: u16) {
+    out.extend_from_slice(&value.to_le_bytes());
+}
+
+pub fn put_u32s(out: &mut Vec<u8>, values: &[u32]) {
+    for value in values {
+        out.extend_from_slice(&value.to_le_bytes());
+    }
+}
+
+pub fn put_u64s(out: &mut Vec<u8>, values: &[u64]) {
+    for value in values {
+        out.extend_from_slice(&value.to_le_bytes());
+    }
+}
+
+/// A name of up to 16 bytes, padded with zeros to 16.
+pub fn put_name(out: &mut Vec<u8>, name: &[u8]) {
+    out.extend_from_slice(name);
+    out.resize(out.len() + (16 - name.len()), 0);
+}
+
+/// `mach_header_64`.
+pub fn write_header(out: &mut Vec<u8>, commands_size: u32) {
+    put_u32s(
+        out,
+        &[
+            MH_MAGIC_64,
+            CPU_TYPE_ARM64,
+            CPU_SUBTYPE_ARM64_ALL,
+            MH_OBJECT,
+            COMMAND_COUNT,
+            commands_size,
+            0, // No flags, and in particular no MH_SUBSECTIONS_VIA_SYMBOLS.
+            0,
+        ],
+    );
+}
+
+/// `segment_command_64` for the one unnamed segment that an object has.
+pub fn write_segment(out: &mut Vec<u8>, vm_size: u64, file_offset: u64, file_size: u64) {
+    put_u32s(
+        out,
+        &[LC_SEGMENT_64, (SEGMENT_BYTES + SECTION_BYTES * ORDER.len() as u64) as u32],
+    );
+    put_name(out, b"");
+    put_u64s(out, &[0, vm_size, file_offset, file_size]);
+    put_u32s(out, &[VM_PROT_ALL, VM_PROT_ALL, ORDER.len() as u32, 0]);
+}
+
+/// Where a section is in the object, and in the file.
+#[derive(Clone, Copy)]
+pub struct Header {
+    pub section: Section,
+    pub address: u64,
+    pub size: u64,
+    /// 0 for zeros.
+    pub offset: u32,
+    pub align_exponent: u32,
+    pub relocations_offset: u32,
+    pub relocation_count: u32,
+}
+
+/// `section_64`.
+pub fn write_section(out: &mut Vec<u8>, header: &Header) {
+    put_name(out, section_name(header.section));
+    put_name(out, segment_name(header.section));
+    put_u64s(out, &[header.address, header.size]);
+    put_u32s(
+        out,
+        &[
+            header.offset,
+            header.align_exponent,
+            header.relocations_offset,
+            header.relocation_count,
+            flags_of(header.section),
+            0,
+            0,
+            0,
+        ],
+    );
+}
+
+/// `build_version_command`, with no tools.
+pub fn write_build_version(out: &mut Vec<u8>) {
+    put_u32s(
+        out,
+        &[LC_BUILD_VERSION, BUILD_VERSION_BYTES as u32, PLATFORM_MACOS, MIN_MACOS, 0, 0],
+    );
+}
+
+/// `symtab_command`.
+pub fn write_symtab(out: &mut Vec<u8>, symbols: u32, count: u32, strings: u32, strings_size: u32) {
+    put_u32s(
+        out,
+        &[LC_SYMTAB, SYMTAB_BYTES as u32, symbols, count, strings, strings_size],
+    );
+}
+
+/// `dysymtab_command`, which only splits the symbols: locals, then defined externals, then
+/// undefined ones.
+pub fn write_dysymtab(out: &mut Vec<u8>, locals: u32, defined: u32, undefined: u32) {
+    put_u32s(
+        out,
+        &[
+            LC_DYSYMTAB,
+            DYSYMTAB_BYTES as u32,
+            0,
+            locals,
+            locals,
+            defined,
+            locals + defined,
+            undefined,
+        ],
+    );
+    put_u32s(out, &[0; 12]);
+}
+
+/// `nlist_64`.
+pub fn write_symbol(out: &mut Vec<u8>, name: u32, kind: u8, section: u8, value: u64) {
+    put_u32s(out, &[name]);
+    out.push(kind);
+    out.push(section);
+    put_u16(out, 0);
+    put_u64s(out, &[value]);
+}
+
+/// `relocation_info` that names a symbol. `length` is the log of its size in bytes.
+pub fn write_relocation(
+    out: &mut Vec<u8>,
+    address: u32,
+    symbol: u32,
+    pc_relative: bool,
+    length: u32,
+    kind: u32,
+) {
+    let relative = if pc_relative { 1 << 24 } else { 0 };
+    let info = symbol | relative | length << 25 | 1 << 27 | kind << 28;
+    put_u32s(out, &[address, info]);
+}
+
+/// An `ARM64_RELOC_ADDEND` for the relocation that follows it. `addend` is below `MAX_ADDEND`.
+pub fn write_addend(out: &mut Vec<u8>, address: u32, addend: u64) {
+    let info = (addend as u32) | 2 << 25 | ARM64_RELOC_ADDEND << 28;
+    put_u32s(out, &[address, info]);
+}

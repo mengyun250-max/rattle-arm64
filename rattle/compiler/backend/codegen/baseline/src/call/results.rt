@@ -21,11 +21,12 @@ use crate::frame::{RESULT, Repr, at, plus};
 use crate::generic::SIZE;
 use crate::refusal::Refusal;
 use crate::signature::Passing;
+use crate::target::emit_pair;
 use assembler::Instruction::*;
 use assembler::Register::*;
 use assembler::Source::{Imm, Mem, Reg};
 use assembler::Xmm::Xmm0;
-use assembler::{Address, Condition, Label, Precision};
+use assembler::{Address, Condition, Instruction, Label, Precision};
 use mir::{Local, Operand, TermIndex};
 
 impl<'a> Codegen<'a> {
@@ -147,11 +148,11 @@ impl<'a> Codegen<'a> {
         Ok(())
     }
 
+    /// On x86 this is `lea rsp, [rbp + 8]; mov rbp, [rbp]; ret`. On A64 it restores x30 too.
     pub fn leave(&mut self)
         ensures { Adds self.old self.new spec.Leave }
     {
-        self.emit(Lea(Rsp, at(Rbp, 8)));
-        self.emit(Mov(Rbp, Mem(at(Rbp, 0))));
+        emit_pair(&mut self.asm, Instruction::close_frame());
         self.emit(Ret);
     }
 

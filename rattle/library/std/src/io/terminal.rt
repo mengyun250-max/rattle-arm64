@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::os::fd::{AsFd, AsRawFd};
-use crate::os::linux;
+use crate::sys;
 
 const TCGETS: u32 = 0x5401;
 
@@ -19,6 +19,6 @@ impl<T: AsFd> IsTerminal for T {
     #[unconfined]
     fn is_terminal(&self) -> bool {
         let descriptor = self.as_fd().as_raw_fd().cast_unsigned();
-        descriptor <= 0x7fff_ffff && linux::ioctl_tcgets(descriptor, TCGETS, &mut [0; SETTINGS_BYTES]) == 0
+        descriptor <= 0x7fff_ffff && sys::ioctl_tcgets(descriptor, TCGETS, &mut [0; SETTINGS_BYTES]) == 0
     }
 }

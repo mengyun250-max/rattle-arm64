@@ -14,7 +14,7 @@ ghost { from RattleTableAssembly.Listings use listings };
 ghost { use RattleTables.BuiltIn as spec };
 ghost { from std.List use map };
 
-use crate::line::assemble;
+use crate::line::{Kind, assemble};
 use crate::stubs;
 use base::Name;
 use limits::CompilationConfig;
@@ -62,12 +62,14 @@ pub fn object(config: CompilationConfig) -> Object
         "_table_read_variant",
         stubs::READ_VARIANT,
         config,
+        Kind::Leaf,
     ));
     definitions.push(routine(
         Routine::WriteTag as u8,
         "_table_write_tag",
         stubs::WRITE_TAG,
         config,
+        Kind::Leaf,
     ));
     Object::new(definitions, Vec::new())
 }
@@ -103,7 +105,16 @@ fn procedure(index: u8, config: CompilationConfig) -> Definition
     requires { index < length listings }
     ensures { (lines : _) × IsListingAt index lines × IsRoutine config result index lines }
 {
-    routine(index, &name_of(index), listing(index), config)
+    routine(index, &name_of(index), listing(index), config, kind_of(index))
+}
+
+/// The first listings are the entrances, one for each name in `Listings.antt`'s `entered`: those of
+/// `Routine::Start` to `Routine::EnterScope`, and that of `find_variant`, which `stubs::READ_VARIANT`
+/// jumps to.
+const ENTRANCES: u8 = 5;
+
+fn kind_of(index: u8) -> Kind {
+    if index < ENTRANCES { Kind::Entrance } else { Kind::Procedure }
 }
 
 fn name_of(index: u8) -> String {
@@ -154,14 +165,20 @@ fn group_3() -> &'static [&'static [Line]]
     GROUP_3
 }
 
-fn routine(index: u8, name: &str, lines: &[Line], config: CompilationConfig) -> Definition
+fn routine(
+    index: u8,
+    name: &str,
+    lines: &[Line],
+    config: CompilationConfig,
+    kind: Kind,
+) -> Definition
     requires { IsLabeled lines.now }
     ensures { IsRoutine config result index lines.now }
 {
     define(
         Runtime::Table(index),
         name,
-        Contents::Code(assemble(lines, config)),
+        Contents::Code(assemble(lines, config, kind)),
     )
 }
 

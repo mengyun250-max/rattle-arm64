@@ -1,7 +1,7 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
 
-//! Checks that 32-bit distances reach their targets.
+//! Checks that 32-bit distances reach their targets, and on arm64 the shorter ones too.
 
 ghost { from Rattle.limits.specs.TheConstants use MAX_OFFSET };
 ghost { from Rattle.link.specs.Internal.Sections use padded_total };
@@ -13,7 +13,7 @@ ghost { from RattleLemmas.Results use IsOk };
 use crate::layout::Layout;
 use crate::{Error, contents};
 use limits::MAX_OFFSET;
-use object::{Definition, Object, has_near};
+use object::{Definition, Field, Object, has_near};
 
 pub fn check(objects: &[Object], layout: &Layout<'_>) -> Result<(), Error>
     ensures {
@@ -54,6 +54,39 @@ pub fn check_batch(batch: &[Definition]) -> Result<(), Error>
     for definition in batch {
         if has_near(definition.contents().relocations()) {
             return Err(Error::TooFar(definition.declaration().name().clone()));
+        }
+    }
+    Ok(())
+}
+
+/// Checks that each reference reaches its target by the reach of its kind: on arm64 a `Branch26` only
+/// reaches within 128 MiB, a `Cond19` within 1 MiB and an `adrp` within 4 GiB. For x86 objects it
+/// agrees with `check`, but in an image of more than 1 MiB it looks at every relocation.
+pub fn check_each(objects: &[Object], layout: &Layout<'_>) -> Result<(), Error> {
+    let size = layout.sizes().padded_total();
+    // No kind reaches less far than a `Cond19`.
+    if size <= Field::Cond19.reach() {
+        return Ok(());
+    }
+    let batches = contents::batches(objects);
+    for batch in batches.as_slice() {
+        check_batch_within(*batch, size)?;
+    }
+    Ok(())
+}
+
+/// Whether `check_each` passes, so that the code needs no stubs.
+pub fn is_small_for_each(objects: &[Object], layout: &Layout<'_>) -> bool {
+    check_each(objects, layout).is_ok()
+}
+
+/// Checks that the references reach their targets in an image of `size` bytes.
+pub fn check_batch_within(batch: &[Definition], size: u64) -> Result<(), Error> {
+    for definition in batch {
+        for relocation in definition.contents().relocations() {
+            if relocation.field().reach() < size {
+                return Err(Error::TooFar(definition.declaration().name().clone()));
+            }
         }
     }
     Ok(())

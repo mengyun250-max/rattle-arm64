@@ -1,0 +1,90 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! aarch64-macos, threads: sleeping and the number of CPUs, made with libSystem.
+//!
+//! Waiting and waking (std's futex words) and starting a thread are the runtime's, not std's: the
+//! runtime's `wait`, `wake` and `spawn` routines go to `threads.c`, which uses `__ulock_wait2` and
+//! `__ulock_wake` (Darwin has no futex) and `pthread_create`. See P5.3's README for why.
+
+use super::{L_EFAULT, L_EINVAL, get8, put8};
+use crate::sys::darwin;
+
+const L_ESRCH: isize = 3;
+
+unsafe extern "C" {
+    #[partial]
+    #[link_name = "nanosleep"]
+    fn darwin_nanosleep(asked: *const darwin::Timespec, left: *mut darwin::Timespec) -> i32;
+
+    #[partial]
+    fn sysctlbyname(name: *const u8, value: *mut i32, size: *mut usize, new_value: *const u8, new_size: usize) -> i32;
+
+    #[partial]
+    #[link_name = "getpid"]
+    fn darwin_getpid() -> i32;
+}
+
+/// Linux's `nanosleep`: the 16 bytes of a `timespec` to sleep, and where to put what is left if a
+/// signal cuts it short (Darwin's `timespec` is Linux's).
+#[partial]
+pub(crate) fn nanosleep(asked: Option<&[u8]>, left: Option<&mut [u8]>) -> isize {
+    let asked = match asked {
+        Some(it) => it,
+        None => return -L_EFAULT,
+    };
+    if asked.len() < 16 {
+        return -L_EFAULT;
+    }
+    let wanted = darwin::Timespec { seconds: get8(asked, 0) as i64, nanoseconds: get8(asked, 8) as i64 };
+    let mut rest = darwin::Timespec { seconds: 0, nanoseconds: 0 };
+    if unsafe { darwin_nanosleep(&raw const wanted, &raw mut rest) } < 0 {
+        let error = darwin::errno();
+        if error == darwin::EINTR {
+            if let Some(left) = left {
+                if left.len() >= 16 {
+                    put8(left, 0, rest.seconds as u64);
+                    put8(left, 8, rest.nanoseconds as u64);
+                }
+            }
+        }
+        return -(darwin::linux_errno(error) as isize);
+    }
+    0
+}
+
+/// The CPUs that may run threads: `hw.activecpu`, as Rust's std reads it on macOS. Darwin has no
+/// affinity, so every one of them is in the mask.
+#[partial]
+fn active_cpus() -> usize {
+    let mut count: i32 = 0;
+    let mut size: usize = 4;
+    let name = b"hw.activecpu\0";
+    let result = unsafe { sysctlbyname(name.as_ptr(), &raw mut count, &raw mut size, core::ptr::null(), 0) };
+    if result < 0 || count < 1 { 1 } else { count as usize }
+}
+
+/// Linux's `sched_getaffinity` for this process (`process` 0 or its own id): a bit for each active
+/// CPU, in a mask of whole 8-byte words, whose size it answers, as the shim did.
+#[partial]
+pub(crate) fn sched_getaffinity(process: u32, size: u32, mask: &mut [u8]) -> isize {
+    if process != 0 && process as i32 != unsafe { darwin_getpid() } {
+        return -L_ESRCH;
+    }
+    let cpus = active_cpus();
+    let bytes = (cpus + 63) / 64 * 8;
+    if (size as usize) < bytes || size % 8 != 0 || mask.len() < bytes {
+        return -L_EINVAL;
+    }
+    let mut index = 0;
+    while index < bytes {
+        mask[index] = 0;
+        index += 1;
+    }
+    let mut cpu = 0;
+    while cpu < cpus {
+        mask[cpu / 8] |= 1 << (cpu % 8);
+        cpu += 1;
+    }
+    bytes as isize
+}

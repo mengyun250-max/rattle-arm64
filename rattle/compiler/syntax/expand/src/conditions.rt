@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The conditions of `cfg`. The target fixes all but `test`, `debug_assertions` and the features.
+//! Its processor, system and vendor come with the [`Configuration`]; the rest are the same on
+//! each target.
 
 use crate::Error;
 use crate::token::{Tokens, starts_word};
@@ -38,6 +40,11 @@ pub struct Configuration {
     /// What `env!` finds: each name, with its value.
     pub variables: Vec<(String, String)>,
     pub tests_below: Vec<TestBelow>,
+    /// What `target_arch = ".."`, `target_os = ".."` and `target_vendor = ".."` hold for. The
+    /// build's target fixes them.
+    pub target_arch: &'static str,
+    pub target_os: &'static str,
+    pub target_vendor: &'static str,
 }
 
 impl Configuration {
@@ -51,6 +58,10 @@ impl Configuration {
             edition: Configuration::NEWEST_EDITION,
             variables: Vec::new(),
             tests_below: Vec::new(),
+            // Those of `x86_64-linux`, until the build names its target.
+            target_arch: "x86_64",
+            target_os: "linux",
+            target_vendor: "unknown",
         }
     }
 
@@ -145,13 +156,13 @@ fn has_value(configuration: &Configuration, name: &str, value: &str) -> bool {
         "feature" => configuration.has_feature(value),
         "panic" => value == "abort",
         "target_abi" | "target_env" => value.is_empty(),
-        "target_arch" => value == "x86_64",
+        "target_arch" => value == configuration.target_arch,
         "target_endian" => value == "little",
         "target_family" => value == "unix",
         "target_has_atomic" => matches!(value, "8" | "16" | "32" | "64" | "ptr"),
-        "target_os" => value == "linux",
+        "target_os" => value == configuration.target_os,
         "target_pointer_width" => value == "64",
-        "target_vendor" => value == "unknown",
+        "target_vendor" => value == configuration.target_vendor,
         _ => false,
     }
 }

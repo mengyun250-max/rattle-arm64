@@ -10,12 +10,52 @@
 //! | More | Its address, in the next word | A copy on the stack |
 //! | A result of up to 56 bytes | `rax`, `rdx`, `rcx`, `rsi`, `rdi`, `r8` and `r9` | As a larger one, past 16 bytes |
 //! | A larger result | Its address, in `r11` | Its address, as a first argument and in `rax` |
+//!
+//! That is C's column for System V on x86-64. For Apple's arm64 convention, [`crate::aapcs`] gives C's
+//! places, and Rattle's stay as they are: the A64 assembler puts x86's registers on A64 ones.
 
+use crate::aapcs::{self, Assigner, Place, Placement};
 use crate::classes::{Class, Value};
+use base::Name;
 use foreign::{Crossing, Role};
 use layout::{Concrete, Environment, Types};
 use mir::{Generics, Ty};
 
+/// Which C convention an adapter follows: the target's.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Convention {
+    /// System V's for x86-64, on x86_64-linux.
+    SysV,
+    /// Apple's AAPCS64, on aarch64-macos.
+    Apple,
+}
+
+impl Convention {
+    /// For a target as `BuildTarget::name` spells it.
+    pub fn of_target(name: &str) -> Option<Convention> {
+        if name == "x86_64-linux" {
+            Some(Convention::SysV)
+        } else if name == "aarch64-macos" {
+            Some(Convention::Apple)
+        } else {
+            None
+        }
+    }
+
+    /// The name that the system's linker knows a C function by. Mach-O puts `_` before C's own.
+    pub fn linker_name(self, name: &str) -> Name {
+        match self {
+            Convention::SysV => Name::new(name),
+            Convention::Apple => {
+                let mut prefixed = String::from("_");
+                prefixed.push_str(name);
+                Name::from_string(prefixed)
+            }
+        }
+    }
+}
+
+/// Rattle's, and System V's.
 pub const WORD_REGISTERS: u8 = 6;
 
 pub const FLOAT_REGISTERS: u8 = 8;
@@ -29,12 +69,22 @@ pub enum Slot {
     Stack(u64),
 }
 
-/// One word of a value, or the whole of a large one.
+/// One word of a value, or the whole of a large one. For Apple's convention, the bytes of a value that
+/// one of C's places has, within one of Rattle's words: an aggregate of floats has one in each float.
 #[derive(Clone, Copy)]
 pub struct Piece {
     pub(crate) value: Value,
     pub(crate) ours: Slot,
     pub(crate) theirs: Slot,
+    /// Where its bytes start in the value, and how many there are. If the value is large, `ours` has
+    /// the value's address, and these bytes are there.
+    pub(crate) offset: u64,
+    pub(crate) bytes: u64,
+    /// Apple's: C has the address of a copy, which is this far into the frame's copies.
+    pub(crate) copy: Option<u64>,
+    /// Apple's: from C, floats of an aggregate that Rattle has in one word or by address are gathered
+    /// this far into the frame's copies.
+    pub(crate) staged: Option<u64>,
 }
 
 #[derive(Drop)]
@@ -43,11 +93,25 @@ pub struct Plan {
     /// It is empty for a large result.
     pub(crate) results: Pieces,
     pub(crate) returned: Value,
+    pub(crate) convention: Convention,
+    /// Apple's: a large result that C gives back in this many float registers, as an aggregate of
+    /// floats, or else 0.
+    pub(crate) float_result: u8,
+    /// Apple's: the bytes of the frame's copies, which follow the callee's stack arguments.
+    pub(crate) copies: u64,
 }
 
 impl Plan {
     #[partial]
-    pub fn new(types: &mut Types<'_>, crossing: &Crossing) -> Option<Plan> {
+    pub fn new_for(types: &mut Types<'_>, crossing: &Crossing, convention: Convention) -> Option<Plan> {
+        match convention {
+            Convention::SysV => Plan::system_v(types, crossing),
+            Convention::Apple => Plan::apple(types, crossing),
+        }
+    }
+
+    #[partial]
+    fn system_v(types: &mut Types<'_>, crossing: &Crossing) -> Option<Plan> {
         let (parameters, returned) = values(types, crossing)?;
 
         let (mut arguments, mut results) = (Pieces::new(), Pieces::new());
@@ -71,6 +135,69 @@ impl Plan {
             arguments,
             results,
             returned,
+            convention: Convention::SysV,
+            float_result: 0,
+            copies: 0,
+        })
+    }
+
+    /// A `()` parameter marks where the variadic arguments start. A large argument that C has by
+    /// address gets a copy in the frame, and so does an aggregate of floats that C has in more registers
+    /// than Rattle, each at a multiple of 16 bytes.
+    #[partial]
+    fn apple(types: &mut Types<'_>, crossing: &Crossing) -> Option<Plan> {
+        let (parameters, returned) = values(types, crossing)?;
+
+        let (mut arguments, mut results) = (Pieces::new(), Pieces::new());
+        let mut float_result = 0;
+        match aapcs::result(returned.apple()) {
+            Placement::Nothing | Placement::Indirect => {}
+            placement if returned.is_large() => float_result = placement.parts().len() as u8,
+            placement => results.add_apple(returned, placement)?,
+        }
+
+        let (mut assigner, mut copies) = (Assigner::new(), 0u64);
+        for index in 0..parameters.len() {
+            let value = parameters[index];
+            if index == 0 && matches!(crossing.role(), Role::CallOfPointer) {
+                arguments.ours.next_word();
+                continue;
+            }
+            if value.is_unit {
+                assigner.start_variadic();
+                continue;
+            }
+            let (placement, first) = (assigner.argument(value.apple()), arguments.all.len());
+            arguments.add_apple(value, placement)?;
+            let is_copied = matches!(placement, Placement::Copy(_));
+            let is_gathered = match value.apple().kind {
+                aapcs::Kind::Floats { bytes, .. } => value.is_large() || bytes < 8,
+                _ => false,
+            };
+            if (is_copied || is_gathered)
+                && let Some(pieces) = arguments.all.get_mut(first..)
+            {
+                'pieces: for piece in pieces {
+                    if is_copied {
+                        piece.copy = Some(copies);
+                    } else {
+                        piece.staged = Some(copies);
+                    }
+                }
+                copies = aligned(copies.saturating_add(value.size));
+            }
+            if value.starts_slice {
+                arguments.add_apple(Value::word(), assigner.argument(Value::word().apple()))?;
+            }
+        }
+        arguments.theirs.stack = assigner.stack_bytes();
+        Some(Plan {
+            arguments,
+            results,
+            returned,
+            convention: Convention::Apple,
+            float_result,
+            copies,
         })
     }
 }
@@ -155,16 +282,20 @@ impl Pieces {
                 value,
                 ours,
                 theirs,
+                offset: 0,
+                bytes: value.size,
+                copy: None,
+                staged: None,
             });
         }
 
-        self.add_word(value, value.classes.0, on_stack);
+        self.add_word(value, value.classes.0, on_stack, 0);
         if value.size > 8 {
-            self.add_word(value, value.classes.1, on_stack);
+            self.add_word(value, value.classes.1, on_stack, 8);
         }
     }
 
-    fn add_word(&mut self, value: Value, class: Class, on_stack: bool) {
+    fn add_word(&mut self, value: Value, class: Class, on_stack: bool, offset: u64) {
         let ours = if value.is_float {
             self.ours.next_float()
         } else {
@@ -180,7 +311,88 @@ impl Pieces {
             value,
             ours,
             theirs,
+            offset,
+            bytes: 8,
+            copy: None,
+            staged: None,
         });
+    }
+
+    /// Apple's: each of C's places for the value, in the word of Rattle's that holds those bytes, or by
+    /// the address that Rattle passes for a large value.
+    fn add_apple(&mut self, value: Value, placement: Placement) -> Option<()> {
+        match placement {
+            Placement::Nothing => return Some(()),
+            Placement::Indirect => return None,
+            Placement::Copy(place) => {
+                let ours = self.ours.next_word();
+                self.push(value, ours, slot(place), 0, value.size);
+                return Some(());
+            }
+            Placement::Parts { .. } => {}
+        }
+        if value.is_large() {
+            let ours = self.ours.next_word();
+            'parts: for part in placement.parts() {
+                self.push(value, ours, slot(part.place), part.offset, part.bytes);
+            }
+            return Some(());
+        }
+
+        let mut words = [Slot::Word(0); 2];
+        'words: for index in 0..words_of(value.size) {
+            let ours = if value.is_float {
+                self.ours.next_float()
+            } else {
+                self.ours.next_word()
+            };
+            if let Some(word) = words.get_mut(index) {
+                *word = ours;
+            }
+        }
+        'parts: for part in placement.parts() {
+            let end = part.offset.saturating_add(part.bytes);
+            let mut start = part.offset;
+            // A part on the stack can cover both words; one in a register is within one.
+            'split: for _ in 0..2 {
+                if start >= end {
+                    break;
+                }
+                let word_end = (start / 8).saturating_add(1).saturating_mul(8).min(end);
+                let theirs = match slot(part.place) {
+                    Slot::Stack(at) => Slot::Stack(at.saturating_add(start - part.offset)),
+                    other => other,
+                };
+                let ours = *words.get((start / 8) as usize)?;
+                self.push(value, ours, theirs, start, word_end - start);
+                start = word_end;
+            }
+        }
+        Some(())
+    }
+
+    fn push(&mut self, value: Value, ours: Slot, theirs: Slot, offset: u64, bytes: u64) {
+        self.all.push(Piece {
+            value,
+            ours,
+            theirs,
+            offset,
+            bytes,
+            copy: None,
+            staged: None,
+        });
+    }
+}
+
+fn words_of(size: u64) -> usize {
+    if size > 8 { 2 } else { 1 }
+}
+
+fn slot(place: Place) -> Slot {
+    match place {
+        Place::X(index) => Slot::Word(index),
+        Place::V(index) => Slot::Float(index),
+        Place::Stack(offset) => Slot::Stack(offset),
     }
 }
 

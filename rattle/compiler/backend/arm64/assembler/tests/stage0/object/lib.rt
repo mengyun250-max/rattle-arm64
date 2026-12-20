@@ -1,0 +1,73 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! A stand-in for //compiler/backend/object with the names and signatures the assembler uses, for the
+//! front-end check through stage0. Nothing runs it.
+
+#![targets("x86_64-linux")]
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Field {
+    Near,
+    Branch26,
+    Cond19,
+    AdrpAdd,
+    AdrpLdr,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Symbol {
+    pub id: u32,
+}
+
+pub struct Relocation<Target> {
+    offset: u32,
+    field: Field,
+    target: Target,
+}
+
+impl<Target: Copy> Clone for Relocation<Target> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<Target: Copy> Copy for Relocation<Target> {}
+
+impl<Target: Copy> Relocation<Target> {
+    pub fn new(offset: u32, field: Field, target: Target) -> Self {
+        Relocation { offset, field, target }
+    }
+
+    pub fn offset(&self) -> u32 {
+        self.offset
+    }
+
+    pub fn field(&self) -> Field {
+        self.field
+    }
+
+    pub fn target(&self) -> Target {
+        self.target
+    }
+}
+
+#[derive(Drop)]
+pub struct Code {
+    bytes: Vec<u8>,
+    relocations: Vec<Relocation<Symbol>>,
+}
+
+impl Code {
+    pub fn new(bytes: Vec<u8>, relocations: Vec<Relocation<Symbol>>) -> Code {
+        Code { bytes, relocations }
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    pub fn relocations(&self) -> &[Relocation<Symbol>] {
+        &self.relocations
+    }
+}

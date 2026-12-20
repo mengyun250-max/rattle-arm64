@@ -12,11 +12,11 @@ use crate::fs::system::{start_of, to_string, to_unit};
 use crate::fs::{AsPath, FileType, Metadata};
 use crate::io::{self, Errno, Error, message};
 use crate::os::fd::checked;
-use crate::os::linux;
 use crate::path::{PathBuf, RefPath};
 use crate::vec::Vec;
 use crate::sync::Arc;
-use crate::{intrinsics, mem};
+use crate::sys;
+use crate::mem;
 
 pub(super) const O_DIRECTORY: u32 = 0o200000;
 
@@ -86,7 +86,7 @@ impl ReadDir {
     {
         loop {
             if self.next >= self.end {
-                let answer = linux::getdents64(self.directory.descriptor, self.buffer.as_mut_slice(), BUFFER_BYTES);
+                let answer = sys::getdents64(self.directory.descriptor, self.buffer.as_mut_slice(), BUFFER_BYTES);
                 self.end = match checked(answer) {
                     Err(error) if matches!(error.raw_os_error(), Some(REMOVED)) => return Ok(None),
                     outcome => outcome?,
@@ -176,7 +176,7 @@ impl DirEntry {
             return extended::described(answer);
         }
         let mut status = [0; STATUS_BYTES];
-        to_unit(linux::newfstatat(self.directory.descriptor, name.as_slice(), &mut status, AT_SYMLINK_NOFOLLOW))?;
+        to_unit(sys::newfstatat(self.directory.descriptor, name.as_slice(), &mut status, AT_SYMLINK_NOFOLLOW))?;
         Ok(Metadata::of(&status))
     }
 
@@ -266,5 +266,5 @@ fn is_dots(name: &[u8]) -> bool {
 fn close(directory: u32) -> Result<usize, Errno>
     panics_only_if { ⊥ }
 {
-    io::decode(unsafe { intrinsics::close(directory) })
+    io::decode(unsafe { sys::raw::close(directory) })
 }

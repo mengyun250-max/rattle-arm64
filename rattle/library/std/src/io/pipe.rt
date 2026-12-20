@@ -8,9 +8,9 @@ use crate::io::{self, IoSlice, IoSliceMut, Read, Result, Write};
 use crate::os::fd::{
     AsFd, AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd, RawFd, checked, descriptor_impls,
 };
-use crate::os::linux;
 use crate::string::String;
 use crate::vec::Vec;
+use crate::sys;
 
 const O_CLOEXEC: u32 = 0x8_0000;
 
@@ -21,7 +21,7 @@ const O_CLOEXEC: u32 = 0x8_0000;
 #[unconfined]
 pub fn pipe() -> Result<(PipeReader, PipeWriter)> {
     let mut both = [0; 8];
-    checked(linux::pipe2(&mut both, O_CLOEXEC))?;
+    checked(sys::pipe2(&mut both, O_CLOEXEC))?;
 
     let [a, b, c, d, e, f, g, h] = both;
     let reader = OwnedFd { descriptor: u32::from_le_bytes([a, b, c, d]) };

@@ -43,13 +43,14 @@ use crate::generic::needs;
 use crate::refusal::Refusal;
 use crate::scratch::{Buffers, Scratch};
 use crate::signature::Passing;
+use crate::target::emit_pair;
 use crate::thunks::need::{conversion_of, must_instantiate, returning, ways_agree};
 use assembler::Instruction::*;
 use assembler::Register::*;
 use assembler::RelativeOp::{Call, JumpIf};
 use assembler::Source::{Imm, Mem, Reg};
 use assembler::Width::Bits64;
-use assembler::{Address, AluOp, Assembler, Condition, Precision, Register, Xmm};
+use assembler::{Address, AluOp, Assembler, Condition, Instruction, Precision, Register, Xmm};
 use base::ItemId;
 use layout::Layouts;
 use limits::{MAX_OFFSET, MAX_TERMS};
@@ -232,21 +233,8 @@ fn open_frame(asm: &mut Assembler, function: &Function<'_>)
 {
     let bottom = frame_word(10 + 4 * count_parameters(function));
 
-    asm.emit(Store(
-        Bits64,
-        Address {
-            base: Rsp,
-            offset: -8,
-        },
-        Rbp,
-    ));
-    asm.emit(Lea(
-        Rbp,
-        Address {
-            base: Rsp,
-            offset: -8,
-        },
-    ));
+    // `mov [rsp - 8], rbp; lea rbp, [rsp - 8]` on x86; A64 saves x30 as well.
+    emit_pair(asm, Instruction::open_frame());
     asm.emit(Lea(Rsp, bottom));
     asm.emit(Alu(AluOp::Cmp, Rsp, Reg(R15)));
     asm.refer(JumpIf(Condition::Less), Symbol::Runtime(Runtime::Overflow));
@@ -360,20 +348,8 @@ fn leave(asm: &mut Assembler, function: &Function<'_>, way: Returning)
     ensures settles { Settles asm.old asm.new }
 {
     give_result(asm, function, way);
-    asm.emit(Lea(
-        Rsp,
-        Address {
-            base: Rbp,
-            offset: 8,
-        },
-    ));
-    asm.emit(Mov(
-        Rbp,
-        Mem(Address {
-            base: Rbp,
-            offset: 0,
-        }),
-    ));
+    // `lea rsp, [rbp + 8]; mov rbp, [rbp]` on x86; A64 restores x30 as well.
+    emit_pair(asm, Instruction::close_frame());
     asm.emit(Ret);
 }
 

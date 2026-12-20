@@ -1,0 +1,19 @@
+# Copyright 2026 Anthropic PBC
+# SPDX-License-Identifier: Apache-2.0
+
+load("//bazel:rules.bzl", "rattle_library")
+
+# The A64 twin of //compiler/backend/x86/assembler: the same crate name and public API, chosen instead
+# of it for aarch64-macos. Unproved for now: it has no specs, and the arm64 port builds without proofs.
+rattle_library(
+    name = "assembler",
+    proved = False,
+    proves_on_build = False,
+    const_eval = True,
+    deps = [
+        "//compiler/backend/arm64/encode:arm64_encode",
+        "//compiler/backend/object",
+        "//compiler/limits",
+        "//library/std",
+    ],
+)

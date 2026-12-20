@@ -7,7 +7,7 @@ use crate::Refusal;
 use base::ItemId;
 use limits::Limit;
 use std::collections::HashSet;
-use types::{Access, Definition, Head, Item, ItemKind, Items, LangItem, Scalar, Ty};
+use types::{Access, Definition, Head, Implementation, Item, ItemKind, Items, LangItem, Scalar, Ty};
 
 /// A type in an item's table.
 #[derive(Clone, Copy)]
@@ -39,10 +39,19 @@ enum Form<'a> {
 }
 
 /// This reads no fields, since they are resolved after signatures.
+///
+/// A parameter of type `()` marks where the variadic arguments of an import, or of a call through a
+/// pointer, start: Apple's arm64 convention puts them all on the stack. System V's has no use for it,
+/// and C sees no such argument. There is at most one, and a function that C calls has none.
 pub(crate) fn check(items: &Items, item: &Item, function: Ty) -> Result<(), Refusal> {
     let parts = Type::new(item, function).children();
+    let mut may_mark = is_called_in_c(item);
     for index in 1..parts.len() {
         let parameter = Type::new(item, parts[index]);
+        if may_mark && matches!(parameter.head(), Head::Scalar(Scalar::Unit)) {
+            may_mark = false;
+            continue;
+        }
         if !can_cross(items, parameter) && !matches!(parameter.form(items), Form::Slice) {
             return Err(Refusal::Parameter(index.saturating_sub(1)));
         }
@@ -53,6 +62,17 @@ pub(crate) fn check(items: &Items, item: &Item, function: Ty) -> Result<(), Refu
         Head::Scalar(Scalar::Unit) | Head::Never => Ok(()),
         _ if can_cross(items, returned) => Ok(()),
         _ => Err(Refusal::Result),
+    }
+}
+
+/// An import, or a call through a pointer: the function itself is C's.
+fn is_called_in_c(item: &Item) -> bool {
+    match item.kind() {
+        ItemKind::Function(function) => matches!(
+            function.implementation(),
+            Implementation::C(_) | Implementation::Pointed
+        ),
+        _ => false,
     }
 }
 

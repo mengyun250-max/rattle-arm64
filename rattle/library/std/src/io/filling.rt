@@ -4,6 +4,7 @@
 //! Reading straight into a vector's spare room.
 
 use crate::intrinsics;
+use crate::sys;
 use crate::vec::Vec;
 
 /// Returns Linux's answer. The caller reserves the room, and with none this aborts.
@@ -27,7 +28,7 @@ pub(crate) fn read(bytes: &mut Vec<u8>, file: u32) -> isize
 
         let first: *const u8 = intrinsics::retype(buffer);
         let start = intrinsics::with_addr(first, intrinsics::addr(first) + len);
-        let answer = intrinsics::read(file, start, room);
+        let answer = sys::raw::read(file, start, room);
         if answer < 0 {
             intrinsics::store(place, Vec::from_parts(buffer, len, capacity));
             return answer;

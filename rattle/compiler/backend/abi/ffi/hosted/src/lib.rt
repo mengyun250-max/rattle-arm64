@@ -10,12 +10,19 @@
 //!
 //! In a library, foreign code has the `main`, and the object has a constructor that starts Rattle.
 //!
+//! A Mach-O object for arm64 macOS (aarch64-macos) has neither the import table nor the join: `ld`
+//! links the program's object itself, with the foreign code and libSystem. Its foreign functions are
+//! undefined `_name` symbols, [`mach_exports`] defines each export by its C name, and the
+//! runtime is to be [`runtime`] made from the macOS standalone one: the CLI refuses such a program
+//! until codegen and the Mach-O writer do that part. So `imports`, [`Image`] and the ELF modules
+//! (`elf`, `image`, `program`, `symbols`, `table`) serve x86-64 Linux only.
+//!
 //! Editing Rattle code reruns the system's linker only if those names change. To strip an
 //! executable, strip its image: `strip` moves the joined file's segments, and it then crashes.
 //!
 //! This crate has no spec, and the theorem about executables doesn't cover what it makes.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 #![total]
 
 mod boundary;
@@ -30,7 +37,7 @@ mod table;
 use base::Name;
 pub use boundary::{Boundary, ExportError};
 pub use image::Image;
-pub use routines::{entry, library_runtime, runtime};
+pub use routines::{entry, library_runtime, mach_exports, runtime};
 pub use table::imports;
 
 #[derive(Debug, Drop)]

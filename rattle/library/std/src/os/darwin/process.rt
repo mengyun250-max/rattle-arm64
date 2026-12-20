@@ -1,0 +1,543 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Starting other programs on macOS, with `posix_spawn`, and waiting for them: a subset of Rust's
+//! `std::process::Command`, `Child`, `Stdio`, `ExitStatus` and `Output`, with the same names and meanings.
+//!
+//! Linux's std has none of this yet (it has no libc, so it would need clone and execve), which is why it is
+//! here, in `std::os::darwin`, and not in `std::process`.
+//!
+//! How a child starts, as Rust's std does it on macOS:
+//! - `posix_spawnp`, which searches `PATH` for a program name without a `/`;
+//! - POSIX_SPAWN_CLOEXEC_DEFAULT: the child gets only its three standard descriptors, whatever else is open;
+//! - SIGPIPE back to its default (the runtime ignores it in this process), and an empty signal mask (a
+//!   `std::signal::Signals` blocks some here);
+//! - a working directory with `posix_spawn_file_actions_addchdir_np` (macOS 10.15 and later).
+
+use core::lang::rust::native::{Eq, PartialEq};
+use crate::ffi::OsString;
+use crate::fmt::Debug;
+use crate::io::{self, Error, PipeReader, PipeWriter, Read, message};
+use crate::os::fd::OwnedFd;
+use crate::slice::ToVec;
+use crate::sys::darwin;
+use crate::vec::Vec;
+
+/// A child's standard input, which this process writes.
+pub type ChildStdin = PipeWriter;
+/// A child's standard output, which this process reads.
+pub type ChildStdout = PipeReader;
+/// A child's standard error, which this process reads.
+pub type ChildStderr = PipeReader;
+
+const O_RDONLY: i32 = 0;
+const O_WRONLY: i32 = 1;
+const F_SETFD: i32 = 2;
+const FD_CLOEXEC: i32 = 1;
+const SIGPIPE: u32 = 13;
+const SIGKILL: i32 = 9;
+const WNOHANG: i32 = 1;
+const POSIX_SPAWN_SETSIGDEF: i16 = 0x4;
+const POSIX_SPAWN_SETSIGMASK: i16 = 0x8;
+const POSIX_SPAWN_CLOEXEC_DEFAULT: i16 = 0x4000;
+
+unsafe extern "C" {
+    #[partial]
+    fn posix_spawnp(child: *mut i32, file: *const u8, actions: *const usize, attributes: *const usize, arguments: *const *const u8, environment: *const *const u8) -> i32;
+
+    #[partial]
+    fn posix_spawn_file_actions_init(actions: *mut usize) -> i32;
+
+    #[partial]
+    fn posix_spawn_file_actions_destroy(actions: *mut usize) -> i32;
+
+    #[partial]
+    fn posix_spawn_file_actions_adddup2(actions: *mut usize, file: i32, to: i32) -> i32;
+
+    #[partial]
+    fn posix_spawn_file_actions_addinherit_np(actions: *mut usize, file: i32) -> i32;
+
+    #[partial]
+    fn posix_spawn_file_actions_addopen(actions: *mut usize, file: i32, path: *const u8, flags: i32, mode: u32) -> i32;
+
+    #[partial]
+    fn posix_spawn_file_actions_addchdir_np(actions: *mut usize, path: *const u8) -> i32;
+
+    #[partial]
+    fn posix_spawnattr_init(attributes: *mut usize) -> i32;
+
+    #[partial]
+    fn posix_spawnattr_destroy(attributes: *mut usize) -> i32;
+
+    #[partial]
+    fn posix_spawnattr_setflags(attributes: *mut usize, flags: i16) -> i32;
+
+    #[partial]
+    fn posix_spawnattr_setsigdefault(attributes: *mut usize, set: *const u32) -> i32;
+
+    #[partial]
+    fn posix_spawnattr_setsigmask(attributes: *mut usize, set: *const u32) -> i32;
+
+    #[partial]
+    fn waitpid(child: i32, status: *mut i32, options: i32) -> i32;
+
+    #[partial]
+    fn kill(process: i32, signal: i32) -> i32;
+
+    #[partial]
+    fn pipe(both: *mut i32) -> i32;
+}
+
+/// What a child's standard descriptor is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Kind {
+    Inherit,
+    Piped,
+    Null,
+}
+
+/// What to give a child as one of its standard descriptors.
+#[derive(Debug, Drop)]
+pub struct Stdio(Kind);
+
+impl Stdio {
+    /// This process's own.
+    pub fn inherit() -> Stdio {
+        Stdio(Kind::Inherit)
+    }
+
+    /// A new pipe, whose other end the `Child` holds.
+    pub fn piped() -> Stdio {
+        Stdio(Kind::Piped)
+    }
+
+    /// `/dev/null`.
+    pub fn null() -> Stdio {
+        Stdio(Kind::Null)
+    }
+}
+
+/// How a child ended: `waitpid`'s status.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ExitStatus(i32);
+
+impl ExitStatus {
+    /// It exited with 0.
+    pub fn success(&self) -> bool {
+        self.0 == 0
+    }
+
+    /// The status it exited with, unless a signal ended it.
+    pub fn code(&self) -> Option<i32> {
+        if self.0 & 0x7f == 0 { Some((self.0 >> 8) & 0xff) } else { None }
+    }
+
+    /// The signal that ended it, as Darwin numbers it.
+    pub fn signal(&self) -> Option<i32> {
+        let number = self.0 & 0x7f;
+        if number != 0 && number != 0x7f { Some(number) } else { None }
+    }
+
+    /// `waitpid`'s own number.
+    pub fn into_raw(self) -> i32 {
+        self.0
+    }
+}
+
+/// What `Command::output` and `Child::wait_with_output` collect.
+#[derive(Debug, Drop)]
+pub struct Output {
+    pub status: ExitStatus,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+}
+
+/// A program to start, with its arguments, its environment, its working directory and its standard
+/// descriptors.
+pub struct Command {
+    /// Each with its zero: the program, then the arguments after it.
+    arguments: Vec<Vec<u8>>,
+    /// Changes to this process's environment, in order: a name and a value, or `None` to remove it.
+    changes: Vec<(Vec<u8>, Option<Vec<u8>>)>,
+    is_cleared: bool,
+    directory: Option<Vec<u8>>,
+    stdin: Option<Kind>,
+    stdout: Option<Kind>,
+    stderr: Option<Kind>,
+}
+
+impl Drop for Command {
+    #[partial]
+    #[never_panics]
+    fn drop(&mut self);
+}
+
+/// The text and its zero.
+#[partial]
+fn terminated(text: &[u8]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(text.len() + 1);
+    bytes.extend_from_slice(text);
+    bytes.push(0);
+    bytes
+}
+
+/// A started child, and this process's ends of its pipes.
+pub struct Child {
+    id: i32,
+    status: Option<ExitStatus>,
+    pub stdin: Option<ChildStdin>,
+    pub stdout: Option<ChildStdout>,
+    pub stderr: Option<ChildStderr>,
+}
+
+impl Drop for Child {
+    #[partial]
+    #[never_panics]
+    #[unconfined]
+    fn drop(&mut self);
+}
+
+impl Command {
+    /// `program` is a path, or a name to look for in `PATH`.
+    #[partial]
+    pub fn new(program: &str) -> Command {
+        let mut arguments = Vec::new();
+        arguments.push(terminated(program.as_bytes()));
+        Command { arguments, changes: Vec::new(), is_cleared: false, directory: None, stdin: None, stdout: None, stderr: None }
+    }
+
+    #[partial]
+    pub fn arg(&mut self, argument: &str) -> &mut Command {
+        self.arguments.push(terminated(argument.as_bytes()));
+        self
+    }
+
+    #[partial]
+    pub fn args(&mut self, arguments: &[&str]) -> &mut Command {
+        for argument in arguments {
+            self.arguments.push(terminated(argument.as_bytes()));
+        }
+        self
+    }
+
+    #[partial]
+    pub fn env(&mut self, name: &str, value: &str) -> &mut Command {
+        self.changes.push((name.as_bytes().to_vec(), Some(value.as_bytes().to_vec())));
+        self
+    }
+
+    #[partial]
+    pub fn env_remove(&mut self, name: &str) -> &mut Command {
+        self.changes.push((name.as_bytes().to_vec(), None));
+        self
+    }
+
+    /// The child starts with no environment but what `env` adds.
+    #[partial]
+    pub fn env_clear(&mut self) -> &mut Command {
+        self.is_cleared = true;
+        self.changes = Vec::new();
+        self
+    }
+
+    #[partial]
+    pub fn current_dir(&mut self, directory: &str) -> &mut Command {
+        self.directory = Some(terminated(directory.as_bytes()));
+        self
+    }
+
+    pub fn stdin(&mut self, how: Stdio) -> &mut Command {
+        self.stdin = Some(how.0);
+        self
+    }
+
+    pub fn stdout(&mut self, how: Stdio) -> &mut Command {
+        self.stdout = Some(how.0);
+        self
+    }
+
+    pub fn stderr(&mut self, how: Stdio) -> &mut Command {
+        self.stderr = Some(how.0);
+        self
+    }
+
+    /// Starts it. Each descriptor that wasn't set is this process's own.
+    #[partial]
+    #[unconfined]
+    pub fn spawn(&mut self) -> io::Result<Child> {
+        let kinds = [
+            self.stdin.unwrap_or(Kind::Inherit),
+            self.stdout.unwrap_or(Kind::Inherit),
+            self.stderr.unwrap_or(Kind::Inherit),
+        ];
+        self.start(kinds)
+    }
+
+    /// Starts it with piped output and error (and, unless set, a null input), and collects both.
+    #[partial]
+    #[unconfined]
+    pub fn output(&mut self) -> io::Result<Output> {
+        let kinds = [self.stdin.unwrap_or(Kind::Null), Kind::Piped, Kind::Piped];
+        self.start(kinds)?.wait_with_output()
+    }
+
+    /// Starts it and waits for it to end.
+    #[partial]
+    #[unconfined]
+    pub fn status(&mut self) -> io::Result<ExitStatus> {
+        let kinds = [
+            self.stdin.unwrap_or(Kind::Inherit),
+            self.stdout.unwrap_or(Kind::Inherit),
+            self.stderr.unwrap_or(Kind::Inherit),
+        ];
+        let mut child = self.start(kinds)?;
+        child.stdin = None;
+        child.wait()
+    }
+
+    /// The environment strings, each `NAME=value` with its zero.
+    #[partial]
+    #[unconfined]
+    fn environment(&self) -> Vec<Vec<u8>> {
+        let mut all: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+        if !self.is_cleared {
+            for (name, value) in crate::env::vars_os() {
+                all.push((OsString::into_encoded_bytes(name), OsString::into_encoded_bytes(value)));
+            }
+        }
+        for (name, value) in self.changes.iter() {
+            let mut index = 0;
+            while index < all.len() {
+                if all[index].0 == *name {
+                    all.remove(index);
+                } else {
+                    index += 1;
+                }
+            }
+            if let Some(value) = value {
+                all.push((name.clone(), value.clone()));
+            }
+        }
+        let mut strings = Vec::with_capacity(all.len());
+        for (name, value) in all {
+            let mut text = name;
+            text.push(b'=');
+            text.extend_from_slice(&value);
+            text.push(0);
+            strings.push(text);
+        }
+        strings
+    }
+
+    #[partial]
+    #[unconfined]
+    fn start(&mut self, kinds: [Kind; 3]) -> io::Result<Child> {
+        // This process's ends (to keep) and the child's (to close here once it has started), per descriptor.
+        let mut ours: [i32; 3] = [-1, -1, -1];
+        let mut theirs: [i32; 3] = [-1, -1, -1];
+        let mut index = 0;
+        while index < 3 {
+            if kinds[index] == Kind::Piped {
+                let mut both: [i32; 2] = [-1, -1];
+                if unsafe { pipe(both.as_mut_ptr()) } < 0 {
+                    let error = last_error();
+                    close_all(&ours, &theirs);
+                    return Err(error);
+                }
+                unsafe { darwin::fcntl_set(both[0], F_SETFD, (), FD_CLOEXEC) };
+                unsafe { darwin::fcntl_set(both[1], F_SETFD, (), FD_CLOEXEC) };
+                // The child reads its input from the read end, and writes the others to the write end.
+                if index == 0 {
+                    theirs[0] = both[0];
+                    ours[0] = both[1];
+                } else {
+                    theirs[index] = both[1];
+                    ours[index] = both[0];
+                }
+            }
+            index += 1;
+        }
+
+        let mut arguments: Vec<*const u8> = Vec::with_capacity(self.arguments.len() + 1);
+        for argument in self.arguments.iter() {
+            arguments.push(argument.as_ptr());
+        }
+        arguments.push(core::ptr::null());
+        let strings = self.environment();
+        let mut environment: Vec<*const u8> = Vec::with_capacity(strings.len() + 1);
+        for text in strings.iter() {
+            environment.push(text.as_ptr());
+        }
+        environment.push(core::ptr::null());
+
+        let mut actions: usize = 0;
+        let mut attributes: usize = 0;
+        let mut failure = unsafe { posix_spawn_file_actions_init(&raw mut actions) };
+        if failure == 0 {
+            failure = unsafe { posix_spawnattr_init(&raw mut attributes) };
+            if failure != 0 {
+                unsafe { posix_spawn_file_actions_destroy(&raw mut actions) };
+            }
+        }
+        if failure != 0 {
+            close_all(&ours, &theirs);
+            return Err(Error::from_raw_os_error(darwin::linux_errno(failure) as i32));
+        }
+
+        let null = b"/dev/null\0";
+        let mut index = 0;
+        while index < 3 && failure == 0 {
+            let to = index as i32;
+            failure = match kinds[index] {
+                Kind::Inherit => unsafe { posix_spawn_file_actions_addinherit_np(&raw mut actions, to) },
+                Kind::Piped => unsafe { posix_spawn_file_actions_adddup2(&raw mut actions, theirs[index], to) },
+                Kind::Null => {
+                    let flags = if index == 0 { O_RDONLY } else { O_WRONLY };
+                    unsafe { posix_spawn_file_actions_addopen(&raw mut actions, to, null.as_ptr(), flags, 0) }
+                }
+            };
+            index += 1;
+        }
+        if failure == 0 {
+            if let Some(directory) = &self.directory {
+                failure = unsafe { posix_spawn_file_actions_addchdir_np(&raw mut actions, directory.as_ptr()) };
+            }
+        }
+        let pipe_signal: u32 = 1 << (SIGPIPE - 1);
+        let no_signals: u32 = 0;
+        if failure == 0 {
+            failure = unsafe { posix_spawnattr_setsigdefault(&raw mut attributes, &raw const pipe_signal) };
+        }
+        if failure == 0 {
+            failure = unsafe { posix_spawnattr_setsigmask(&raw mut attributes, &raw const no_signals) };
+        }
+        if failure == 0 {
+            let flags = POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK;
+            failure = unsafe { posix_spawnattr_setflags(&raw mut attributes, flags) };
+        }
+        let mut id: i32 = 0;
+        if failure == 0 {
+            failure = unsafe {
+                posix_spawnp(&raw mut id, self.arguments[0].as_ptr(), &raw const actions, &raw const attributes, arguments.as_ptr(), environment.as_ptr())
+            };
+        }
+        unsafe { posix_spawn_file_actions_destroy(&raw mut actions) };
+        unsafe { posix_spawnattr_destroy(&raw mut attributes) };
+
+        // The child's ends are its own now, or of no one.
+        let mut index = 0;
+        while index < 3 {
+            if theirs[index] >= 0 {
+                unsafe { darwin::close(theirs[index]) };
+            }
+            index += 1;
+        }
+        if failure != 0 {
+            close_all(&ours, &[-1, -1, -1]);
+            return Err(Error::from_raw_os_error(darwin::linux_errno(failure) as i32));
+        }
+        let stdin = if ours[0] >= 0 { Some(PipeWriter::from(OwnedFd { descriptor: ours[0] as u32 })) } else { None };
+        let stdout = if ours[1] >= 0 { Some(PipeReader::from(OwnedFd { descriptor: ours[1] as u32 })) } else { None };
+        let stderr = if ours[2] >= 0 { Some(PipeReader::from(OwnedFd { descriptor: ours[2] as u32 })) } else { None };
+        Ok(Child { id, status: None, stdin, stdout, stderr })
+    }
+}
+
+#[partial]
+fn close_all(ours: &[i32; 3], theirs: &[i32; 3]) {
+    let mut index = 0;
+    while index < 3 {
+        if ours[index] >= 0 {
+            unsafe { darwin::close(ours[index]) };
+        }
+        if theirs[index] >= 0 {
+            unsafe { darwin::close(theirs[index]) };
+        }
+        index += 1;
+    }
+}
+
+/// This thread's errno as an error, with Linux's number, as std's errors have.
+#[partial]
+fn last_error() -> Error {
+    Error::from_raw_os_error(darwin::linux_errno(darwin::errno()) as i32)
+}
+
+impl Child {
+    /// Its process id.
+    pub fn id(&self) -> u32 {
+        self.id as u32
+    }
+
+    /// Waits for it to end. Its input is closed first, so that a child that reads to the end can end.
+    #[partial]
+    #[unconfined]
+    pub fn wait(&mut self) -> io::Result<ExitStatus> {
+        self.stdin = None;
+        if let Some(status) = self.status {
+            return Ok(status);
+        }
+        let mut status: i32 = 0;
+        loop {
+            if unsafe { waitpid(self.id, &raw mut status, 0) } >= 0 {
+                break;
+            }
+            if darwin::errno() != darwin::EINTR {
+                return Err(last_error());
+            }
+        }
+        self.status = Some(ExitStatus(status));
+        Ok(ExitStatus(status))
+    }
+
+    /// How it ended, if it has.
+    #[partial]
+    #[unconfined]
+    pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        if let Some(status) = self.status {
+            return Ok(Some(status));
+        }
+        let mut status: i32 = 0;
+        let got = unsafe { waitpid(self.id, &raw mut status, WNOHANG) };
+        if got < 0 {
+            return Err(last_error());
+        }
+        if got == 0 {
+            return Ok(None);
+        }
+        self.status = Some(ExitStatus(status));
+        Ok(Some(ExitStatus(status)))
+    }
+
+    /// Ends it with SIGKILL, unless it has been waited for.
+    #[partial]
+    #[unconfined]
+    pub fn kill(&mut self) -> io::Result<()> {
+        if self.status.is_some() {
+            return Err(Error::with_message(message!(InvalidInput, "invalid argument: can't kill an exited process")));
+        }
+        if unsafe { kill(self.id, SIGKILL) } < 0 {
+            return Err(last_error());
+        }
+        Ok(())
+    }
+
+    /// Closes its input, reads its output and its error to their ends, and waits for it. The two are read one
+    /// after the other: a child that fills the error pipe while this reads its output waits until the output
+    /// ends.
+    #[partial]
+    #[unconfined]
+    pub fn wait_with_output(mut self) -> io::Result<Output> {
+        self.stdin = None;
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        if let Some(mut out) = self.stdout.take() {
+            out.read_to_end(&mut stdout)?;
+        }
+        if let Some(mut error) = self.stderr.take() {
+            error.read_to_end(&mut stderr)?;
+        }
+        let status = self.wait()?;
+        Ok(Output { status, stdout, stderr })
+    }
+}

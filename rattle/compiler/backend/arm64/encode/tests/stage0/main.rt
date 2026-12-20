@@ -1,0 +1,1051 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! The encoder's golden words, as clang assembled them, and its properties: all 5,334 bitmask patterns,
+//! 100,000 constants through `imm::materialize` (run on a model of MOVZ, MOVN, MOVK and ORR), and the
+//! offset forms over ±2^31. It needs only core, so it can be built by stage0. It exits with 42 when all
+//! hold, and otherwise with the number of the first group that failed.
+//!
+//! Generated from the C reference's table by scratch gen_app.py; the words are clang's.
+
+use arm64_encode::branch::{Barrier, Jump, Trap};
+use arm64_encode::data::{Arith, Bitfield, Logic, OneSource, Select, ThreeSource, TwoSource, Wide};
+use arm64_encode::float::{Convert, FloatOne, FloatThree, FloatTwo};
+use arm64_encode::imm::Offset;
+use arm64_encode::memory::{Access, Atomic, Bytes, Index, Literal, PairIndex};
+use arm64_encode::{Cond, Extend, Float, SP, Shift, Size, ZR, branch, data, float, imm, memory};
+
+fn check(bad: &mut u32, got: u32, want: u32) {
+    if got != want {
+        *bad += 1;
+    }
+}
+
+fn some(field: Option<u32>) -> u32 {
+    match field {
+        Some(it) => it,
+        None => 0xFFFF_FFFF,
+    }
+}
+
+fn ar(value: u64) -> u32 {
+    some(imm::arith(value))
+}
+
+fn bm(value: u64, s: Size) -> u32 {
+    some(imm::bitmask(value, s))
+}
+
+fn b26(offset: i64) -> u32 {
+    some(imm::branch26(offset))
+}
+
+fn b19(offset: i64) -> u32 {
+    some(imm::branch19(offset))
+}
+
+fn b14(offset: i64) -> u32 {
+    some(imm::branch14(offset))
+}
+
+fn ad(offset: i64) -> u32 {
+    some(imm::adr(offset))
+}
+
+fn i9(offset: i64) -> u32 {
+    imm::signed_field(offset, 9)
+}
+
+fn p7(offset: i64, b: Bytes) -> u32 {
+    some(imm::pair(offset, b))
+}
+
+fn f8(bits: u64) -> u32 {
+    some(imm::float8(bits))
+}
+
+
+fn golden_0() -> u32 {
+    let mut bad = 0;
+    // add x0, x1, #42
+    check(&mut bad, data::arith_imm(Size::X, Arith::Add, 0, 1, ar(42)), 0x9100A820);
+    // sub w2, w3, #1, lsl #12
+    check(&mut bad, data::arith_imm(Size::W, Arith::Sub, 2, 3, ar(0x1000)), 0x51400462);
+    // adds x4, x5, #4095
+    check(&mut bad, data::arith_imm(Size::X, Arith::Adds, 4, 5, ar(4095)), 0xB13FFCA4);
+    // subs xzr, x6, #7
+    check(&mut bad, data::arith_imm(Size::X, Arith::Subs, ZR, 6, ar(7)), 0xF1001CDF);
+    // cmp w6, #4095, lsl #12
+    check(&mut bad, data::arith_imm(Size::W, Arith::Subs, ZR, 6, ar(0xFFF000)), 0x717FFCDF);
+    // add sp, sp, #16
+    check(&mut bad, data::arith_imm(Size::X, Arith::Add, SP, SP, ar(16)), 0x910043FF);
+    // sub sp, sp, #16, lsl #12
+    check(&mut bad, data::arith_imm(Size::X, Arith::Sub, SP, SP, ar(0x10000)), 0xD14043FF);
+    // mov x29, sp
+    check(&mut bad, data::mov_sp(Size::X, 29, SP), 0x910003FD);
+    // mov sp, x29
+    check(&mut bad, data::mov_sp(Size::X, SP, 29), 0x910003BF);
+    // and x0, x1, #0xff
+    check(&mut bad, data::logic_imm(Size::X, Logic::And, 0, 1, bm(0xFF, Size::X)), 0x92401C20);
+    // orr w2, wzr, #0x0f0f0f0f
+    check(&mut bad, data::logic_imm(Size::W, Logic::Orr, 2, ZR, bm(0x0F0F0F0F, Size::W)), 0x3200CFE2);
+    // eor x3, x4, #0x5555555555555555
+    check(&mut bad, data::logic_imm(Size::X, Logic::Eor, 3, 4, bm(0x5555555555555555, Size::X)), 0xD200F083);
+    // ands xzr, x5, #0x8000000000000000
+    check(&mut bad, data::logic_imm(Size::X, Logic::Ands, ZR, 5, bm(0x8000000000000000, Size::X)), 0xF24100BF);
+    // orr sp, xzr, #0xfffffffffffffff0
+    check(&mut bad, data::logic_imm(Size::X, Logic::Orr, SP, ZR, bm(0xFFFFFFFFFFFFFFF0, Size::X)), 0xB27CEFFF);
+    // and wsp, w7, #0xfffffffe
+    check(&mut bad, data::logic_imm(Size::W, Logic::And, SP, 7, bm(0xFFFFFFFE, Size::W)), 0x121F78FF);
+    // movz x0, #0x1234, lsl #48
+    check(&mut bad, data::move_wide(Size::X, Wide::Movz, 0, 3, 0x1234), 0xD2E24680);
+    // movn w1, #0
+    check(&mut bad, data::move_wide(Size::W, Wide::Movn, 1, 0, 0), 0x12800001);
+    // movk x2, #0xbeef, lsl #16
+    check(&mut bad, data::move_wide(Size::X, Wide::Movk, 2, 1, 0xBEEF), 0xF2B7DDE2);
+    // movz w3, #0xffff, lsl #16
+    check(&mut bad, data::move_wide(Size::W, Wide::Movz, 3, 1, 0xFFFF), 0x52BFFFE3);
+    // movn x4, #0x8000, lsl #32
+    check(&mut bad, data::move_wide(Size::X, Wide::Movn, 4, 2, 0x8000), 0x92D00004);
+    // movk w30, #1
+    check(&mut bad, data::move_wide(Size::W, Wide::Movk, 30, 0, 1), 0x7280003E);
+    // sbfm x0, x1, #3, #7
+    check(&mut bad, data::bitfield(Size::X, Bitfield::Sbfm, 0, 1, 3, 7), 0x93431C20);
+    // bfm w2, w3, #4, #2
+    check(&mut bad, data::bitfield(Size::W, Bitfield::Bfm, 2, 3, 4, 2), 0x33040862);
+    // ubfm x4, x5, #60, #59
+    check(&mut bad, data::bitfield(Size::X, Bitfield::Ubfm, 4, 5, 60, 59), 0xD37CECA4);
+    // extr x0, x1, x2, #13
+    check(&mut bad, data::extr(Size::X, 0, 1, 2, 13), 0x93C23420);
+    // extr w3, w4, w5, #31
+    check(&mut bad, data::extr(Size::W, 3, 4, 5, 31), 0x13857C83);
+    // lsl x0, x1, #3
+    check(&mut bad, data::lsl_imm(Size::X, 0, 1, 3), 0xD37DF020);
+    // lsl w2, w3, #31
+    check(&mut bad, data::lsl_imm(Size::W, 2, 3, 31), 0x53010062);
+    // lsl x4, x5, #0
+    check(&mut bad, data::lsl_imm(Size::X, 4, 5, 0), 0xD340FCA4);
+    // lsl x4, x5, #63
+    check(&mut bad, data::lsl_imm(Size::X, 4, 5, 63), 0xD34100A4);
+    bad
+}
+
+fn golden_1() -> u32 {
+    let mut bad = 0;
+    // lsr x6, x7, #63
+    check(&mut bad, data::lsr_imm(Size::X, 6, 7, 63), 0xD37FFCE6);
+    // lsr w8, w9, #1
+    check(&mut bad, data::lsr_imm(Size::W, 8, 9, 1), 0x53017D28);
+    // asr x10, x11, #32
+    check(&mut bad, data::asr_imm(Size::X, 10, 11, 32), 0x9360FD6A);
+    // asr w12, w13, #7
+    check(&mut bad, data::asr_imm(Size::W, 12, 13, 7), 0x13077DAC);
+    // ror x6, x7, #17
+    check(&mut bad, data::ror_imm(Size::X, 6, 7, 17), 0x93C744E6);
+    // ror w8, w9, #5
+    check(&mut bad, data::ror_imm(Size::W, 8, 9, 5), 0x13891528);
+    // ubfx x0, x1, #8, #16
+    check(&mut bad, data::ubfx(Size::X, 0, 1, 8, 16), 0xD3485C20);
+    // sxtb w2, w3
+    check(&mut bad, data::sbfx(Size::W, 2, 3, 0, 8), 0x13001C62);
+    // sxtw x0, w1
+    check(&mut bad, data::sbfx(Size::X, 0, 1, 0, 32), 0x93407C20);
+    // sxth x0, w1
+    check(&mut bad, data::sbfx(Size::X, 0, 1, 0, 16), 0x93403C20);
+    // uxtb w0, w1
+    check(&mut bad, data::ubfx(Size::W, 0, 1, 0, 8), 0x53001C20);
+    // uxth w0, w1
+    check(&mut bad, data::ubfx(Size::W, 0, 1, 0, 16), 0x53003C20);
+    // sbfx x4, x5, #60, #4
+    check(&mut bad, data::sbfx(Size::X, 4, 5, 60, 4), 0x937CFCA4);
+    // bfi x0, x1, #40, #8
+    check(&mut bad, data::bfi(Size::X, 0, 1, 40, 8), 0xB3581C20);
+    // bfxil w2, w3, #0, #1
+    check(&mut bad, data::bfi(Size::W, 2, 3, 0, 1), 0x33000062);
+    // bfi w2, w3, #31, #1
+    check(&mut bad, data::bfi(Size::W, 2, 3, 31, 1), 0x33010062);
+    // adr x0, . + 8
+    check(&mut bad, data::adr(0, ad(8)), 0x10000040);
+    // adr x1, . - 4
+    check(&mut bad, data::adr(1, ad(-4)), 0x10FFFFE1);
+    // adr x2, . + 1048575
+    check(&mut bad, data::adr(2, ad(1048575)), 0x707FFFE2);
+    // adr x3, . - 1048576
+    check(&mut bad, data::adr(3, ad(-1048576)), 0x10800003);
+    // and x0, x1, x2
+    check(&mut bad, data::logic_reg(Size::X, Logic::And, false, 0, 1, 2, Shift::Lsl, 0), 0x8A020020);
+    // bic w3, w4, w5, lsl #3
+    check(&mut bad, data::logic_reg(Size::W, Logic::And, true, 3, 4, 5, Shift::Lsl, 3), 0x0A250C83);
+    // orr x6, x7, x8, lsr #10
+    check(&mut bad, data::logic_reg(Size::X, Logic::Orr, false, 6, 7, 8, Shift::Lsr, 10), 0xAA4828E6);
+    // orn w9, w10, w11, asr #31
+    check(&mut bad, data::logic_reg(Size::W, Logic::Orr, true, 9, 10, 11, Shift::Asr, 31), 0x2AAB7D49);
+    // eor x12, x13, x14, ror #63
+    check(&mut bad, data::logic_reg(Size::X, Logic::Eor, false, 12, 13, 14, Shift::Ror, 63), 0xCACEFDAC);
+    // eon x0, x1, x2
+    check(&mut bad, data::logic_reg(Size::X, Logic::Eor, true, 0, 1, 2, Shift::Lsl, 0), 0xCA220020);
+    // ands w3, w4, w5
+    check(&mut bad, data::logic_reg(Size::W, Logic::Ands, false, 3, 4, 5, Shift::Lsl, 0), 0x6A050083);
+    // bics x6, x7, x8, lsl #1
+    check(&mut bad, data::logic_reg(Size::X, Logic::Ands, true, 6, 7, 8, Shift::Lsl, 1), 0xEA2804E6);
+    // mvn x9, x10
+    check(&mut bad, data::logic_reg(Size::X, Logic::Orr, true, 9, ZR, 10, Shift::Lsl, 0), 0xAA2A03E9);
+    // tst x1, x2
+    check(&mut bad, data::logic_reg(Size::X, Logic::Ands, false, ZR, 1, 2, Shift::Lsl, 0), 0xEA02003F);
+    bad
+}
+
+fn golden_2() -> u32 {
+    let mut bad = 0;
+    // mov x0, x1
+    check(&mut bad, data::mov_reg(Size::X, 0, 1), 0xAA0103E0);
+    // mov w2, w3
+    check(&mut bad, data::mov_reg(Size::W, 2, 3), 0x2A0303E2);
+    // add x0, x1, x2
+    check(&mut bad, data::arith_reg(Size::X, Arith::Add, 0, 1, 2, Shift::Lsl, 0), 0x8B020020);
+    // sub w3, w4, w5, lsl #31
+    check(&mut bad, data::arith_reg(Size::W, Arith::Sub, 3, 4, 5, Shift::Lsl, 31), 0x4B057C83);
+    // adds x6, x7, x8, lsr #1
+    check(&mut bad, data::arith_reg(Size::X, Arith::Adds, 6, 7, 8, Shift::Lsr, 1), 0xAB4804E6);
+    // subs w9, w10, w11, asr #2
+    check(&mut bad, data::arith_reg(Size::W, Arith::Subs, 9, 10, 11, Shift::Asr, 2), 0x6B8B0949);
+    // neg x0, x1
+    check(&mut bad, data::arith_reg(Size::X, Arith::Sub, 0, ZR, 1, Shift::Lsl, 0), 0xCB0103E0);
+    // cmp x1, x2
+    check(&mut bad, data::cmp_reg(Size::X, 1, 2), 0xEB02003F);
+    // cmp w3, w4
+    check(&mut bad, data::cmp_reg(Size::W, 3, 4), 0x6B04007F);
+    // add x0, sp, w1, uxtw
+    check(&mut bad, data::arith_ext(Size::X, Arith::Add, 0, SP, 1, Extend::Uxtw, 0), 0x8B2143E0);
+    // add x2, x3, w4, sxtw #2
+    check(&mut bad, data::arith_ext(Size::X, Arith::Add, 2, 3, 4, Extend::Sxtw, 2), 0x8B24C862);
+    // sub sp, sp, x5, uxtx
+    check(&mut bad, data::arith_ext(Size::X, Arith::Sub, SP, SP, 5, Extend::Uxtx, 0), 0xCB2563FF);
+    // adds x6, x7, w8, uxtb #1
+    check(&mut bad, data::arith_ext(Size::X, Arith::Adds, 6, 7, 8, Extend::Uxtb, 1), 0xAB2804E6);
+    // subs w9, w10, w11, sxth #4
+    check(&mut bad, data::arith_ext(Size::W, Arith::Subs, 9, 10, 11, Extend::Sxth, 4), 0x6B2BB149);
+    // add x0, x1, x2, sxtx #3
+    check(&mut bad, data::arith_ext(Size::X, Arith::Add, 0, 1, 2, Extend::Sxtx, 3), 0x8B22EC20);
+    // cmp sp, x3
+    check(&mut bad, data::arith_ext(Size::X, Arith::Subs, ZR, SP, 3, Extend::Uxtx, 0), 0xEB2363FF);
+    // adc x0, x1, x2
+    check(&mut bad, data::carry(Size::X, Arith::Add, 0, 1, 2), 0x9A020020);
+    // adcs w3, w4, w5
+    check(&mut bad, data::carry(Size::W, Arith::Adds, 3, 4, 5), 0x3A050083);
+    // sbc x6, x7, x8
+    check(&mut bad, data::carry(Size::X, Arith::Sub, 6, 7, 8), 0xDA0800E6);
+    // sbcs w9, w10, w11
+    check(&mut bad, data::carry(Size::W, Arith::Subs, 9, 10, 11), 0x7A0B0149);
+    // udiv x0, x1, x2
+    check(&mut bad, data::two_source(Size::X, TwoSource::Udiv, 0, 1, 2), 0x9AC20820);
+    // sdiv w3, w4, w5
+    check(&mut bad, data::two_source(Size::W, TwoSource::Sdiv, 3, 4, 5), 0x1AC50C83);
+    // lsl x6, x7, x8
+    check(&mut bad, data::two_source(Size::X, TwoSource::Lslv, 6, 7, 8), 0x9AC820E6);
+    // lsr w9, w10, w11
+    check(&mut bad, data::two_source(Size::W, TwoSource::Lsrv, 9, 10, 11), 0x1ACB2549);
+    // asr x12, x13, x14
+    check(&mut bad, data::two_source(Size::X, TwoSource::Asrv, 12, 13, 14), 0x9ACE29AC);
+    // ror w15, w16, w17
+    check(&mut bad, data::two_source(Size::W, TwoSource::Rorv, 15, 16, 17), 0x1AD12E0F);
+    // rbit x0, x1
+    check(&mut bad, data::one_source(Size::X, OneSource::Rbit, 0, 1), 0xDAC00020);
+    // rbit w2, w3
+    check(&mut bad, data::one_source(Size::W, OneSource::Rbit, 2, 3), 0x5AC00062);
+    // rev16 x4, x5
+    check(&mut bad, data::one_source(Size::X, OneSource::Rev16, 4, 5), 0xDAC004A4);
+    // rev16 w4, w5
+    check(&mut bad, data::one_source(Size::W, OneSource::Rev16, 4, 5), 0x5AC004A4);
+    bad
+}
+
+fn golden_3() -> u32 {
+    let mut bad = 0;
+    // rev32 x6, x7
+    check(&mut bad, data::one_source(Size::X, OneSource::Rev32, 6, 7), 0xDAC008E6);
+    // rev x8, x9
+    check(&mut bad, data::one_source(Size::X, OneSource::Rev, 8, 9), 0xDAC00D28);
+    // rev w10, w11
+    check(&mut bad, data::one_source(Size::W, OneSource::Rev, 10, 11), 0x5AC0096A);
+    // clz x12, x13
+    check(&mut bad, data::one_source(Size::X, OneSource::Clz, 12, 13), 0xDAC011AC);
+    // clz w14, w15
+    check(&mut bad, data::one_source(Size::W, OneSource::Clz, 14, 15), 0x5AC011EE);
+    // cls x16, x17
+    check(&mut bad, data::one_source(Size::X, OneSource::Cls, 16, 17), 0xDAC01630);
+    // madd x0, x1, x2, x3
+    check(&mut bad, data::three_source(Size::X, ThreeSource::Madd, 0, 1, 2, 3), 0x9B020C20);
+    // msub w4, w5, w6, w7
+    check(&mut bad, data::three_source(Size::W, ThreeSource::Msub, 4, 5, 6, 7), 0x1B069CA4);
+    // smaddl x8, w9, w10, x11
+    check(&mut bad, data::three_source(Size::X, ThreeSource::Smaddl, 8, 9, 10, 11), 0x9B2A2D28);
+    // smsubl x0, w1, w2, x3
+    check(&mut bad, data::three_source(Size::X, ThreeSource::Smsubl, 0, 1, 2, 3), 0x9B228C20);
+    // smulh x12, x13, x14
+    check(&mut bad, data::three_source(Size::X, ThreeSource::Smulh, 12, 13, 14, ZR), 0x9B4E7DAC);
+    // umaddl x15, w16, w17, x19
+    check(&mut bad, data::three_source(Size::X, ThreeSource::Umaddl, 15, 16, 17, 19), 0x9BB14E0F);
+    // umsubl x0, w1, w2, x3
+    check(&mut bad, data::three_source(Size::X, ThreeSource::Umsubl, 0, 1, 2, 3), 0x9BA28C20);
+    // umulh x20, x21, x22
+    check(&mut bad, data::three_source(Size::X, ThreeSource::Umulh, 20, 21, 22, ZR), 0x9BD67EB4);
+    // mul x0, x1, x2
+    check(&mut bad, data::mul(Size::X, 0, 1, 2), 0x9B027C20);
+    // mul w3, w4, w5
+    check(&mut bad, data::mul(Size::W, 3, 4, 5), 0x1B057C83);
+    // msub x6, x7, x8, x9
+    check(&mut bad, data::three_source(Size::X, ThreeSource::Msub, 6, 7, 8, 9), 0x9B08A4E6);
+    // csel x0, x1, x2, eq
+    check(&mut bad, data::select(Size::X, Select::Csel, 0, 1, 2, Cond::Eq), 0x9A820020);
+    // csinc w3, w4, w5, ne
+    check(&mut bad, data::select(Size::W, Select::Csinc, 3, 4, 5, Cond::Ne), 0x1A851483);
+    // csinv x6, x7, x8, hs
+    check(&mut bad, data::select(Size::X, Select::Csinv, 6, 7, 8, Cond::Hs), 0xDA8820E6);
+    // csneg w9, w10, w11, lt
+    check(&mut bad, data::select(Size::W, Select::Csneg, 9, 10, 11, Cond::Lt), 0x5A8BB549);
+    // csel x12, x13, x14, nv
+    check(&mut bad, data::select(Size::X, Select::Csel, 12, 13, 14, Cond::Nv), 0x9A8EF1AC);
+    // cset x0, eq
+    check(&mut bad, data::cset(Size::X, 0, Cond::Eq), 0x9A9F17E0);
+    // cset w1, hi
+    check(&mut bad, data::cset(Size::W, 1, Cond::Hi), 0x1A9F97E1);
+    // cset x2, vs
+    check(&mut bad, data::cset(Size::X, 2, Cond::Vs), 0x9A9F77E2);
+    // cset w3, le
+    check(&mut bad, data::cset(Size::W, 3, Cond::Le), 0x1A9FC7E3);
+    // cset x4, lo
+    check(&mut bad, data::cset(Size::X, 4, Cond::Lo), 0x9A9F27E4);
+    // csetm x2, lt
+    check(&mut bad, data::csetm(Size::X, 2, Cond::Lt), 0xDA9FA3E2);
+    // csetm w5, mi
+    check(&mut bad, data::csetm(Size::W, 5, Cond::Mi), 0x5A9F53E5);
+    // ccmp x0, x1, #4, ne
+    check(&mut bad, data::cond_compare(Size::X, false, 0, 1, false, 4, Cond::Ne), 0xFA411004);
+    bad
+}
+
+fn golden_4() -> u32 {
+    let mut bad = 0;
+    // ccmn w2, w3, #15, eq
+    check(&mut bad, data::cond_compare(Size::W, true, 2, 3, false, 15, Cond::Eq), 0x3A43004F);
+    // ccmp x4, #31, #0, ge
+    check(&mut bad, data::cond_compare(Size::X, false, 4, 31, true, 0, Cond::Ge), 0xFA5FA880);
+    // ccmn w5, #1, #2, lo
+    check(&mut bad, data::cond_compare(Size::W, true, 5, 1, true, 2, Cond::Lo), 0x3A4138A2);
+    // b .
+    check(&mut bad, branch::branch(false, b26(0)), 0x14000000);
+    // bl . - 4
+    check(&mut bad, branch::branch(true, b26(-4)), 0x97FFFFFF);
+    // b . + 0x7fffffc
+    check(&mut bad, branch::branch(false, b26(0x7FFFFFC)), 0x15FFFFFF);
+    // b . - 0x8000000
+    check(&mut bad, branch::branch(false, b26(-0x8000000)), 0x16000000);
+    // bl . + 1024
+    check(&mut bad, branch::branch(true, b26(1024)), 0x94000100);
+    // b.eq . + 8
+    check(&mut bad, branch::branch_cond(Cond::Eq, b19(8)), 0x54000040);
+    // b.ne . - 1048576
+    check(&mut bad, branch::branch_cond(Cond::Ne, b19(-1048576)), 0x54800001);
+    // b.hi . + 1048572
+    check(&mut bad, branch::branch_cond(Cond::Hi, b19(1048572)), 0x547FFFE8);
+    // b.le . + 4
+    check(&mut bad, branch::branch_cond(Cond::Le, b19(4)), 0x5400002D);
+    // b.ge . - 4
+    check(&mut bad, branch::branch_cond(Cond::Ge, b19(-4)), 0x54FFFFEA);
+    // b.vc . + 64
+    check(&mut bad, branch::branch_cond(Cond::Vc, b19(64)), 0x54000207);
+    // b.al .
+    check(&mut bad, branch::branch_cond(Cond::Al, b19(0)), 0x5400000E);
+    // cbz x0, . + 16
+    check(&mut bad, branch::compare_branch(Size::X, false, 0, b19(16)), 0xB4000080);
+    // cbnz w1, . - 8
+    check(&mut bad, branch::compare_branch(Size::W, true, 1, b19(-8)), 0x35FFFFC1);
+    // cbnz x30, . + 1048572
+    check(&mut bad, branch::compare_branch(Size::X, true, 30, b19(1048572)), 0xB57FFFFE);
+    // tbz x0, #63, . + 32
+    check(&mut bad, branch::test_branch(false, 0, 63, b14(32)), 0xB6F80100);
+    // tbnz w1, #5, . - 32768
+    check(&mut bad, branch::test_branch(true, 1, 5, b14(-32768)), 0x372C0001);
+    // tbz w2, #0, . + 32764
+    check(&mut bad, branch::test_branch(false, 2, 0, b14(32764)), 0x3603FFE2);
+    // tbnz x3, #32, .
+    check(&mut bad, branch::test_branch(true, 3, 32, b14(0)), 0xB7000003);
+    // tbz w4, #31, . + 4
+    check(&mut bad, branch::test_branch(false, 4, 31, b14(4)), 0x36F80024);
+    // br x16
+    check(&mut bad, branch::branch_reg(Jump::Br, 16), 0xD61F0200);
+    // blr x8
+    check(&mut bad, branch::branch_reg(Jump::Blr, 8), 0xD63F0100);
+    // ret
+    check(&mut bad, branch::ret(), 0xD65F03C0);
+    // ret x1
+    check(&mut bad, branch::branch_reg(Jump::Ret, 1), 0xD65F0020);
+    // svc #0x80
+    check(&mut bad, branch::exception(Trap::Svc, 0x80), 0xD4001001);
+    // svc #0
+    check(&mut bad, branch::exception(Trap::Svc, 0), 0xD4000001);
+    // hvc #1
+    check(&mut bad, branch::exception(Trap::Hvc, 1), 0xD4000022);
+    bad
+}
+
+fn golden_5() -> u32 {
+    let mut bad = 0;
+    // brk #0
+    check(&mut bad, branch::exception(Trap::Brk, 0), 0xD4200000);
+    // brk #0xf000
+    check(&mut bad, branch::exception(Trap::Brk, 0xF000), 0xD43E0000);
+    // hlt #0x3c
+    check(&mut bad, branch::exception(Trap::Hlt, 0x3C), 0xD4400780);
+    // udf #0
+    check(&mut bad, branch::udf(0), 0x00000000);
+    // udf #65535
+    check(&mut bad, branch::udf(65535), 0x0000FFFF);
+    // nop
+    check(&mut bad, branch::nop(), 0xD503201F);
+    // yield
+    check(&mut bad, branch::hint(1), 0xD503203F);
+    // hint #34
+    check(&mut bad, branch::hint(34), 0xD503245F);
+    // dmb ish
+    check(&mut bad, branch::barrier(Barrier::Dmb, branch::ISH), 0xD5033BBF);
+    // dmb ishld
+    check(&mut bad, branch::barrier(Barrier::Dmb, branch::ISHLD), 0xD50339BF);
+    // dmb ishst
+    check(&mut bad, branch::barrier(Barrier::Dmb, branch::ISHST), 0xD5033ABF);
+    // dsb ish
+    check(&mut bad, branch::barrier(Barrier::Dsb, branch::ISH), 0xD5033B9F);
+    // dsb sy
+    check(&mut bad, branch::barrier(Barrier::Dsb, branch::SY), 0xD5033F9F);
+    // isb
+    check(&mut bad, branch::barrier(Barrier::Isb, branch::SY), 0xD5033FDF);
+    // mrs x0, nzcv
+    check(&mut bad, branch::system_read(0, branch::NZCV), 0xD53B4200);
+    // msr nzcv, x1
+    check(&mut bad, branch::system_write(branch::NZCV, 1), 0xD51B4201);
+    // mrs x2, tpidr_el0
+    check(&mut bad, branch::system_read(2, branch::TPIDR_EL0), 0xD53BD042);
+    // mrs x3, cntvct_el0
+    check(&mut bad, branch::system_read(3, branch::CNTVCT_EL0), 0xD53BE043);
+    // mrs x4, fpcr
+    check(&mut bad, branch::system_read(4, branch::FPCR), 0xD53B4404);
+    // msr fpsr, x5
+    check(&mut bad, branch::system_write(branch::FPSR, 5), 0xD51B4425);
+    // ldr x0, [x1]
+    check(&mut bad, memory::load_store_scaled(Access::Load, Bytes::Eight, 0, 1, 0), 0xF9400020);
+    // ldr x0, [x1, #32760]
+    check(&mut bad, memory::load_store_scaled(Access::Load, Bytes::Eight, 0, 1, 4095), 0xF97FFC20);
+    // str w2, [x3, #16380]
+    check(&mut bad, memory::load_store_scaled(Access::Store, Bytes::Four, 2, 3, 4095), 0xB93FFC62);
+    // ldrb w4, [x5, #4095]
+    check(&mut bad, memory::load_store_scaled(Access::Load, Bytes::One, 4, 5, 4095), 0x397FFCA4);
+    // strb w6, [sp]
+    check(&mut bad, memory::load_store_scaled(Access::Store, Bytes::One, 6, SP, 0), 0x390003E6);
+    // ldrh w7, [x8, #8190]
+    check(&mut bad, memory::load_store_scaled(Access::Load, Bytes::Two, 7, 8, 4095), 0x797FFD07);
+    // strh w9, [x10, #2]
+    check(&mut bad, memory::load_store_scaled(Access::Store, Bytes::Two, 9, 10, 1), 0x79000549);
+    // ldrsb x11, [x12, #1]
+    check(&mut bad, memory::load_store_scaled(Access::LoadSigned64, Bytes::One, 11, 12, 1), 0x3980058B);
+    // ldrsb w13, [x14]
+    check(&mut bad, memory::load_store_scaled(Access::LoadSigned32, Bytes::One, 13, 14, 0), 0x39C001CD);
+    // ldrsh x15, [x16, #2]
+    check(&mut bad, memory::load_store_scaled(Access::LoadSigned64, Bytes::Two, 15, 16, 1), 0x7980060F);
+    bad
+}
+
+fn golden_6() -> u32 {
+    let mut bad = 0;
+    // ldrsh w17, [x19]
+    check(&mut bad, memory::load_store_scaled(Access::LoadSigned32, Bytes::Two, 17, 19, 0), 0x79C00271);
+    // ldrsw x20, [x21, #4]
+    check(&mut bad, memory::load_store_scaled(Access::LoadSigned64, Bytes::Four, 20, 21, 1), 0xB98006B4);
+    // ldr q0, [x1, #65520]
+    check(&mut bad, memory::load_store_scaled(Access::LoadVector, Bytes::Sixteen, 0, 1, 4095), 0x3DFFFC20);
+    // str q2, [sp, #16]
+    check(&mut bad, memory::load_store_scaled(Access::StoreVector, Bytes::Sixteen, 2, SP, 1), 0x3D8007E2);
+    // ldr d3, [x4, #8]
+    check(&mut bad, memory::load_store_scaled(Access::LoadVector, Bytes::Eight, 3, 4, 1), 0xFD400483);
+    // str s5, [x6, #4]
+    check(&mut bad, memory::load_store_scaled(Access::StoreVector, Bytes::Four, 5, 6, 1), 0xBD0004C5);
+    // ldr b7, [x8, #1]
+    check(&mut bad, memory::load_store_scaled(Access::LoadVector, Bytes::One, 7, 8, 1), 0x3D400507);
+    // str h9, [x10, #2]
+    check(&mut bad, memory::load_store_scaled(Access::StoreVector, Bytes::Two, 9, 10, 1), 0x7D000549);
+    // str x30, [x29, #24]
+    check(&mut bad, memory::load_store_scaled(Access::Store, Bytes::Eight, 30, 29, 3), 0xF9000FBE);
+    // ldur x0, [x1, #-8]
+    check(&mut bad, memory::load_store_unscaled(Access::Load, Bytes::Eight, 0, 1, i9(-8)), 0xF85F8020);
+    // stur w2, [x3, #255]
+    check(&mut bad, memory::load_store_unscaled(Access::Store, Bytes::Four, 2, 3, i9(255)), 0xB80FF062);
+    // ldurb w4, [x5, #-256]
+    check(&mut bad, memory::load_store_unscaled(Access::Load, Bytes::One, 4, 5, i9(-256)), 0x385000A4);
+    // ldursw x6, [x7, #-4]
+    check(&mut bad, memory::load_store_unscaled(Access::LoadSigned64, Bytes::Four, 6, 7, i9(-4)), 0xB89FC0E6);
+    // ldur q8, [x9, #1]
+    check(&mut bad, memory::load_store_unscaled(Access::LoadVector, Bytes::Sixteen, 8, 9, i9(1)), 0x3CC01128);
+    // stur d10, [x11, #-1]
+    check(&mut bad, memory::load_store_unscaled(Access::StoreVector, Bytes::Eight, 10, 11, i9(-1)), 0xFC1FF16A);
+    // ldursh w12, [x13, #3]
+    check(&mut bad, memory::load_store_unscaled(Access::LoadSigned32, Bytes::Two, 12, 13, i9(3)), 0x78C031AC);
+    // ldr x0, [x1], #8
+    check(&mut bad, memory::load_store_post(Access::Load, Bytes::Eight, 0, 1, i9(8)), 0xF8408420);
+    // str w2, [x3], #-4
+    check(&mut bad, memory::load_store_post(Access::Store, Bytes::Four, 2, 3, i9(-4)), 0xB81FC462);
+    // ldrb w4, [x5], #255
+    check(&mut bad, memory::load_store_post(Access::Load, Bytes::One, 4, 5, i9(255)), 0x384FF4A4);
+    // ldr q6, [x7], #-256
+    check(&mut bad, memory::load_store_post(Access::LoadVector, Bytes::Sixteen, 6, 7, i9(-256)), 0x3CD004E6);
+    // str x0, [sp, #-16]!
+    check(&mut bad, memory::load_store_pre(Access::Store, Bytes::Eight, 0, SP, i9(-16)), 0xF81F0FE0);
+    // ldr w1, [x2, #4]!
+    check(&mut bad, memory::load_store_pre(Access::Load, Bytes::Four, 1, 2, i9(4)), 0xB8404C41);
+    // strh w3, [x4, #-2]!
+    check(&mut bad, memory::load_store_pre(Access::Store, Bytes::Two, 3, 4, i9(-2)), 0x781FEC83);
+    // ldr d5, [x6, #8]!
+    check(&mut bad, memory::load_store_pre(Access::LoadVector, Bytes::Eight, 5, 6, i9(8)), 0xFC408CC5);
+    // ldr x0, [x1, x2]
+    check(&mut bad, memory::load_store_reg(Access::Load, Bytes::Eight, 0, 1, 2, Index::Lsl, false), 0xF8626820);
+    // ldr x0, [x1, x2, lsl #3]
+    check(&mut bad, memory::load_store_reg(Access::Load, Bytes::Eight, 0, 1, 2, Index::Lsl, true), 0xF8627820);
+    // ldr w3, [x4, w5, uxtw]
+    check(&mut bad, memory::load_store_reg(Access::Load, Bytes::Four, 3, 4, 5, Index::Uxtw, false), 0xB8654883);
+    // ldr w3, [x4, w5, uxtw #2]
+    check(&mut bad, memory::load_store_reg(Access::Load, Bytes::Four, 3, 4, 5, Index::Uxtw, true), 0xB8655883);
+    // strb w6, [x7, x8]
+    check(&mut bad, memory::load_store_reg(Access::Store, Bytes::One, 6, 7, 8, Index::Lsl, false), 0x382868E6);
+    // ldrsb x9, [x10, w11, sxtw]
+    check(&mut bad, memory::load_store_reg(Access::LoadSigned64, Bytes::One, 9, 10, 11, Index::Sxtw, false), 0x38ABC949);
+    bad
+}
+
+fn golden_7() -> u32 {
+    let mut bad = 0;
+    // ldrh w12, [x13, x14, sxtx #1]
+    check(&mut bad, memory::load_store_reg(Access::Load, Bytes::Two, 12, 13, 14, Index::Sxtx, true), 0x786EF9AC);
+    // str q0, [x1, x2, lsl #4]
+    check(&mut bad, memory::load_store_reg(Access::StoreVector, Bytes::Sixteen, 0, 1, 2, Index::Lsl, true), 0x3CA27820);
+    // ldr d1, [x2, w3, sxtw #3]
+    check(&mut bad, memory::load_store_reg(Access::LoadVector, Bytes::Eight, 1, 2, 3, Index::Sxtw, true), 0xFC63D841);
+    // ldrsw x4, [x5, x6, lsl #2]
+    check(&mut bad, memory::load_store_reg(Access::LoadSigned64, Bytes::Four, 4, 5, 6, Index::Lsl, true), 0xB8A678A4);
+    // str x7, [sp, x8, sxtx]
+    check(&mut bad, memory::load_store_reg(Access::Store, Bytes::Eight, 7, SP, 8, Index::Sxtx, false), 0xF828EBE7);
+    // ldr w0, . + 8
+    check(&mut bad, memory::load_literal(Literal::W, 0, b19(8)), 0x18000040);
+    // ldr x1, . - 4
+    check(&mut bad, memory::load_literal(Literal::X, 1, b19(-4)), 0x58FFFFE1);
+    // ldrsw x2, . + 1048572
+    check(&mut bad, memory::load_literal(Literal::Sw, 2, b19(1048572)), 0x987FFFE2);
+    // ldr s3, . + 4
+    check(&mut bad, memory::load_literal(Literal::S, 3, b19(4)), 0x1C000023);
+    // ldr d4, .
+    check(&mut bad, memory::load_literal(Literal::D, 4, b19(0)), 0x5C000004);
+    // ldr q5, . - 1048576
+    check(&mut bad, memory::load_literal(Literal::Q, 5, b19(-1048576)), 0x9C800005);
+    // stp x29, x30, [sp, #-16]!
+    check(&mut bad, memory::pair(Access::Store, Bytes::Eight, PairIndex::Pre, 29, 30, SP, p7(-16, Bytes::Eight)), 0xA9BF7BFD);
+    // ldp x29, x30, [sp], #16
+    check(&mut bad, memory::pair(Access::Load, Bytes::Eight, PairIndex::Post, 29, 30, SP, p7(16, Bytes::Eight)), 0xA8C17BFD);
+    // stp w0, w1, [x2, #252]
+    check(&mut bad, memory::pair(Access::Store, Bytes::Four, PairIndex::Offset, 0, 1, 2, p7(252, Bytes::Four)), 0x291F8440);
+    // ldp x3, x4, [x5, #-512]
+    check(&mut bad, memory::pair(Access::Load, Bytes::Eight, PairIndex::Offset, 3, 4, 5, p7(-512, Bytes::Eight)), 0xA96010A3);
+    // ldpsw x6, x7, [x8, #8]
+    check(&mut bad, memory::pair(Access::LoadSigned64, Bytes::Four, PairIndex::Offset, 6, 7, 8, p7(8, Bytes::Four)), 0x69411D06);
+    // stp q0, q1, [sp, #-1024]!
+    check(&mut bad, memory::pair(Access::StoreVector, Bytes::Sixteen, PairIndex::Pre, 0, 1, SP, p7(-1024, Bytes::Sixteen)), 0xADA007E0);
+    // ldp d2, d3, [x4], #504
+    check(&mut bad, memory::pair(Access::LoadVector, Bytes::Eight, PairIndex::Post, 2, 3, 4, p7(504, Bytes::Eight)), 0x6CDF8C82);
+    // stp s4, s5, [x6, #-256]
+    check(&mut bad, memory::pair(Access::StoreVector, Bytes::Four, PairIndex::Offset, 4, 5, 6, p7(-256, Bytes::Four)), 0x2D2014C4);
+    // ldp q6, q7, [x8, #1008]
+    check(&mut bad, memory::pair(Access::LoadVector, Bytes::Sixteen, PairIndex::Offset, 6, 7, 8, p7(1008, Bytes::Sixteen)), 0xAD5F9D06);
+    // ldp w0, w1, [x2], #-4
+    check(&mut bad, memory::pair(Access::Load, Bytes::Four, PairIndex::Post, 0, 1, 2, p7(-4, Bytes::Four)), 0x28FF8440);
+    // stp x19, x20, [sp, #16]
+    check(&mut bad, memory::pair(Access::Store, Bytes::Eight, PairIndex::Offset, 19, 20, SP, p7(16, Bytes::Eight)), 0xA90153F3);
+    // ldar x0, [x1]
+    check(&mut bad, memory::load_acquire(Bytes::Eight, 0, 1), 0xC8DFFC20);
+    // ldar w2, [x3]
+    check(&mut bad, memory::load_acquire(Bytes::Four, 2, 3), 0x88DFFC62);
+    // ldarb w4, [x5]
+    check(&mut bad, memory::load_acquire(Bytes::One, 4, 5), 0x08DFFCA4);
+    // ldarh w6, [sp]
+    check(&mut bad, memory::load_acquire(Bytes::Two, 6, SP), 0x48DFFFE6);
+    // stlr x7, [x8]
+    check(&mut bad, memory::store_release(Bytes::Eight, 7, 8), 0xC89FFD07);
+    // stlrb w9, [x10]
+    check(&mut bad, memory::store_release(Bytes::One, 9, 10), 0x089FFD49);
+    // stlr w9, [x10]
+    check(&mut bad, memory::store_release(Bytes::Four, 9, 10), 0x889FFD49);
+    // ldxr x11, [x12]
+    check(&mut bad, memory::load_exclusive(Bytes::Eight, false, 11, 12), 0xC85F7D8B);
+    bad
+}
+
+fn golden_8() -> u32 {
+    let mut bad = 0;
+    // ldaxr w13, [x14]
+    check(&mut bad, memory::load_exclusive(Bytes::Four, true, 13, 14), 0x885FFDCD);
+    // stxr w15, x16, [x17]
+    check(&mut bad, memory::store_exclusive(Bytes::Eight, false, 15, 16, 17), 0xC80F7E30);
+    // stlxr w0, w1, [x2]
+    check(&mut bad, memory::store_exclusive(Bytes::Four, true, 0, 1, 2), 0x8800FC41);
+    // ldaxrb w3, [x4]
+    check(&mut bad, memory::load_exclusive(Bytes::One, true, 3, 4), 0x085FFC83);
+    // stlxrh w5, w6, [x7]
+    check(&mut bad, memory::store_exclusive(Bytes::Two, true, 5, 6, 7), 0x4805FCE6);
+    // cas x0, x1, [x2]
+    check(&mut bad, memory::compare_swap(Bytes::Eight, false, false, 0, 1, 2), 0xC8A07C41);
+    // casa w3, w4, [x5]
+    check(&mut bad, memory::compare_swap(Bytes::Four, true, false, 3, 4, 5), 0x88E37CA4);
+    // casl x6, x7, [x8]
+    check(&mut bad, memory::compare_swap(Bytes::Eight, false, true, 6, 7, 8), 0xC8A6FD07);
+    // casal w9, w10, [x11]
+    check(&mut bad, memory::compare_swap(Bytes::Four, true, true, 9, 10, 11), 0x88E9FD6A);
+    // casalb w0, w1, [x2]
+    check(&mut bad, memory::compare_swap(Bytes::One, true, true, 0, 1, 2), 0x08E0FC41);
+    // casah w3, w4, [x5]
+    check(&mut bad, memory::compare_swap(Bytes::Two, true, false, 3, 4, 5), 0x48E37CA4);
+    // ldaddal x0, x1, [x2]
+    check(&mut bad, memory::atomic(Atomic::Add, Bytes::Eight, true, true, 0, 1, 2), 0xF8E00041);
+    // ldadd w3, w4, [x5]
+    check(&mut bad, memory::atomic(Atomic::Add, Bytes::Four, false, false, 3, 4, 5), 0xB82300A4);
+    // ldclral x6, x7, [x8]
+    check(&mut bad, memory::atomic(Atomic::Clr, Bytes::Eight, true, true, 6, 7, 8), 0xF8E61107);
+    // ldeora w9, w10, [x11]
+    check(&mut bad, memory::atomic(Atomic::Eor, Bytes::Four, true, false, 9, 10, 11), 0xB8A9216A);
+    // ldsetl x12, x13, [x14]
+    check(&mut bad, memory::atomic(Atomic::Set, Bytes::Eight, false, true, 12, 13, 14), 0xF86C31CD);
+    // ldsmax x0, x1, [x2]
+    check(&mut bad, memory::atomic(Atomic::Smax, Bytes::Eight, false, false, 0, 1, 2), 0xF8204041);
+    // ldsmin w3, w4, [x5]
+    check(&mut bad, memory::atomic(Atomic::Smin, Bytes::Four, false, false, 3, 4, 5), 0xB82350A4);
+    // ldumax x6, x7, [x8]
+    check(&mut bad, memory::atomic(Atomic::Umax, Bytes::Eight, false, false, 6, 7, 8), 0xF8266107);
+    // lduminal w9, w10, [x11]
+    check(&mut bad, memory::atomic(Atomic::Umin, Bytes::Four, true, true, 9, 10, 11), 0xB8E9716A);
+    // swpal x12, x13, [x14]
+    check(&mut bad, memory::atomic(Atomic::Swp, Bytes::Eight, true, true, 12, 13, 14), 0xF8EC81CD);
+    // swp w0, w1, [x2]
+    check(&mut bad, memory::atomic(Atomic::Swp, Bytes::Four, false, false, 0, 1, 2), 0xB8208041);
+    // ldaddalb w3, w4, [x5]
+    check(&mut bad, memory::atomic(Atomic::Add, Bytes::One, true, true, 3, 4, 5), 0x38E300A4);
+    // swpalh w6, w7, [x8]
+    check(&mut bad, memory::atomic(Atomic::Swp, Bytes::Two, true, true, 6, 7, 8), 0x78E68107);
+    // ldaddal xzr, xzr, [x2]
+    check(&mut bad, memory::atomic(Atomic::Add, Bytes::Eight, true, true, ZR, ZR, 2), 0xF8FF005F);
+    // fmul d0, d1, d2
+    check(&mut bad, float::float_two(Float::D, FloatTwo::Mul, 0, 1, 2), 0x1E620820);
+    // fdiv s3, s4, s5
+    check(&mut bad, float::float_two(Float::S, FloatTwo::Div, 3, 4, 5), 0x1E251883);
+    // fadd d6, d7, d8
+    check(&mut bad, float::float_two(Float::D, FloatTwo::Add, 6, 7, 8), 0x1E6828E6);
+    // fsub s9, s10, s11
+    check(&mut bad, float::float_two(Float::S, FloatTwo::Sub, 9, 10, 11), 0x1E2B3949);
+    // fmax d12, d13, d14
+    check(&mut bad, float::float_two(Float::D, FloatTwo::Max, 12, 13, 14), 0x1E6E49AC);
+    bad
+}
+
+fn golden_9() -> u32 {
+    let mut bad = 0;
+    // fmin s15, s16, s17
+    check(&mut bad, float::float_two(Float::S, FloatTwo::Min, 15, 16, 17), 0x1E315A0F);
+    // fmaxnm d18, d19, d20
+    check(&mut bad, float::float_two(Float::D, FloatTwo::MaxNm, 18, 19, 20), 0x1E746A72);
+    // fminnm s21, s22, s23
+    check(&mut bad, float::float_two(Float::S, FloatTwo::MinNm, 21, 22, 23), 0x1E377AD5);
+    // fnmul d24, d25, d26
+    check(&mut bad, float::float_two(Float::D, FloatTwo::Nmul, 24, 25, 26), 0x1E7A8B38);
+    // fmov d0, d1
+    check(&mut bad, float::float_one(Float::D, FloatOne::Mov, 0, 1), 0x1E604020);
+    // fabs s2, s3
+    check(&mut bad, float::float_one(Float::S, FloatOne::Abs, 2, 3), 0x1E20C062);
+    // fneg d4, d5
+    check(&mut bad, float::float_one(Float::D, FloatOne::Neg, 4, 5), 0x1E6140A4);
+    // fsqrt s6, s7
+    check(&mut bad, float::float_one(Float::S, FloatOne::Sqrt, 6, 7), 0x1E21C0E6);
+    // fcvt s8, d9
+    check(&mut bad, float::float_one(Float::D, FloatOne::ToS, 8, 9), 0x1E624128);
+    // fcvt d10, s11
+    check(&mut bad, float::float_one(Float::S, FloatOne::ToD, 10, 11), 0x1E22C16A);
+    // frintn d12, d13
+    check(&mut bad, float::float_one(Float::D, FloatOne::RoundN, 12, 13), 0x1E6441AC);
+    // frintp s14, s15
+    check(&mut bad, float::float_one(Float::S, FloatOne::RoundP, 14, 15), 0x1E24C1EE);
+    // frintm d16, d17
+    check(&mut bad, float::float_one(Float::D, FloatOne::RoundM, 16, 17), 0x1E654230);
+    // frintz s18, s19
+    check(&mut bad, float::float_one(Float::S, FloatOne::RoundZ, 18, 19), 0x1E25C272);
+    // frinta d20, d21
+    check(&mut bad, float::float_one(Float::D, FloatOne::RoundA, 20, 21), 0x1E6642B4);
+    // frintx s22, s23
+    check(&mut bad, float::float_one(Float::S, FloatOne::RoundX, 22, 23), 0x1E2742F6);
+    // frinti d24, d25
+    check(&mut bad, float::float_one(Float::D, FloatOne::RoundI, 24, 25), 0x1E67C338);
+    // fcmp d0, d1
+    check(&mut bad, float::float_compare(Float::D, false, 0, 1, false), 0x1E612000);
+    // fcmpe s2, s3
+    check(&mut bad, float::float_compare(Float::S, true, 2, 3, false), 0x1E232050);
+    // fcmp d4, #0.0
+    check(&mut bad, float::float_compare(Float::D, false, 4, 0, true), 0x1E602088);
+    // fcmpe s5, #0.0
+    check(&mut bad, float::float_compare(Float::S, true, 5, 0, true), 0x1E2020B8);
+    // fcsel d0, d1, d2, eq
+    check(&mut bad, float::float_select(Float::D, 0, 1, 2, Cond::Eq), 0x1E620C20);
+    // fcsel s3, s4, s5, lt
+    check(&mut bad, float::float_select(Float::S, 3, 4, 5, Cond::Lt), 0x1E25BC83);
+    // fmadd d0, d1, d2, d3
+    check(&mut bad, float::float_three(Float::D, FloatThree::Madd, 0, 1, 2, 3), 0x1F420C20);
+    // fmsub s4, s5, s6, s7
+    check(&mut bad, float::float_three(Float::S, FloatThree::Msub, 4, 5, 6, 7), 0x1F069CA4);
+    // fnmadd d8, d9, d10, d11
+    check(&mut bad, float::float_three(Float::D, FloatThree::Nmadd, 8, 9, 10, 11), 0x1F6A2D28);
+    // fnmsub s12, s13, s14, s15
+    check(&mut bad, float::float_three(Float::S, FloatThree::Nmsub, 12, 13, 14, 15), 0x1F2EBDAC);
+    // fmov d0, #1.0
+    check(&mut bad, float::float_imm(Float::D, 0, f8(0x3FF0000000000000)), 0x1E6E1000);
+    // fmov s1, #-0.5
+    check(&mut bad, float::float_imm(Float::S, 1, f8(0xBFE0000000000000)), 0x1E3C1001);
+    // fmov d2, #31.0
+    check(&mut bad, float::float_imm(Float::D, 2, f8(0x403F000000000000)), 0x1E67F002);
+    bad
+}
+
+fn golden_10() -> u32 {
+    let mut bad = 0;
+    // fmov d3, #0.125
+    check(&mut bad, float::float_imm(Float::D, 3, f8(0x3FC0000000000000)), 0x1E681003);
+    // scvtf d0, x1
+    check(&mut bad, float::convert(Size::X, Float::D, Convert::Scvtf, 0, 1), 0x9E620020);
+    // scvtf s2, w3
+    check(&mut bad, float::convert(Size::W, Float::S, Convert::Scvtf, 2, 3), 0x1E220062);
+    // ucvtf d4, w5
+    check(&mut bad, float::convert(Size::W, Float::D, Convert::Ucvtf, 4, 5), 0x1E6300A4);
+    // ucvtf s6, x7
+    check(&mut bad, float::convert(Size::X, Float::S, Convert::Ucvtf, 6, 7), 0x9E2300E6);
+    // fcvtzs x8, d9
+    check(&mut bad, float::convert(Size::X, Float::D, Convert::Fcvtzs, 8, 9), 0x9E780128);
+    // fcvtzs w10, s11
+    check(&mut bad, float::convert(Size::W, Float::S, Convert::Fcvtzs, 10, 11), 0x1E38016A);
+    // fcvtzu x12, s13
+    check(&mut bad, float::convert(Size::X, Float::S, Convert::Fcvtzu, 12, 13), 0x9E3901AC);
+    // fcvtzu w14, d15
+    check(&mut bad, float::convert(Size::W, Float::D, Convert::Fcvtzu, 14, 15), 0x1E7901EE);
+    // fcvtns x0, d1
+    check(&mut bad, float::convert(Size::X, Float::D, Convert::Fcvtns, 0, 1), 0x9E600020);
+    // fcvtas w2, s3
+    check(&mut bad, float::convert(Size::W, Float::S, Convert::Fcvtas, 2, 3), 0x1E240062);
+    // fcvtms x4, d5
+    check(&mut bad, float::convert(Size::X, Float::D, Convert::Fcvtms, 4, 5), 0x9E7000A4);
+    // fcvtps w6, s7
+    check(&mut bad, float::convert(Size::W, Float::S, Convert::Fcvtps, 6, 7), 0x1E2800E6);
+    // fmov x8, d9
+    check(&mut bad, float::convert(Size::X, Float::D, Convert::ToGeneral, 8, 9), 0x9E660128);
+    // fmov w10, s11
+    check(&mut bad, float::convert(Size::W, Float::S, Convert::ToGeneral, 10, 11), 0x1E26016A);
+    // fmov d12, x13
+    check(&mut bad, float::convert(Size::X, Float::D, Convert::FromGeneral, 12, 13), 0x9E6701AC);
+    // fmov s14, w15
+    check(&mut bad, float::convert(Size::W, Float::S, Convert::FromGeneral, 14, 15), 0x1E2701EE);
+    // fmov x0, v1.d[1]
+    check(&mut bad, float::move_high(true, 0, 1), 0x9EAE0020);
+    // fmov v2.d[1], x3
+    check(&mut bad, float::move_high(false, 2, 3), 0x9EAF0062);
+    // cnt v0.8b, v1.8b
+    check(&mut bad, float::count_bytes(0, 1), 0x0E205820);
+    // addv b2, v3.8b
+    check(&mut bad, float::add_bytes(2, 3), 0x0E31B862);
+    // orr v4.16b, v5.16b, v6.16b
+    check(&mut bad, float::vector_orr(4, 5, 6), 0x4EA61CA4);
+    // mov v7.16b, v8.16b
+    check(&mut bad, float::vector_orr(7, 8, 8), 0x4EA81D07);
+    // eor v9.16b, v10.16b, v11.16b
+    check(&mut bad, float::vector_eor(9, 10, 11), 0x6E2B1D49);
+    // movi v12.2d, #0
+    check(&mut bad, float::vector_zero(12), 0x6F00E40C);
+    // mov v13.d[1], x14
+    check(&mut bad, float::insert_d(13, 1, 14), 0x4E181DCD);
+    // mov v15.d[0], x16
+    check(&mut bad, float::insert_d(15, 0, 16), 0x4E081E0F);
+    // mov x17, v18.d[1]
+    check(&mut bad, float::extract_d(17, 18, 1), 0x4E183E51);
+    // mov x0, v1.d[0]
+    check(&mut bad, float::extract_d(0, 1, 0), 0x4E083C20);
+    bad
+}
+
+/// How many of the 329 words differ from clang's.
+fn golden() -> u32 {
+    golden_0() + golden_1() + golden_2() + golden_3() + golden_4() + golden_5() + golden_6() + golden_7() + golden_8() + golden_9() + golden_10()
+}
+
+// ---- Properties, as test.c checks them
+
+/// A field of `bits` bits, sign-extended.
+fn sign_extend(value: u32, bits: u32) -> i64 {
+    let v = value as u64;
+    if (v >> (bits - 1)) & 1 == 1 {
+        (v | (!0u64 << bits)).cast_signed()
+    } else {
+        v as i64
+    }
+}
+
+/// Whether a field's immr is below its element, as `imm::bitmask` writes it.
+fn canonical(field: u32) -> bool {
+    let n = (field >> 12) & 1;
+    let immr = (field >> 6) & 63;
+    let imms = field & 63;
+    let combined = n << 6 | (!imms & 63);
+    if combined == 0 {
+        return false;
+    }
+    let len = 31 - combined.leading_zeros();
+    immr < 1 << len
+}
+
+/// Each valid field decodes, encodes and decodes to the same value; the canonical ones come back as they
+/// were, and there are 5,334 of them on X and 1,302 on W.
+fn bitmasks(s: Size, patterns: u32) -> bool {
+    let mut field: u32 = 0;
+    let mut count: u32 = 0;
+    while field < 8192 {
+        if let Some(value) = imm::bitmask_value(field, s) {
+            match imm::bitmask(value, s) {
+                Some(back) => {
+                    if !canonical(back) {
+                        return false;
+                    }
+                    match imm::bitmask_value(back, s) {
+                        Some(again) => {
+                            if again != value {
+                                return false;
+                            }
+                        }
+                        None => return false,
+                    }
+                    if canonical(field) {
+                        if back != field {
+                            return false;
+                        }
+                        count += 1;
+                    }
+                }
+                None => return false,
+            }
+        }
+        field += 1;
+    }
+    count == patterns
+}
+
+/// splitmix64.
+fn next(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+/// What the words leave in their register, on a model of MOVZ, MOVN, MOVK and ORR of a bitmask to zr.
+fn run(words: &[u32], count: usize) -> Option<u64> {
+    let mut x: u64 = 0;
+    let mut i = 0;
+    while i < count {
+        let w = words[i];
+        let wide = (w >> 31) == 1;
+        let opc = (w >> 29) & 3;
+        if (w & 0x1F80_0000) == 0x1280_0000 {
+            let shift = ((w >> 21) & 3) * 16;
+            let imm16 = ((w >> 5) & 0xFFFF) as u64;
+            if opc == 0 {
+                x = !(imm16 << shift);
+            } else if opc == 2 {
+                x = imm16 << shift;
+            } else if opc == 3 {
+                x = (x & !(0xFFFF << shift)) | imm16 << shift;
+            } else {
+                return None;
+            }
+        } else if (w & 0x1F80_0000) == 0x1200_0000 && opc == 1 && ((w >> 5) & 31) == 31 {
+            let s = if wide { Size::X } else { Size::W };
+            match imm::bitmask_value((w >> 10) & 0x1FFF, s) {
+                Some(v) => x = v,
+                None => return None,
+            }
+        } else {
+            return None;
+        }
+        if !wide {
+            x = x & 0xFFFF_FFFF;
+        }
+        i += 1;
+    }
+    Some(x)
+}
+
+fn interesting(state: &mut u64) -> u64 {
+    let r = next(state);
+    let kind = r % 6;
+    if kind == 0 {
+        next(state)
+    } else if kind == 1 {
+        let mut v: u64 = 0;
+        let mut h: u32 = 0;
+        while h < 4 {
+            let pick = next(state) % 3;
+            let half = if pick == 0 { 0 } else if pick == 1 { 0xFFFF } else { next(state) & 0xFFFF };
+            v = v | half << (h * 16);
+            h += 1;
+        }
+        v
+    } else if kind == 2 {
+        next(state) & 0xFFFF
+    } else if kind == 3 {
+        !(next(state) & 0xF_FFFF)
+    } else if kind == 4 {
+        1u64 << (next(state) % 64)
+    } else {
+        next(state) & 0xFFFF_FFFF
+    }
+}
+
+/// 100,000 constants on X, and their low halves on W.
+fn constants() -> bool {
+    let mut state: u64 = 0x0123_4567_89AB_CDEF;
+    let mut words = [0u32; 4];
+    let mut i: u32 = 0;
+    while i < 100_000 {
+        let v = interesting(&mut state);
+        let end = imm::materialize(0, v, Size::X, &mut words, 0);
+        if end < 1 || end > imm::MAX_MATERIALIZE {
+            return false;
+        }
+        match run(&words, end) {
+            Some(x) => {
+                if x != v {
+                    return false;
+                }
+            }
+            None => return false,
+        }
+        let w = v & 0xFFFF_FFFF;
+        let end_w = imm::materialize(0, w, Size::W, &mut words, 0);
+        if end_w < 1 || end_w > 2 {
+            return false;
+        }
+        match run(&words, end_w) {
+            Some(x) => {
+                if x != w {
+                    return false;
+                }
+            }
+            None => return false,
+        }
+        i += 1;
+    }
+    true
+}
+
+fn offset_holds(offset: i64, b: Bytes) -> bool {
+    let size = (1u64 << memory::scale(b)) as i64;
+    let scaled = offset >= 0 && offset % size == 0 && offset / size < 4096;
+    let unscaled = offset >= -256 && offset <= 255;
+    match imm::offset_form(offset, b) {
+        Offset::Scaled { imm12 } => scaled && (imm12 as i64) * size == offset,
+        Offset::Unscaled { imm9 } => !scaled && unscaled && sign_extend(imm9, 9) == offset,
+        Offset::Register => !scaled && !unscaled,
+    }
+}
+
+/// The offset forms of every width over ±70,000, and at random over ±2^31.
+fn offsets() -> bool {
+    let all = [Bytes::One, Bytes::Two, Bytes::Four, Bytes::Eight, Bytes::Sixteen];
+    let mut state: u64 = 7;
+    let mut k = 0;
+    while k < 5 {
+        let b = all[k];
+        let mut offset: i64 = -70_000;
+        while offset <= 70_000 {
+            if !offset_holds(offset, b) {
+                return false;
+            }
+            offset += 1;
+        }
+        let mut i = 0;
+        while i < 100_000 {
+            let offset = ((next(&mut state) & 0xFFFF_FFFF) as i64) - 0x8000_0000;
+            if !offset_holds(offset, b) {
+                return false;
+            }
+            i += 1;
+        }
+        k += 1;
+    }
+    true
+}
+
+/// The branch fields keep their distance, and refuse what is out of reach or not a multiple of 4.
+fn branches() -> bool {
+    let mut state: u64 = 11;
+    let mut i = 0;
+    while i < 200_000 {
+        let mut offset = ((next(&mut state) & 0x3FFF_FFFF) as i64) - 0x2000_0000;
+        if i % 2 == 1 {
+            offset = offset & !3;
+        }
+        let aligned = (offset & 3) == 0;
+        let fits26 = aligned && offset >= -(1 << 27) && offset < 1 << 27;
+        let fits19 = aligned && offset >= -(1 << 20) && offset < 1 << 20;
+        match imm::branch26(offset) {
+            Some(f) => {
+                if !fits26 || sign_extend(f, 26) * 4 != offset {
+                    return false;
+                }
+            }
+            None => {
+                if fits26 {
+                    return false;
+                }
+            }
+        }
+        match imm::branch19(offset) {
+            Some(f) => {
+                if !fits19 || sign_extend(f, 19) * 4 != offset {
+                    return false;
+                }
+            }
+            None => {
+                if fits19 {
+                    return false;
+                }
+            }
+        }
+        i += 1;
+    }
+    true
+}
+
+fn main() -> u8 {
+    if golden() != 0 {
+        return 1;
+    }
+    if !bitmasks(Size::X, 5334) || !bitmasks(Size::W, 1302) {
+        return 2;
+    }
+    if !constants() {
+        return 3;
+    }
+    if !offsets() {
+        return 4;
+    }
+    if !branches() {
+        return 5;
+    }
+    42
+}

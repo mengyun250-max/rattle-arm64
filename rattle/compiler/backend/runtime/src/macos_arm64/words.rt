@@ -1,0 +1,239 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! A small line assembler for the routines: words, labels inside one routine, and references to
+//! symbols. It needs only core and has fixed room, so that a test on stage0's core base can run the
+//! routines' makers. `macos_arm64.rt` turns its result into an `object::Code`.
+
+use super::encode;
+
+/// Room for the longest routine, Start and Spawn being about 80 words each.
+pub const CAPACITY: usize = 192;
+
+pub const MAX_REFERENCES: usize = 24;
+
+pub const MAX_LABELS: usize = 8;
+
+pub const MAX_FIXUPS: usize = 16;
+
+/// What a reference names. `macos_arm64.rt` gives each its `object::Symbol`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    /// A C function by the name that `ld` knows, without the leading `_`.
+    Foreign(&'static str),
+    /// The program's `main`.
+    Main,
+    Settings,
+    InputBounds,
+    Overflow,
+    LoadAddress,
+    PointersStart,
+    PointersEnd,
+    LocalsStart,
+    LocalsEnd,
+    FirstLocal,
+    LocalsAlign,
+}
+
+/// The two relocations that the runtime uses: `object::Field::Branch26` and `AdrpAdd`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Field {
+    Branch26,
+    AdrpAdd,
+}
+
+/// A relocation at `offset` bytes into the routine.
+#[derive(Clone, Copy)]
+pub struct Reference {
+    pub offset: u32,
+    pub field: Field,
+    pub target: Target,
+}
+
+/// How a jump to a label is encoded.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Jump {
+    B,
+    /// `b.cond`, with the condition's number.
+    BCond(u32),
+    Cbz(u32),
+    Cbnz(u32),
+    /// `adr` into this register.
+    Adr(u32),
+}
+
+#[derive(Clone, Copy)]
+struct Fixup {
+    at: usize,
+    label: usize,
+    jump: Jump,
+}
+
+/// A label of one `Words`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Label {
+    index: usize,
+}
+
+const UNBOUND: usize = usize::MAX;
+
+const NO_REFERENCE: Reference = Reference {
+    offset: 0,
+    field: Field::Branch26,
+    target: Target::Main,
+};
+
+const NO_FIXUP: Fixup = Fixup {
+    at: 0,
+    label: 0,
+    jump: Jump::B,
+};
+
+/// A routine being written. If any room runs out, or a jump names a label that is never bound,
+/// `is_whole` turns false and the routine must not be used.
+#[derive(Clone, Copy)]
+pub struct Words {
+    words: [u32; CAPACITY],
+    count: usize,
+    references: [Reference; MAX_REFERENCES],
+    reference_count: usize,
+    labels: [usize; MAX_LABELS],
+    label_count: usize,
+    fixups: [Fixup; MAX_FIXUPS],
+    fixup_count: usize,
+    whole: bool,
+}
+
+impl Words {
+    pub fn new() -> Words {
+        Words {
+            words: [0; CAPACITY],
+            count: 0,
+            references: [NO_REFERENCE; MAX_REFERENCES],
+            reference_count: 0,
+            labels: [UNBOUND; MAX_LABELS],
+            label_count: 0,
+            fixups: [NO_FIXUP; MAX_FIXUPS],
+            fixup_count: 0,
+            whole: true,
+        }
+    }
+
+    pub fn put(&mut self, word: u32) {
+        if self.count < CAPACITY {
+            self.words[self.count] = word;
+            self.count += 1;
+        } else {
+            self.whole = false;
+        }
+    }
+
+    pub fn put_all(&mut self, words: &[u32]) {
+        for word in words {
+            self.put(*word);
+        }
+    }
+
+    /// The four words that load any 64-bit number.
+    pub fn constant(&mut self, rd: u32, value: u64) {
+        let words = encode::constant(rd, value);
+        self.put_all(&words);
+    }
+
+    pub fn label(&mut self) -> Label {
+        if self.label_count < MAX_LABELS {
+            self.label_count += 1;
+        } else {
+            self.whole = false;
+        }
+        Label { index: self.label_count - 1 }
+    }
+
+    /// Binds the label to the next word.
+    pub fn bind(&mut self, label: Label) {
+        if label.index < MAX_LABELS {
+            self.labels[label.index] = self.count;
+        }
+    }
+
+    /// A jump of this form to the label, filled in by `finish`.
+    pub fn jump(&mut self, jump: Jump, label: Label) {
+        if self.fixup_count < MAX_FIXUPS {
+            self.fixups[self.fixup_count] = Fixup { at: self.count, label: label.index, jump };
+            self.fixup_count += 1;
+        } else {
+            self.whole = false;
+        }
+        self.put(0);
+    }
+
+    fn refer(&mut self, field: Field, target: Target) {
+        if self.reference_count < MAX_REFERENCES {
+            let offset = 4 * self.count as u32;
+            self.references[self.reference_count] = Reference { offset, field, target };
+            self.reference_count += 1;
+        } else {
+            self.whole = false;
+        }
+    }
+
+    /// `bl` to the target, through a stub of `ld` if it is foreign.
+    pub fn call(&mut self, target: Target) {
+        self.refer(Field::Branch26, target);
+        self.put(encode::bl(0));
+    }
+
+    /// `b` to the target.
+    pub fn branch(&mut self, target: Target) {
+        self.refer(Field::Branch26, target);
+        self.put(encode::b(0));
+    }
+
+    /// `adrp rd; add rd, rd`, which the linker makes the target's address.
+    pub fn address(&mut self, rd: u32, target: Target) {
+        self.refer(Field::AdrpAdd, target);
+        self.put(encode::adrp(rd));
+        self.put(encode::add_imm(rd, rd, 0));
+    }
+
+    /// Fills in the jumps to labels. A label that no jump reached may stay unbound.
+    pub fn finish(&mut self) {
+        for index in 0..self.fixup_count {
+            let fixup = self.fixups[index];
+            let target = if fixup.label < MAX_LABELS { self.labels[fixup.label] } else { UNBOUND };
+            if target == UNBOUND || fixup.at >= self.count {
+                self.whole = false;
+            } else {
+                let offset = 4 * (target as i64 - fixup.at as i64);
+                self.words[fixup.at] = match fixup.jump {
+                    Jump::B => encode::b(offset),
+                    Jump::BCond(cond) => encode::b_cond(cond, offset),
+                    Jump::Cbz(rt) => encode::cbz(rt, offset),
+                    Jump::Cbnz(rt) => encode::cbnz(rt, offset),
+                    Jump::Adr(rd) => encode::adr(rd, offset),
+                };
+            }
+        }
+        self.fixup_count = 0;
+    }
+
+    pub fn is_whole(&self) -> bool {
+        self.whole
+    }
+
+    pub fn count(&self) -> usize {
+        self.count
+    }
+
+    pub fn word(&self, index: usize) -> u32 {
+        if index < self.count { self.words[index] } else { 0 }
+    }
+
+    pub fn reference_count(&self) -> usize {
+        self.reference_count
+    }
+
+    pub fn reference(&self, index: usize) -> Reference {
+        if index < self.reference_count { self.references[index] } else { NO_REFERENCE }
+    }
+}

@@ -1,16 +1,13 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
 
-//! Linux's clocks, and its forms of a time.
+//! The system's clocks (`sys` picks Linux's or Darwin's), and Linux's forms of a time.
 
 use core::time::Duration;
 use crate::fmt::{self, Formatter};
 use crate::io;
 use crate::os::fd::checked;
-use crate::os::linux;
-
-const CLOCK_REALTIME: u32 = 0;
-const CLOCK_MONOTONIC: u32 = 1;
+use crate::sys::{self, CLOCK_MONOTONIC, CLOCK_REALTIME};
 
 const SIGN_BIT: u64 = 0x8000_0000_0000_0000;
 
@@ -75,9 +72,9 @@ impl Reading {
     {
         let mut bytes = [0; 16];
         let answer = if is_monotonic {
-            linux::clock_gettime(CLOCK_MONOTONIC, &mut bytes)
+            sys::clock_gettime(CLOCK_MONOTONIC, &mut bytes)
         } else {
-            linux::clock_gettime(CLOCK_REALTIME, &mut bytes)
+            sys::clock_gettime(CLOCK_REALTIME, &mut bytes)
         };
         if answer != 0 {
             abort();
@@ -90,7 +87,7 @@ impl Reading {
     #[unconfined]
     pub(super) fn try_monotonic() -> io::Result<Reading> {
         let mut bytes = [0; 16];
-        checked(linux::clock_gettime(CLOCK_MONOTONIC, &mut bytes))?;
+        checked(sys::clock_gettime(CLOCK_MONOTONIC, &mut bytes))?;
         Ok(Reading::decode(bytes))
     }
 
@@ -102,7 +99,7 @@ impl Reading {
         ensures io { specs.time.Asks false io.old io.new λ now. specs.time.at_if_ok specs.time.place result ≡ now }
     {
         let mut bytes = [0; 16];
-        checked(linux::clock_gettime(CLOCK_REALTIME, &mut bytes))?;
+        checked(sys::clock_gettime(CLOCK_REALTIME, &mut bytes))?;
         Ok(Reading::decode(bytes))
     }
 

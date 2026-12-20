@@ -8,8 +8,8 @@ use crate::fs::File;
 use crate::fs::extended::AT_EMPTY_PATH;
 use crate::fs::system::to_unit;
 use crate::io;
-use crate::os::linux;
 use crate::time::SystemTime;
+use crate::sys;
 
 /// In place of the nanoseconds, this leaves a time as it is.
 const UTIME_OMIT: u32 = 0x3fff_fffe;
@@ -62,7 +62,7 @@ impl File {
         let (accessed, modified) = whole.split_at_mut(16);
         accessed.copy_from_slice(&encode(times.accessed));
         modified.copy_from_slice(&encode(times.modified));
-        to_unit(linux::utimensat(self.descriptor(), &[0], Some(&bytes), AT_EMPTY_PATH))
+        to_unit(sys::utimensat(self.descriptor(), &[0], Some(&bytes), AT_EMPTY_PATH))
     }
 
     #[partial]

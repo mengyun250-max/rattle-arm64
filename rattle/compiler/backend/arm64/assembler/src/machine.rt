@@ -1,0 +1,412 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! The lowerings that `encode.rt` sends here: the floats, with the float compare that leaves x86's
+//! flags; ymm15 as the pair v30:v31; the locked instructions as LSE atomics plus a compare; explicit
+//! distances; and `syscall`.
+//!
+//! Registers are the port's map (`encode::number`). x16 and x17 are scratch here as in `encode.rt`,
+//! v16 is a float temporary, and v28 and v29 are ymm15's. None of these is a mapped register, and x18
+//! and v8 to v15 are never touched. No lowering here takes rsp as a value register; as a base of an
+//! address it is sp.
+//!
+//! The C twin is tests/ref/ref.c (`machine_`), whose sequences run natively on this Mac against a
+//! model of what the x86 instruction does.
+
+use crate::encode::number;
+use crate::flags::Flags;
+use crate::instruction::{
+    Address, FloatOp, LockedOp, Precision, Register, RelativeOp, Rounding, Width, Xmm,
+};
+use arm64_encode::branch::Trap;
+use arm64_encode::data::{Arith, Logic, OneSource, Select, Wide};
+use arm64_encode::float::{Convert, FloatOne, FloatThree, FloatTwo};
+use arm64_encode::imm::MAX_MATERIALIZE;
+use arm64_encode::memory::{Access, Atomic, Bytes, PairIndex};
+use arm64_encode::{Cond, Extend, Float, SP, Shift, Size, ZR, branch, data, float, imm, memory, reg};
+
+/// The scratch registers, as `encode.rt`'s TEMP and OPERAND.
+pub const SCRATCH: u32 = 16;
+pub const SCRATCH2: u32 = 17;
+
+/// ymm15 is v30 (its low 16 bytes) and v31; v28 and v29 hold a second 32 bytes.
+pub const WIDE_LOW: u32 = 30;
+pub const WIDE_HIGH: u32 = 31;
+const WIDE_TEMP_LOW: u32 = 28;
+const WIDE_TEMP_HIGH: u32 = 29;
+
+/// For a float's mask, as v16.
+const FLOAT_TEMP: u32 = 16;
+
+/// AXFLAG (FEAT_FlagM2): turns fcmp's flags into Z = equal or unordered, C = greater or equal, and
+/// N = V = 0.
+pub const AXFLAG: u32 = 0xD500_405F;
+
+/// N:immr:imms of 2^63 - 1, a bitmask immediate on X.
+const MAX_SIGNED_MASK: u32 = 0x103E;
+
+/// The trap for a `syscall`.
+pub const SYSCALL_TRAP: u32 = 0x5C;
+
+#[inline(always)]
+fn put(out: &mut Vec<u8>, word: u32) {
+    out.extend_from_slice(&word.to_le_bytes());
+}
+
+/// An xmm register's number: xmm0 to xmm7 are v0 to v7.
+pub fn vector(x: Xmm) -> u32 {
+    x as u32
+}
+
+fn format_of(precision: Precision) -> Float {
+    match precision {
+        Precision::Single => Float::S,
+        Precision::Double => Float::D,
+    }
+}
+
+fn bytes_of(width: Width) -> Bytes {
+    match width {
+        Width::Bits8 => Bytes::One,
+        Width::Bits16 => Bytes::Two,
+        Width::Bits32 => Bytes::Four,
+        Width::Bits64 => Bytes::Eight,
+    }
+}
+
+fn bits_of(width: Width) -> u32 {
+    match width {
+        Width::Bits8 => 8,
+        Width::Bits16 => 16,
+        Width::Bits32 => 32,
+        Width::Bits64 => 64,
+    }
+}
+
+/// RMIF xn, #0, #mask (FEAT_FlagM): copies the low four bits of xn into N, Z, C and V where the mask
+/// has them.
+pub fn rmif(rn: u32, mask: u32) -> u32 {
+    0xBA00_0400 | reg(rn) << 5 | (mask & 15)
+}
+
+// ---- Floats. A scalar op writes its whole register, where x86 keeps the bits above the scalar; the
+// backend never reads them.
+
+/// movq xmm, r. The upper half becomes 0, as x86's does.
+pub fn to_xmm(out: &mut Vec<u8>, x: Xmm, r: Register) {
+    put(out, float::convert(Size::X, Float::D, Convert::FromGeneral, vector(x), number(r)));
+}
+
+/// movd or movq r, xmm: a single's bits are zero-extended.
+pub fn from_xmm(out: &mut Vec<u8>, precision: Precision, r: Register, x: Xmm) {
+    match precision {
+        Precision::Double => put(
+            out,
+            float::convert(Size::X, Float::D, Convert::ToGeneral, number(r), vector(x)),
+        ),
+        Precision::Single => put(
+            out,
+            float::convert(Size::W, Float::S, Convert::ToGeneral, number(r), vector(x)),
+        ),
+    }
+}
+
+/// x = x op y, or op y for Sqrt and Round.
+pub fn float(out: &mut Vec<u8>, op: FloatOp, precision: Precision, x: Xmm, y: Xmm) {
+    let f = format_of(precision);
+    let d = vector(x);
+    let m = vector(y);
+    let word = match op {
+        FloatOp::Add => float::float_two(f, FloatTwo::Add, d, d, m),
+        FloatOp::Sub => float::float_two(f, FloatTwo::Sub, d, d, m),
+        FloatOp::Mul => float::float_two(f, FloatTwo::Mul, d, d, m),
+        FloatOp::Div => float::float_two(f, FloatTwo::Div, d, d, m),
+        FloatOp::Sqrt => float::float_one(f, FloatOne::Sqrt, d, m),
+        FloatOp::Round(rounding) => float::float_one(f, round_op(rounding), d, m),
+    };
+    put(out, word);
+}
+
+fn round_op(rounding: Rounding) -> FloatOne {
+    match rounding {
+        Rounding::TiesEven => FloatOne::RoundN,
+        Rounding::TowardNegative => FloatOne::RoundM,
+        Rounding::TowardPositive => FloatOne::RoundP,
+        Rounding::TowardZero => FloatOne::RoundZ,
+    }
+}
+
+/// sum += x * y, rounded once.
+pub fn mul_add(out: &mut Vec<u8>, precision: Precision, sum: Xmm, x: Xmm, y: Xmm) {
+    let s = vector(sum);
+    put(out, float::float_three(format_of(precision), FloatThree::Madd, s, vector(x), vector(y), s));
+}
+
+/// cvtsi2sd or cvtsi2ss from a signed 64-bit integer, in the current rounding mode.
+pub fn int_to_float(out: &mut Vec<u8>, precision: Precision, x: Xmm, r: Register) {
+    put(out, float::convert(Size::X, format_of(precision), Convert::Scvtf, vector(x), number(r)));
+}
+
+/// cvttsd2si or cvttss2si to 64 bits. x86 gives 2^63 for a NaN and for any value out of range, where
+/// fcvtzs saturates and gives 0 for a NaN. No value in range converts to 2^63 - 1, so that one moves
+/// to 2^63; then so does a NaN, which fcmeq finds without touching NZCV. The flags stay.
+pub fn float_to_int(out: &mut Vec<u8>, precision: Precision, r: Register, x: Xmm) {
+    let f = format_of(precision);
+    let rd = number(r);
+    let v = vector(x);
+    put(out, float::convert(Size::X, f, Convert::Fcvtzs, rd, v));
+    // x17 = 1 where rd = 2^63 - 1, else 0; then rd + x17.
+    put(out, data::logic_imm(Size::X, Logic::Eor, SCRATCH2, rd, MAX_SIGNED_MASK));
+    put(out, data::one_source(Size::X, OneSource::Clz, SCRATCH2, SCRATCH2));
+    put(out, data::lsr_imm(Size::X, SCRATCH2, SCRATCH2, 6));
+    put(out, data::arith_reg(Size::X, Arith::Add, rd, rd, SCRATCH2, Shift::Lsl, 0));
+    // x16 = all ones where x isn't a NaN: fcmeq gives 32 of them for a single, which sbfx widens.
+    // Then rd = rd & x16 | 2^63 & ~x16.
+    put(out, compare_equal(f, FLOAT_TEMP, v));
+    match f {
+        Float::D => put(out, float::convert(Size::X, Float::D, Convert::ToGeneral, SCRATCH, FLOAT_TEMP)),
+        Float::S => {
+            put(out, float::convert(Size::W, Float::S, Convert::ToGeneral, SCRATCH, FLOAT_TEMP));
+            put(out, data::sbfx(Size::X, SCRATCH, SCRATCH, 0, 32));
+        }
+    }
+    put(out, data::logic_reg(Size::X, Logic::And, false, rd, rd, SCRATCH, Shift::Lsl, 0));
+    put(out, data::move_wide(Size::X, Wide::Movz, SCRATCH2, 3, 0x8000));
+    put(out, data::logic_reg(Size::X, Logic::And, true, SCRATCH2, SCRATCH2, SCRATCH, Shift::Lsl, 0));
+    put(out, data::logic_reg(Size::X, Logic::Orr, false, rd, rd, SCRATCH2, Shift::Lsl, 0));
+}
+
+/// FCMEQ (scalar) of a register with itself: all ones where it isn't a NaN.
+fn compare_equal(f: Float, rd: u32, rn: u32) -> u32 {
+    let base = match f {
+        Float::D => 0x5E60_E400,
+        Float::S => 0x5E20_E400,
+    };
+    base | reg(rn) << 16 | reg(rn) << 5 | reg(rd)
+}
+
+/// cvtsd2ss or cvtss2sd: x = y, in precision `to`, from the other.
+pub fn float_to_float(out: &mut Vec<u8>, to: Precision, x: Xmm, y: Xmm) {
+    let word = match to {
+        Precision::Double => float::float_one(Float::S, FloatOne::ToD, vector(x), vector(y)),
+        Precision::Single => float::float_one(Float::D, FloatOne::ToS, vector(x), vector(y)),
+    };
+    put(out, word);
+}
+
+/// ucomis as fcmp, which raises no exception for a quiet NaN either. fcmp gives NZCV 1000 for less,
+/// 0110 for equal, 0010 for greater and 0011 for unordered; then x16 = all ones where unordered,
+/// AXFLAG makes Z = ZF and C = NOT CF, and RMIF puts PF in N and V. So the flags are `Float`.
+pub fn ucomis(out: &mut Vec<u8>, flags: &mut Flags, precision: Precision, x: Xmm, y: Xmm) {
+    put(out, float::float_compare(format_of(precision), false, vector(x), vector(y), false));
+    put(out, data::csetm(Size::X, SCRATCH, Cond::Vs));
+    put(out, AXFLAG);
+    put(out, rmif(SCRATCH, 9));
+    *flags = Flags::Float;
+}
+
+// ---- Addresses
+
+/// The register that holds base + offset: the base itself, or x17. The flags stay.
+pub fn address(out: &mut Vec<u8>, at: Address) -> u32 {
+    let base = number(at.base);
+    if at.offset == 0 {
+        return base;
+    }
+    let offset = at.offset as i64;
+    let op = if offset < 0 { Arith::Sub } else { Arith::Add };
+    if let Some(imm) = imm::arith(offset.unsigned_abs()) {
+        put(out, data::arith_imm(Size::X, op, SCRATCH2, base, imm));
+        return SCRATCH2;
+    }
+    let mut words = [0u32; MAX_MATERIALIZE];
+    let end = imm::materialize(SCRATCH2, offset.cast_unsigned(), Size::X, &mut words, 0);
+    let mut i = 0;
+    while i < end {
+        put(out, words[i]);
+        i += 1;
+    }
+    // The extended form, in which 31 in rn is sp.
+    put(out, data::arith_ext(Size::X, Arith::Add, SCRATCH2, base, SCRATCH2, Extend::Uxtx, 0));
+    SCRATCH2
+}
+
+// ---- Locked
+
+/// Writes the old value from x16 to r as x86 does: a byte or a half into the low bits only, 32 bits
+/// zero-extended, or all 64.
+fn put_back(out: &mut Vec<u8>, width: Width, r: u32) {
+    let word = match width {
+        Width::Bits8 => data::bfi(Size::X, r, SCRATCH, 0, 8),
+        Width::Bits16 => data::bfi(Size::X, r, SCRATCH, 0, 16),
+        Width::Bits32 => data::mov_reg(Size::W, r, SCRATCH),
+        Width::Bits64 => data::mov_reg(Size::X, r, SCRATCH),
+    };
+    put(out, word);
+}
+
+/// lock xchg, lock xadd and lock cmpxchg, as LSE atomics with acquire and release, which order as
+/// x86's locked instructions do (Linux maps its fully ordered atomics to the same). rax holds the
+/// expected value of a CompareSwap; where it doesn't match, it gets the old value at the width (all
+/// of rax for 32 bits, the low bits for 8 and 16), and the flags are those of `cmp rax, old` at the
+/// width. Swap keeps the flags, and Add leaves them Unknown.
+pub fn locked(
+    out: &mut Vec<u8>,
+    flags: &mut Flags,
+    op: LockedOp,
+    width: Width,
+    at: Address,
+    r: Register,
+) {
+    let value = number(r);
+    let base = address(out, at);
+    let b = bytes_of(width);
+    match op {
+        LockedOp::Swap => {
+            put(out, memory::atomic(Atomic::Swp, b, true, true, value, SCRATCH, base));
+            put_back(out, width, value);
+        }
+        LockedOp::Add => {
+            put(out, memory::atomic(Atomic::Add, b, true, true, value, SCRATCH, base));
+            put_back(out, width, value);
+            *flags = Flags::Unknown;
+        }
+        LockedOp::CompareSwap => {
+            let rax = number(Register::Rax);
+            put(out, data::mov_reg(Size::X, SCRATCH, rax));
+            put(out, memory::compare_swap(b, true, true, SCRATCH, value, base));
+            match width {
+                Width::Bits64 => {
+                    put(out, data::cmp_reg(Size::X, rax, SCRATCH));
+                    put(out, data::mov_reg(Size::X, rax, SCRATCH));
+                }
+                Width::Bits32 => {
+                    put(out, data::cmp_reg(Size::W, rax, SCRATCH));
+                    put(out, data::select(Size::X, Select::Csel, rax, rax, SCRATCH, Cond::Eq));
+                }
+                Width::Bits8 | Width::Bits16 => {
+                    // Both at the top, so that the flags are those of the narrow subtraction.
+                    let shift = 64 - bits_of(width);
+                    put(out, data::lsl_imm(Size::X, SCRATCH2, rax, shift));
+                    put(out, data::arith_reg(Size::X, Arith::Subs, ZR, SCRATCH2, SCRATCH, Shift::Lsl, shift));
+                    put(out, data::bfi(Size::X, rax, SCRATCH, 0, bits_of(width)));
+                }
+            }
+            *flags = Flags::SubLike;
+        }
+    }
+}
+
+// ---- ymm15 as v30:v31
+
+/// CMEQ (vector, 2D).
+fn compare_lanes(rd: u32, rn: u32, rm: u32) -> u32 {
+    0x6EE0_8C00 | reg(rm) << 16 | reg(rn) << 5 | reg(rd)
+}
+
+/// USHR (vector, 2D) by 63: each lane's top bit.
+fn sign_lanes(rd: u32, rn: u32) -> u32 {
+    0x6F41_0400 | reg(rn) << 5 | reg(rd)
+}
+
+/// DUP (element, 2D) of lane 0.
+fn spread_lane(rd: u32, rn: u32) -> u32 {
+    0x4E08_0400 | reg(rn) << 5 | reg(rd)
+}
+
+/// An ldp or stp of `first` and the next q register at the address.
+fn pair_at(out: &mut Vec<u8>, op: Access, first: u32, at: Address) {
+    if let Some(imm7) = imm::pair(at.offset as i64, Bytes::Sixteen) {
+        put(out, memory::pair(op, Bytes::Sixteen, PairIndex::Offset, first, first + 1, number(at.base), imm7));
+        return;
+    }
+    let base = address(out, at);
+    put(out, memory::pair(op, Bytes::Sixteen, PairIndex::Offset, first, first + 1, base, 0));
+}
+
+/// Reads 32 bytes into ymm15.
+pub fn load_wide(out: &mut Vec<u8>, from: Address) {
+    pair_at(out, Access::LoadVector, WIDE_LOW, from);
+}
+
+/// Writes the 32 bytes of ymm15.
+pub fn store_wide(out: &mut Vec<u8>, to: Address) {
+    pair_at(out, Access::StoreVector, WIDE_LOW, to);
+}
+
+/// Each 64-bit quarter of ymm15 becomes all ones where it equals that of the 32 bytes, else 0.
+pub fn equal_wide(out: &mut Vec<u8>, with: Address) {
+    pair_at(out, Access::LoadVector, WIDE_TEMP_LOW, with);
+    put(out, compare_lanes(WIDE_LOW, WIDE_LOW, WIDE_TEMP_LOW));
+    put(out, compare_lanes(WIDE_HIGH, WIDE_HIGH, WIDE_TEMP_HIGH));
+}
+
+/// The top bit of each quarter of ymm15, as bits 0 to 3 of r, and 0 above.
+pub fn signs_wide(out: &mut Vec<u8>, r: Register) {
+    let rd = number(r);
+    put(out, sign_lanes(WIDE_TEMP_LOW, WIDE_LOW));
+    put(out, sign_lanes(WIDE_TEMP_HIGH, WIDE_HIGH));
+    put(out, float::convert(Size::X, Float::D, Convert::ToGeneral, SCRATCH, WIDE_TEMP_LOW));
+    put(out, float::extract_d(SCRATCH2, WIDE_TEMP_LOW, 1));
+    put(out, data::logic_reg(Size::X, Logic::Orr, false, SCRATCH, SCRATCH, SCRATCH2, Shift::Lsl, 1));
+    put(out, float::convert(Size::X, Float::D, Convert::ToGeneral, SCRATCH2, WIDE_TEMP_HIGH));
+    put(out, data::logic_reg(Size::X, Logic::Orr, false, SCRATCH, SCRATCH, SCRATCH2, Shift::Lsl, 2));
+    put(out, float::extract_d(SCRATCH2, WIDE_TEMP_HIGH, 1));
+    put(out, data::logic_reg(Size::X, Logic::Orr, false, rd, SCRATCH, SCRATCH2, Shift::Lsl, 3));
+}
+
+/// Puts the low 64 bits of xmm x in each quarter of ymm15.
+pub fn spread_wide(out: &mut Vec<u8>, x: Xmm) {
+    put(out, spread_lane(WIDE_LOW, vector(x)));
+    put(out, spread_lane(WIDE_HIGH, vector(x)));
+}
+
+// ---- Explicit distances and syscall
+
+/// A two's complement distance.
+fn signed(distance: u32) -> i64 {
+    if distance < 1 << 31 {
+        distance as i64
+    } else {
+        distance as i64 - (1i64 << 32)
+    }
+}
+
+/// Relative(op, distance). x86 counts the distance from the end of the instruction, and so does this,
+/// from the end of its words, so the code between must be counted in A64 bytes. A b.cond or an adr
+/// reaches 1 MiB and a `b` or `bl` 128 MiB; a distance beyond that panics.
+pub fn relative(out: &mut Vec<u8>, flags: &mut Flags, op: RelativeOp, distance: u32) {
+    let d = signed(distance);
+    match op {
+        RelativeOp::Jump => put(out, branch::branch(false, reached(imm::branch26(d + 4)))),
+        RelativeOp::Call => {
+            put(out, branch::branch(true, reached(imm::branch26(d + 4))));
+            *flags = Flags::Unknown;
+        }
+        RelativeOp::JumpIf(condition) => {
+            let c = flags.condition(out, condition);
+            put(out, branch::branch_cond(c, reached(imm::branch19(d + 4))));
+        }
+        RelativeOp::LoadAddress(r) => match r {
+            Register::Rsp => {
+                put(out, data::adr(SCRATCH, reached(imm::adr(d + 8))));
+                put(out, data::arith_imm(Size::X, Arith::Add, SP, SCRATCH, 0));
+            }
+            _ => put(out, data::adr(number(r), reached(imm::adr(d + 4)))),
+        },
+    }
+}
+
+fn reached(field: Option<u32>) -> u32 {
+    match field {
+        Some(it) => it,
+        None => panic!("assembler: an explicit distance doesn't reach"),
+    }
+}
+
+/// A Linux `syscall` has no meaning here. The runtime's system calls are stubs into the shim (P2.2,
+/// P3.8), which an instruction can't name, so this traps.
+pub fn syscall(out: &mut Vec<u8>, flags: &mut Flags) {
+    put(out, branch::exception(Trap::Brk, SYSCALL_TRAP));
+    *flags = Flags::Unknown;
+}

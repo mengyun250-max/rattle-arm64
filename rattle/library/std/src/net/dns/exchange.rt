@@ -9,11 +9,11 @@ use crate::net::dns::Resolver;
 use crate::net::dns::message::{Answer, IPV4, IPV6, Name, answer_to};
 use crate::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, UdpSocket};
 use crate::os::fd::checked;
-use crate::os::linux;
 use crate::slice::ToVec;
 use crate::time::Instant;
 use crate::vec;
 use crate::vec::Vec;
+use crate::sys;
 
 /// A server sends no more in a datagram unless it is asked to.
 const DATAGRAM_BYTES: usize = 512;
@@ -98,7 +98,7 @@ fn outcome(mut first: Question, mut second: Question) -> Outcome {
 fn random_bytes() -> io::Result<[u8; 4]> {
     let mut bytes = [0; 4];
     loop {
-        match checked(linux::getrandom(&mut bytes, 0)) {
+        match checked(sys::getrandom(&mut bytes, 0)) {
             Ok(4) => return Ok(bytes),
             Ok(_) => {}
             Err(error) => error.unless_interrupted()?,

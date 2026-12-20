@@ -1,0 +1,514 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Turns an x86-shaped instruction into A64 words: the integer, memory and control instructions here,
+//! the float, wide and locked ones in `machine`.
+//!
+//! The registers follow the port's map: rdi, rsi, rdx, rcx, r8 and r9 are x0 to x5, rax is x6, r10 x7,
+//! r11 x8, rbx x19, r12 x20, r13 x21, r14 x28, r15 x27, rbp x29 and rsp sp. x16 and x17 are scratch here,
+//! and v16 for popcount. x18 is never used. x30, the return address of a `bl`, is only saved and restored,
+//! by `PushFrame` and `PopFrame`.
+//!
+//! x86's flags are kept as A64's, with `Flags` saying how they relate: ADDS gives x86's CF in C, SUBS its
+//! inverse. Each arm sets the state that its last flag-setting word leaves.
+//!
+//! A line-by-line C twin is the reference this was translated from (scratch w2-P3.4b/lower.c, on top of
+//! tests/ref/ref.c for flags and machine). Its words run natively in a MAP_JIT harness against an x86
+//! model of each instruction: registers, memory, sp and all ten integer conditions after each sequence.
+
+use crate::flags::Flags;
+use crate::instruction::Instruction::*;
+use crate::instruction::Source::{Imm, Mem, Reg};
+use crate::instruction::Width::{Bits8, Bits16, Bits32, Bits64};
+use crate::instruction::{Address, AluOp, BitsOp, Condition, Instruction, Register, ShiftOp, Source, Width};
+use crate::machine;
+use arm64_encode::branch::Barrier;
+use arm64_encode::data::{Arith, Logic, OneSource, Select, ThreeSource, TwoSource, Wide};
+use arm64_encode::float::Convert;
+use arm64_encode::imm::MAX_MATERIALIZE;
+use arm64_encode::memory::{Access, Bytes, Index, PairIndex};
+use arm64_encode::{
+    Cond, Extend, FP, Float, LR, SP, Shift, Size, ZR, branch, data, float, imm, memory,
+};
+
+/// Holds a value on its way to or from sp.
+pub const TEMP: u32 = 16;
+/// Holds an operand, an offset or a condition.
+pub const OPERAND: u32 = 17;
+/// The vector register for popcount.
+const VTEMP: u32 = 16;
+
+pub fn encode(out: &mut Vec<u8>, flags: &mut Flags, instruction: Instruction) {
+    match instruction {
+        Mov(r, from) => mov(out, r, from),
+        MovAbs(r, n) => set_constant(out, r, n),
+        Lea(r, address) => add_offset(out, number(r), number(address.base), address.offset),
+        LeaWide(r, n) => lea_wide(out, r, n),
+        Load(r, width, from) => load(out, r, width, from),
+        Store(width, to, r) => store(out, width, to, r),
+        ZeroExtend(r, width) => extend(out, r, width, false),
+        SignExtend(r, width) => extend(out, r, width, true),
+
+        Alu(op, r, from) => alu(out, flags, op, r, from),
+        Imul(r, from) => imul(out, flags, r, from),
+        Cqo => word(out, data::asr_imm(Size::X, number(Register::Rdx), number(Register::Rax), 63)),
+        Mul(r) => mul_wide(out, flags, r),
+        Div(r) => divide(out, flags, r, false),
+        Idiv(r) => divide(out, flags, r, true),
+        Shift(op, r) => shift(out, flags, op, r),
+        ShiftImm(op, r, count) => shift_by(out, flags, op, r, count),
+        Rorx(r, count) => rorx(out, r, count),
+        Set(condition, r) => set(out, flags, condition, r),
+        Cmov(condition, r, from) => cmov(out, flags, condition, r, from),
+        Bits(op, r, from) => bits(out, flags, op, r, from),
+        Locked(op, width, address, r) => machine::locked(out, flags, op, width, address, r),
+
+        ToXmm(x, r) => machine::to_xmm(out, x, r),
+        FromXmm(precision, r, x) => machine::from_xmm(out, precision, r, x),
+        Float(op, precision, x, y) => machine::float(out, op, precision, x, y),
+        MulAdd(precision, sum, x, y) => machine::mul_add(out, precision, sum, x, y),
+        Ucomis(precision, x, y) => machine::ucomis(out, flags, precision, x, y),
+        IntToFloat(precision, x, r) => machine::int_to_float(out, precision, x, r),
+        FloatToInt(precision, r, x) => machine::float_to_int(out, precision, r, x),
+        FloatToFloat(to, x, y) => machine::float_to_float(out, to, x, y),
+
+        LoadWide(from) => machine::load_wide(out, from),
+        StoreWide(to) => machine::store_wide(out, to),
+        EqualWide(with) => machine::equal_wide(out, with),
+        SignsWide(r) => machine::signs_wide(out, r),
+        SpreadWide(x) => machine::spread_wide(out, x),
+        // Only a speed hint on x86; nothing here reads ymm15's high half before writing it.
+        ClearHighHalves => {}
+
+        Relative(op, distance) => machine::relative(out, flags, op, distance),
+        CallIndirect(r) => word(out, branch::branch_reg(branch::Jump::Blr, number(r))),
+        JumpIndirect(r) => word(out, branch::branch_reg(branch::Jump::Br, number(r))),
+        Ret => word(out, branch::ret()),
+        Ud2 => word(out, branch::udf(0)),
+        Syscall => machine::syscall(out, flags),
+        // ISB rather than YIELD, which Apple's cores treat as a NOP; Rust's spin_loop chose the same.
+        Pause => word(out, branch::barrier(Barrier::Isb, branch::SY)),
+
+        LoadAcquire(r, width, from) => load_acquire(out, r, width, from),
+        StoreRelease(width, to, r) => store_release(out, width, to, r),
+        // DMB ISH orders loads and stores both ways, as Linux's smp_mb does here. The flags stay.
+        Fence(_) => word(out, branch::barrier(Barrier::Dmb, branch::ISH)),
+        PushFrame => word(out, memory::pair(Access::Store, Bytes::Eight, PairIndex::Pre, FP, LR, SP, PAIR_DOWN)),
+        PopFrame => word(out, memory::pair(Access::Load, Bytes::Eight, PairIndex::Post, FP, LR, SP, PAIR_UP)),
+    }
+}
+
+#[inline(always)]
+pub fn word(out: &mut Vec<u8>, w: u32) {
+    out.extend_from_slice(&w.to_le_bytes());
+}
+
+/// The A64 number of an x86 register: 31 for rsp, which only some fields read as sp.
+pub fn number(r: Register) -> u32 {
+    match r {
+        Register::Rax => 6,
+        Register::Rcx => 3,
+        Register::Rdx => 2,
+        Register::Rbx => 19,
+        Register::Rsp => SP,
+        Register::Rbp => 29,
+        Register::Rsi => 1,
+        Register::Rdi => 0,
+        Register::R8 => 4,
+        Register::R9 => 5,
+        Register::R10 => 7,
+        Register::R11 => 8,
+        Register::R12 => 20,
+        Register::R13 => 21,
+        Register::R14 => 28,
+        Register::R15 => 27,
+    }
+}
+
+fn is_sp(r: Register) -> bool {
+    match r {
+        Register::Rsp => true,
+        _ => false,
+    }
+}
+
+/// `r` as a register that any field reads: sp goes to `scratch` first.
+pub fn readable(out: &mut Vec<u8>, r: Register, scratch: u32) -> u32 {
+    if is_sp(r) {
+        word(out, data::mov_sp(Size::X, scratch, SP));
+        return scratch;
+    }
+    number(r)
+}
+
+/// Where to write `r`: TEMP for sp, which `written` then moves.
+pub fn writable(r: Register) -> u32 {
+    if is_sp(r) { TEMP } else { number(r) }
+}
+
+pub fn written(out: &mut Vec<u8>, r: Register) {
+    if is_sp(r) {
+        word(out, data::mov_sp(Size::X, SP, TEMP));
+    }
+}
+
+/// rd = value, where rd is not 31.
+pub fn materialize(out: &mut Vec<u8>, rd: u32, value: u64) {
+    let mut words = [0u32; MAX_MATERIALIZE];
+    let end = imm::materialize(rd, value, Size::X, &mut words, 0);
+    let mut i = 0;
+    while i < end {
+        word(out, words[i]);
+        i += 1;
+    }
+}
+
+/// The sign-extended 64 bits of a 32-bit number.
+fn extended(n: i32) -> u64 {
+    (n as i64).cast_unsigned()
+}
+
+pub fn bytes_of(width: Width) -> Bytes {
+    match width {
+        Bits8 => Bytes::One,
+        Bits16 => Bytes::Two,
+        Bits32 => Bytes::Four,
+        Bits64 => Bytes::Eight,
+    }
+}
+
+fn bits_of(width: Width) -> u32 {
+    match width {
+        Bits8 => 8,
+        Bits16 => 16,
+        Bits32 => 32,
+        Bits64 => 64,
+    }
+}
+
+/// A load or store of rt at the address. An offset that no form holds goes to OPERAND.
+pub fn access(out: &mut Vec<u8>, op: Access, b: Bytes, rt: u32, at: Address) {
+    let form = imm::offset_form(at.offset as i64, b);
+    match memory::load_store_offset(op, b, rt, number(at.base), form) {
+        Some(direct) => word(out, direct),
+        None => {
+            materialize(out, OPERAND, extended(at.offset));
+            word(out, memory::load_store_reg(op, b, rt, number(at.base), OPERAND, Index::Lsl, false));
+        }
+    }
+}
+
+/// rd = rn + offset, where either may be sp, and the flags stay.
+fn add_offset(out: &mut Vec<u8>, rd: u32, rn: u32, offset: i32) {
+    let wide = offset as i64;
+    let op = if wide >= 0 { Arith::Add } else { Arith::Sub };
+    let size = if wide >= 0 { wide.cast_unsigned() } else { (-wide).cast_unsigned() };
+    if let Some(one) = imm::arith(size) {
+        word(out, data::arith_imm(Size::X, op, rd, rn, one));
+        return;
+    }
+    if let Some(two) = imm::split_arith(size) {
+        word(out, data::arith_imm(Size::X, op, rd, rn, two.high));
+        word(out, data::arith_imm(Size::X, op, rd, rd, two.low));
+        return;
+    }
+    materialize(out, TEMP, extended(offset));
+    word(out, data::arith_ext(Size::X, Arith::Add, rd, rn, TEMP, Extend::Sxtx, 0));
+}
+
+/// A second operand in a register: OPERAND for a number or memory, and the zero register for 0.
+fn operand(out: &mut Vec<u8>, from: Source) -> u32 {
+    match from {
+        Reg(r) => readable(out, r, OPERAND),
+        Mem(address) => {
+            access(out, Access::Load, Bytes::Eight, OPERAND, address);
+            OPERAND
+        }
+        Imm(n) => {
+            if n == 0 {
+                return ZR;
+            }
+            materialize(out, OPERAND, extended(n));
+            OPERAND
+        }
+    }
+}
+
+/// Add, Sub and Cmp. ADDS gives x86's CF in C and SUBS its inverse, whichever of the two the number's sign
+/// picks, so the state follows the x86 operation.
+fn arith(out: &mut Vec<u8>, flags: &mut Flags, op: AluOp, r: Register, from: Source) {
+    let adding = match op {
+        AluOp::Add => true,
+        _ => false,
+    };
+    let comparing = match op {
+        AluOp::Cmp => true,
+        _ => false,
+    };
+    let after = if adding { Flags::AddLike } else { Flags::SubLike };
+    let rd = if comparing { ZR } else { number(r) };
+    // ADDS and SUBS can't write sp, so a change of rsp keeps no flags.
+    let quiet = is_sp(r) && !comparing;
+    if let Imm(n) = from {
+        let n = n as i64;
+        let size = if n >= 0 { n.cast_unsigned() } else { (-n).cast_unsigned() };
+        if let Some(field) = imm::arith(size) {
+            let add = adding == (n >= 0);
+            let a = if quiet {
+                if add { Arith::Add } else { Arith::Sub }
+            } else {
+                if add { Arith::Adds } else { Arith::Subs }
+            };
+            word(out, data::arith_imm(Size::X, a, rd, number(r), field));
+            *flags = if quiet { Flags::Unknown } else { after };
+            return;
+        }
+    }
+    let rm = operand(out, from);
+    let a = if quiet {
+        if adding { Arith::Add } else { Arith::Sub }
+    } else {
+        if adding { Arith::Adds } else { Arith::Subs }
+    };
+    if is_sp(r) {
+        word(out, data::arith_ext(Size::X, a, rd, SP, rm, Extend::Uxtx, 0));
+    } else {
+        word(out, data::arith_reg(Size::X, a, rd, number(r), rm, Shift::Lsl, 0));
+    }
+    *flags = if quiet { Flags::Unknown } else { after };
+}
+
+/// And, Or and Xor. ORR and EOR set no flags, so a TST of the result sets them as x86 does.
+fn logic(out: &mut Vec<u8>, flags: &mut Flags, op: AluOp, r: Register, from: Source) {
+    let l = match op {
+        AluOp::And => Logic::Ands,
+        AluOp::Or => Logic::Orr,
+        _ => Logic::Eor,
+    };
+    let rd = writable(r);
+    let rn = readable(out, r, TEMP);
+    let mask = match from {
+        Imm(n) => imm::bitmask(extended(n), Size::X),
+        _ => None,
+    };
+    match mask {
+        Some(m) => word(out, data::logic_imm(Size::X, l, rd, rn, m)),
+        None => {
+            let rm = operand(out, from);
+            word(out, data::logic_reg(Size::X, l, false, rd, rn, rm, Shift::Lsl, 0));
+        }
+    }
+    if l != Logic::Ands {
+        word(out, data::logic_reg(Size::X, Logic::Ands, false, ZR, rd, rd, Shift::Lsl, 0));
+    }
+    written(out, r);
+    *flags = Flags::Logic;
+}
+
+/// Adc and Sbb: the carry in is put in the polarity that ADCS or SBCS reads.
+fn with_carry(out: &mut Vec<u8>, flags: &mut Flags, op: AluOp, r: Register, from: Source) {
+    let adding = match op {
+        AluOp::Adc => true,
+        _ => false,
+    };
+    let rm = operand(out, from);
+    let rd = writable(r);
+    let rn = readable(out, r, TEMP);
+    flags.carry(out, if adding { Flags::AddLike } else { Flags::SubLike });
+    let a = if adding { Arith::Adds } else { Arith::Subs };
+    word(out, data::carry(Size::X, a, rd, rn, rm));
+    written(out, r);
+    *flags = if adding { Flags::AddLike } else { Flags::SubLike };
+}
+
+fn alu(out: &mut Vec<u8>, flags: &mut Flags, op: AluOp, r: Register, from: Source) {
+    match op {
+        AluOp::Add | AluOp::Sub | AluOp::Cmp => arith(out, flags, op, r, from),
+        AluOp::And | AluOp::Or | AluOp::Xor => logic(out, flags, op, r, from),
+        AluOp::Adc | AluOp::Sbb => with_carry(out, flags, op, r, from),
+    }
+}
+
+/// r = value.
+fn set_constant(out: &mut Vec<u8>, r: Register, value: u64) {
+    let rd = writable(r);
+    materialize(out, rd, value);
+    written(out, r);
+}
+
+fn mov(out: &mut Vec<u8>, r: Register, from: Source) {
+    match from {
+        Reg(other) => {
+            if is_sp(r) || is_sp(other) {
+                word(out, data::mov_sp(Size::X, number(r), number(other)));
+            } else {
+                word(out, data::mov_reg(Size::X, number(r), number(other)));
+            }
+        }
+        Mem(address) => {
+            let rd = writable(r);
+            access(out, Access::Load, Bytes::Eight, rd, address);
+            written(out, r);
+        }
+        Imm(n) => set_constant(out, r, extended(n)),
+    }
+}
+
+/// Adds a signed 32-bit number in a sequence of fixed length, so that the number can be patched.
+fn lea_wide(out: &mut Vec<u8>, r: Register, n: u32) {
+    word(out, data::move_wide(Size::X, Wide::Movz, TEMP, 0, n & 0xFFFF));
+    word(out, data::move_wide(Size::X, Wide::Movk, TEMP, 1, n >> 16));
+    word(out, data::arith_ext(Size::X, Arith::Add, number(r), number(r), TEMP, Extend::Sxtw, 0));
+}
+
+fn load(out: &mut Vec<u8>, r: Register, width: Width, from: Address) {
+    let rd = writable(r);
+    access(out, Access::Load, bytes_of(width), rd, from);
+    written(out, r);
+}
+
+fn store(out: &mut Vec<u8>, width: Width, to: Address, r: Register) {
+    let rt = readable(out, r, TEMP);
+    access(out, Access::Store, bytes_of(width), rt, to);
+}
+
+/// LDAR, which zero-extends as `load` does. The ordered forms take no offset, so the address goes in
+/// OPERAND first unless it has none.
+fn load_acquire(out: &mut Vec<u8>, r: Register, width: Width, from: Address) {
+    let base = machine::address(out, from);
+    let rd = writable(r);
+    word(out, memory::load_acquire(bytes_of(width), rd, base));
+    written(out, r);
+}
+
+/// STLR, with the address as in `load_acquire`.
+fn store_release(out: &mut Vec<u8>, width: Width, to: Address, r: Register) {
+    let rt = readable(out, r, TEMP);
+    let base = machine::address(out, to);
+    word(out, memory::store_release(bytes_of(width), rt, base));
+}
+
+/// The imm7 fields of -16 and 16 for an STP or LDP of two x registers, as `imm::pair` gives them.
+const PAIR_DOWN: u32 = 0x7E;
+const PAIR_UP: u32 = 2;
+
+/// The low bits, extended. Bits64 changes nothing.
+fn extend(out: &mut Vec<u8>, r: Register, width: Width, signed: bool) {
+    if let Bits64 = width {
+        return;
+    }
+    let rd = writable(r);
+    let rn = readable(out, r, TEMP);
+    if signed {
+        word(out, data::sbfx(Size::X, rd, rn, 0, bits_of(width)));
+    } else {
+        word(out, data::ubfx(Size::X, rd, rn, 0, bits_of(width)));
+    }
+    written(out, r);
+}
+
+fn imul(out: &mut Vec<u8>, flags: &mut Flags, r: Register, from: Source) {
+    let rm = operand(out, from);
+    let rd = writable(r);
+    let rn = readable(out, r, TEMP);
+    word(out, data::mul(Size::X, rd, rn, rm));
+    written(out, r);
+    *flags = Flags::Unknown;
+}
+
+/// rdx:rax = rax * r, unsigned. The high half goes to TEMP first, since r may be rax or rdx.
+fn mul_wide(out: &mut Vec<u8>, flags: &mut Flags, r: Register) {
+    let rax = number(Register::Rax);
+    let rm = readable(out, r, OPERAND);
+    word(out, data::three_source(Size::X, ThreeSource::Umulh, TEMP, rax, rm, ZR));
+    word(out, data::mul(Size::X, rax, rax, rm));
+    word(out, data::mov_reg(Size::X, number(Register::Rdx), TEMP));
+    *flags = Flags::Unknown;
+}
+
+/// rax = rax / r and rdx = rax % r, where rdx holds only the extension of rax (zeros for Div, the sign for
+/// Idiv), as every caller arranges. A zero divisor gives a quotient of 0 and MIN / -1 gives MIN, where x86
+/// would trap; callers rule both out.
+fn divide(out: &mut Vec<u8>, flags: &mut Flags, r: Register, signed: bool) {
+    let rax = number(Register::Rax);
+    let rm = readable(out, r, OPERAND);
+    let op = if signed { TwoSource::Sdiv } else { TwoSource::Udiv };
+    word(out, data::two_source(Size::X, op, TEMP, rax, rm));
+    word(out, data::three_source(Size::X, ThreeSource::Msub, number(Register::Rdx), TEMP, rm, rax));
+    word(out, data::mov_reg(Size::X, rax, TEMP));
+    *flags = Flags::Unknown;
+}
+
+/// By cl; A64 takes the count modulo 64, as x86 does.
+fn shift(out: &mut Vec<u8>, flags: &mut Flags, op: ShiftOp, r: Register) {
+    let s = match op {
+        ShiftOp::Shl => TwoSource::Lslv,
+        ShiftOp::Shr => TwoSource::Lsrv,
+        ShiftOp::Sar => TwoSource::Asrv,
+    };
+    let rd = writable(r);
+    let rn = readable(out, r, TEMP);
+    word(out, data::two_source(Size::X, s, rd, rn, number(Register::Rcx)));
+    written(out, r);
+    *flags = Flags::Unknown;
+}
+
+fn shift_by(out: &mut Vec<u8>, flags: &mut Flags, op: ShiftOp, r: Register, count: u8) {
+    let rd = writable(r);
+    let rn = readable(out, r, TEMP);
+    let by = (count as u32) & 63;
+    match op {
+        ShiftOp::Shl => word(out, data::lsl_imm(Size::X, rd, rn, by)),
+        ShiftOp::Shr => word(out, data::lsr_imm(Size::X, rd, rn, by)),
+        ShiftOp::Sar => word(out, data::asr_imm(Size::X, rd, rn, by)),
+    }
+    written(out, r);
+    *flags = Flags::Unknown;
+}
+
+/// Keeps the flags.
+fn rorx(out: &mut Vec<u8>, r: Register, count: u8) {
+    let rd = writable(r);
+    let rn = readable(out, r, TEMP);
+    word(out, data::ror_imm(Size::X, rd, rn, (count as u32) & 63));
+    written(out, r);
+}
+
+/// Only the low byte changes.
+fn set(out: &mut Vec<u8>, flags: &mut Flags, condition: Condition, r: Register) {
+    let c = flags.condition(out, condition);
+    word(out, data::cset(Size::W, OPERAND, c));
+    let rd = writable(r);
+    readable(out, r, TEMP);
+    word(out, data::bfi(Size::X, rd, OPERAND, 0, 8));
+    written(out, r);
+}
+
+fn cmov(out: &mut Vec<u8>, flags: &mut Flags, condition: Condition, r: Register, from: Register) {
+    let c = flags.condition(out, condition);
+    let rm = readable(out, from, OPERAND);
+    let rd = writable(r);
+    let rn = readable(out, r, TEMP);
+    word(out, data::select(Size::X, Select::Csel, rd, rm, rn, c));
+    written(out, r);
+}
+
+fn bits(out: &mut Vec<u8>, flags: &mut Flags, op: BitsOp, r: Register, from: Register) {
+    let rn = readable(out, from, OPERAND);
+    let rd = writable(r);
+    match op {
+        BitsOp::Popcnt => {
+            word(out, float::convert(Size::X, Float::D, Convert::FromGeneral, VTEMP, rn));
+            word(out, float::count_bytes(VTEMP, VTEMP));
+            word(out, float::add_bytes(VTEMP, VTEMP));
+            word(out, float::convert(Size::X, Float::D, Convert::ToGeneral, rd, VTEMP));
+        }
+        BitsOp::Lzcnt => word(out, data::one_source(Size::X, OneSource::Clz, rd, rn)),
+        BitsOp::Tzcnt => {
+            word(out, data::one_source(Size::X, OneSource::Rbit, OPERAND, rn));
+            word(out, data::one_source(Size::X, OneSource::Clz, rd, OPERAND));
+        }
+    }
+    written(out, r);
+    *flags = Flags::Unknown;
+}

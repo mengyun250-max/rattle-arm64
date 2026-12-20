@@ -1,0 +1,214 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! The A64 words that the macOS runtime is made of, one function for each form it uses. It needs only
+//! core, so that a test on stage0's core base can run it.
+//!
+//! Registers are numbers below 32. Every field is masked to its width before it is shifted, so no bit
+//! is shifted out, and a number that is too large spoils only its own field. Offsets are in bytes.
+//! tests/twins.S in compiler/backend/runtime/darwin has each routine as clang assembles it.
+
+/// 31 in a field that names the stack pointer.
+pub const SP: u32 = 31;
+/// 31 in a field that names the zero register.
+pub const ZR: u32 = 31;
+pub const FP: u32 = 29;
+pub const LR: u32 = 30;
+
+/// The conditions that the runtime tests, by their encoding.
+pub const EQ: u32 = 0;
+pub const NE: u32 = 1;
+
+pub const RET: u32 = 0xD65F_03C0;
+
+#[inline(always)]
+fn field(value: u32, bits: u32) -> u32 {
+    value & ((1 << bits) - 1)
+}
+
+#[inline(always)]
+fn reg(n: u32) -> u32 {
+    n & 31
+}
+
+/// The low `bits` bits of a signed number, as a field.
+#[inline(always)]
+fn signed(value: i64, bits: u32) -> u32 {
+    (value & ((1i64 << bits) - 1)) as u32
+}
+
+/// `movz xd, #imm, lsl #shift`; the shift is 0, 16, 32 or 48.
+pub fn movz(rd: u32, imm: u32, shift: u32) -> u32 {
+    0xD280_0000 | field(shift / 16, 2) << 21 | field(imm, 16) << 5 | reg(rd)
+}
+
+/// `movk xd, #imm, lsl #shift`.
+pub fn movk(rd: u32, imm: u32, shift: u32) -> u32 {
+    0xF280_0000 | field(shift / 16, 2) << 21 | field(imm, 16) << 5 | reg(rd)
+}
+
+/// The four words `movz; movk; movk; movk` that put any 64-bit number in a register. Their count
+/// never depends on the number.
+pub fn constant(rd: u32, value: u64) -> [u32; 4] {
+    [
+        movz(rd, (value & 0xffff) as u32, 0),
+        movk(rd, ((value >> 16) & 0xffff) as u32, 16),
+        movk(rd, ((value >> 32) & 0xffff) as u32, 32),
+        movk(rd, ((value >> 48) & 0xffff) as u32, 48),
+    ]
+}
+
+/// `add xd, xn, #imm`; 31 is sp in both.
+pub fn add_imm(rd: u32, rn: u32, imm: u32) -> u32 {
+    0x9100_0000 | field(imm, 12) << 10 | reg(rn) << 5 | reg(rd)
+}
+
+/// `sub xd, xn, #imm`; 31 is sp in both.
+pub fn sub_imm(rd: u32, rn: u32, imm: u32) -> u32 {
+    0xD100_0000 | field(imm, 12) << 10 | reg(rn) << 5 | reg(rd)
+}
+
+/// `mov xd, sp` or `mov sp, xn`, which are `add` with 0.
+pub fn mov_sp(rd: u32, rn: u32) -> u32 {
+    add_imm(rd, rn, 0)
+}
+
+/// `add xd, xn, xm`; 31 is the zero register.
+pub fn add_reg(rd: u32, rn: u32, rm: u32) -> u32 {
+    0x8B00_0000 | reg(rm) << 16 | reg(rn) << 5 | reg(rd)
+}
+
+/// `sub xd, xn, xm`.
+pub fn sub_reg(rd: u32, rn: u32, rm: u32) -> u32 {
+    0xCB00_0000 | reg(rm) << 16 | reg(rn) << 5 | reg(rd)
+}
+
+/// `cmp xn, xm`.
+pub fn cmp_reg(rn: u32, rm: u32) -> u32 {
+    0xEB00_001F | reg(rm) << 16 | reg(rn) << 5
+}
+
+/// `mov xd, xm`, which is `orr` with the zero register.
+pub fn mov_reg(rd: u32, rm: u32) -> u32 {
+    0xAA00_03E0 | reg(rm) << 16 | reg(rd)
+}
+
+/// `mov wd, wm`, which clears the upper half, as x86's `mov r32, r32` does.
+pub fn mov_w(rd: u32, rm: u32) -> u32 {
+    0x2A00_03E0 | reg(rm) << 16 | reg(rd)
+}
+
+/// `and wd, wn, #0xff`.
+pub fn and_low_byte(rd: u32, rn: u32) -> u32 {
+    0x1200_1C00 | reg(rn) << 5 | reg(rd)
+}
+
+/// `and xd, xn, #0xfffffffffffffff0`, which rounds down to 16 bytes.
+pub fn and_align16(rd: u32, rn: u32) -> u32 {
+    0x927C_EC00 | reg(rn) << 5 | reg(rd)
+}
+
+/// `udiv xd, xn, xm`.
+pub fn udiv(rd: u32, rn: u32, rm: u32) -> u32 {
+    0x9AC0_0800 | reg(rm) << 16 | reg(rn) << 5 | reg(rd)
+}
+
+/// `mul xd, xn, xm`.
+pub fn mul(rd: u32, rn: u32, rm: u32) -> u32 {
+    0x9B00_7C00 | reg(rm) << 16 | reg(rn) << 5 | reg(rd)
+}
+
+/// `stp xt, xt2, [xn, #offset]!`; the offset is a multiple of 8 from -512 to 504.
+pub fn stp_pre(rt: u32, rt2: u32, rn: u32, offset: i64) -> u32 {
+    0xA980_0000 | signed(offset / 8, 7) << 15 | reg(rt2) << 10 | reg(rn) << 5 | reg(rt)
+}
+
+/// `ldp xt, xt2, [xn], #offset`.
+pub fn ldp_post(rt: u32, rt2: u32, rn: u32, offset: i64) -> u32 {
+    0xA8C0_0000 | signed(offset / 8, 7) << 15 | reg(rt2) << 10 | reg(rn) << 5 | reg(rt)
+}
+
+/// `stp xt, xt2, [xn, #offset]`.
+pub fn stp(rt: u32, rt2: u32, rn: u32, offset: i64) -> u32 {
+    0xA900_0000 | signed(offset / 8, 7) << 15 | reg(rt2) << 10 | reg(rn) << 5 | reg(rt)
+}
+
+/// `ldp xt, xt2, [xn, #offset]`.
+pub fn ldp(rt: u32, rt2: u32, rn: u32, offset: i64) -> u32 {
+    0xA940_0000 | signed(offset / 8, 7) << 15 | reg(rt2) << 10 | reg(rn) << 5 | reg(rt)
+}
+
+/// `stp qt, qt2, [xn, #offset]`; the offset is a multiple of 16 from -1024 to 1008.
+pub fn stp_q(rt: u32, rt2: u32, rn: u32, offset: i64) -> u32 {
+    0xAD00_0000 | signed(offset / 16, 7) << 15 | reg(rt2) << 10 | reg(rn) << 5 | reg(rt)
+}
+
+/// `ldp qt, qt2, [xn, #offset]`.
+pub fn ldp_q(rt: u32, rt2: u32, rn: u32, offset: i64) -> u32 {
+    0xAD40_0000 | signed(offset / 16, 7) << 15 | reg(rt2) << 10 | reg(rn) << 5 | reg(rt)
+}
+
+/// `str xt, [xn, #offset]`; the offset is a multiple of 8 below 32768.
+pub fn str_x(rt: u32, rn: u32, offset: u32) -> u32 {
+    0xF900_0000 | field(offset / 8, 12) << 10 | reg(rn) << 5 | reg(rt)
+}
+
+/// `ldr xt, [xn, #offset]`.
+pub fn ldr_x(rt: u32, rn: u32, offset: u32) -> u32 {
+    0xF940_0000 | field(offset / 8, 12) << 10 | reg(rn) << 5 | reg(rt)
+}
+
+/// `ldur xt, [xn, #offset]`; the offset is from -256 to 255.
+pub fn ldur_x(rt: u32, rn: u32, offset: i64) -> u32 {
+    0xF840_0000 | signed(offset, 9) << 12 | reg(rn) << 5 | reg(rt)
+}
+
+/// `b` to `offset` bytes from this word.
+pub fn b(offset: i64) -> u32 {
+    0x1400_0000 | signed(offset / 4, 26)
+}
+
+/// `bl`.
+pub fn bl(offset: i64) -> u32 {
+    0x9400_0000 | signed(offset / 4, 26)
+}
+
+/// `b.cond`.
+pub fn b_cond(cond: u32, offset: i64) -> u32 {
+    0x5400_0000 | signed(offset / 4, 19) << 5 | field(cond, 4)
+}
+
+/// `cbz xt`.
+pub fn cbz(rt: u32, offset: i64) -> u32 {
+    0xB400_0000 | signed(offset / 4, 19) << 5 | reg(rt)
+}
+
+/// `cbnz xt`.
+pub fn cbnz(rt: u32, offset: i64) -> u32 {
+    0xB500_0000 | signed(offset / 4, 19) << 5 | reg(rt)
+}
+
+/// `adr xd`, to within 1 MiB.
+pub fn adr(rd: u32, offset: i64) -> u32 {
+    0x1000_0000 | signed(offset, 2) << 29 | signed(offset >> 2, 19) << 5 | reg(rd)
+}
+
+/// `adrp xd` with no distance, for a relocation to fill.
+pub fn adrp(rd: u32) -> u32 {
+    0x9000_0000 | reg(rd)
+}
+
+/// `blr xn`.
+pub fn blr(rn: u32) -> u32 {
+    0xD63F_0000 | reg(rn) << 5
+}
+
+/// `brk #imm`, which ends the process with SIGTRAP.
+pub fn brk(imm: u32) -> u32 {
+    0xD420_0000 | field(imm, 16) << 5
+}
+
+/// `udf #imm`, which ends the process with SIGILL, even if that signal is blocked or ignored.
+pub fn udf(imm: u32) -> u32 {
+    field(imm, 16)
+}

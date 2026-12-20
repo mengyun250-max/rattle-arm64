@@ -1,0 +1,335 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Data processing: the immediate forms, then the register forms, and the aliases that the backend
+//! names.
+
+use crate::{Cond, Extend, Shift, Size, ZR, cond_bits, extend_bits, field, invert, reg, sf, shift_bits, size_bits};
+
+/// ADD, ADDS, SUB and SUBS; the same shapes give ADC, ADCS, SBC and SBCS in `carry`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Arith {
+    Add,
+    Adds,
+    Sub,
+    Subs,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Logic {
+    And,
+    Orr,
+    Eor,
+    Ands,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Wide {
+    Movn,
+    Movz,
+    Movk,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Bitfield {
+    Sbfm,
+    Bfm,
+    Ubfm,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum TwoSource {
+    Udiv,
+    Sdiv,
+    Lslv,
+    Lsrv,
+    Asrv,
+    Rorv,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum OneSource {
+    Rbit,
+    Rev16,
+    Rev32,
+    Rev,
+    Clz,
+    Cls,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ThreeSource {
+    Madd,
+    Msub,
+    Smaddl,
+    Smsubl,
+    Smulh,
+    Umaddl,
+    Umsubl,
+    Umulh,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Select {
+    Csel,
+    Csinc,
+    Csinv,
+    Csneg,
+}
+
+/// op and S, at bits 30 and 29.
+fn arith_bits(op: Arith) -> u32 {
+    match op {
+        Arith::Add => 0,
+        Arith::Adds => 0x2000_0000,
+        Arith::Sub => 0x4000_0000,
+        Arith::Subs => 0x6000_0000,
+    }
+}
+
+/// opc, at bits 30 and 29.
+fn logic_bits(op: Logic) -> u32 {
+    match op {
+        Logic::And => 0,
+        Logic::Orr => 0x2000_0000,
+        Logic::Eor => 0x4000_0000,
+        Logic::Ands => 0x6000_0000,
+    }
+}
+
+// ---- Immediate forms
+
+/// `imm` has sh:imm12, as `imm::arith` gives it. Here 31 is sp in rn, and in rd but for Adds and Subs.
+pub fn arith_imm(s: Size, op: Arith, rd: u32, rn: u32, imm: u32) -> u32 {
+    sf(s) | arith_bits(op) | 0x1100_0000 | field(imm, 13) << 10 | reg(rn) << 5 | reg(rd)
+}
+
+/// `imm` has N:immr:imms, as `imm::bitmask` gives it. Here 31 is sp in rd but for Ands, and zr in rn.
+pub fn logic_imm(s: Size, op: Logic, rd: u32, rn: u32, imm: u32) -> u32 {
+    sf(s) | logic_bits(op) | 0x1200_0000 | field(imm, 13) << 10 | reg(rn) << 5 | reg(rd)
+}
+
+/// `hw` counts 16 bits: 0 or 1 on W, up to 3 on X.
+pub fn move_wide(s: Size, op: Wide, rd: u32, hw: u32, imm16: u32) -> u32 {
+    let opc = match op {
+        Wide::Movn => 0,
+        Wide::Movz => 0x4000_0000,
+        Wide::Movk => 0x6000_0000,
+    };
+    sf(s) | opc | 0x1280_0000 | field(hw, 2) << 21 | field(imm16, 16) << 5 | reg(rd)
+}
+
+pub fn bitfield(s: Size, op: Bitfield, rd: u32, rn: u32, immr: u32, imms: u32) -> u32 {
+    let opc = match op {
+        Bitfield::Sbfm => 0,
+        Bitfield::Bfm => 0x2000_0000,
+        Bitfield::Ubfm => 0x4000_0000,
+    };
+    // N is sf.
+    let n = if s == Size::X { 0x0040_0000 } else { 0 };
+    sf(s) | opc | 0x1300_0000 | n | field(immr, 6) << 16 | field(imms, 6) << 10 | reg(rn) << 5 | reg(rd)
+}
+
+pub fn extr(s: Size, rd: u32, rn: u32, rm: u32, lsb: u32) -> u32 {
+    let n = if s == Size::X { 0x0040_0000 } else { 0 };
+    sf(s) | 0x1380_0000 | n | reg(rm) << 16 | field(lsb, 6) << 10 | reg(rn) << 5 | reg(rd)
+}
+
+/// The shifts by a constant, taken modulo the width.
+pub fn lsl_imm(s: Size, rd: u32, rn: u32, amount: u32) -> u32 {
+    let bits = size_bits(s);
+    let by = field(amount, 6) & (bits - 1);
+    bitfield(s, Bitfield::Ubfm, rd, rn, (bits - by) & (bits - 1), bits - 1 - by)
+}
+
+pub fn lsr_imm(s: Size, rd: u32, rn: u32, amount: u32) -> u32 {
+    let bits = size_bits(s);
+    bitfield(s, Bitfield::Ubfm, rd, rn, field(amount, 6) & (bits - 1), bits - 1)
+}
+
+pub fn asr_imm(s: Size, rd: u32, rn: u32, amount: u32) -> u32 {
+    let bits = size_bits(s);
+    bitfield(s, Bitfield::Sbfm, rd, rn, field(amount, 6) & (bits - 1), bits - 1)
+}
+
+pub fn ror_imm(s: Size, rd: u32, rn: u32, amount: u32) -> u32 {
+    extr(s, rd, rn, rn, amount)
+}
+
+/// `width` bits from `lsb`, where 1 ≤ width and lsb + width ≤ the size's bits. With lsb 0 these are
+/// also UXTB, UXTH, SXTB, SXTH and SXTW.
+pub fn ubfx(s: Size, rd: u32, rn: u32, lsb: u32, width: u32) -> u32 {
+    bitfield(s, Bitfield::Ubfm, rd, rn, lsb, lsb + width - 1)
+}
+
+pub fn sbfx(s: Size, rd: u32, rn: u32, lsb: u32, width: u32) -> u32 {
+    bitfield(s, Bitfield::Sbfm, rd, rn, lsb, lsb + width - 1)
+}
+
+/// The low `width` bits of rn into rd at `lsb`, where 1 ≤ width.
+pub fn bfi(s: Size, rd: u32, rn: u32, lsb: u32, width: u32) -> u32 {
+    let bits = size_bits(s);
+    let at = field(lsb, 6) & (bits - 1);
+    bitfield(s, Bitfield::Bfm, rd, rn, (bits - at) & (bits - 1), width - 1)
+}
+
+/// `offset` is the 21-bit field from `imm::adr`, or the page count from `imm::adrp`.
+fn pc_relative(op: u32, rd: u32, offset: u32) -> u32 {
+    let low = field(offset, 2);
+    let high = field(offset >> 2, 19);
+    op | low << 29 | high << 5 | reg(rd)
+}
+
+pub fn adr(rd: u32, offset: u32) -> u32 {
+    pc_relative(0x1000_0000, rd, offset)
+}
+
+pub fn adrp(rd: u32, pages: u32) -> u32 {
+    pc_relative(0x9000_0000, rd, pages)
+}
+
+// ---- Register forms
+
+/// Where `inverted`, BIC, ORN, EON and BICS. Ror is a shift that only the logical forms have.
+pub fn logic_reg(
+    s: Size,
+    op: Logic,
+    inverted: bool,
+    rd: u32,
+    rn: u32,
+    rm: u32,
+    shift: Shift,
+    amount: u32,
+) -> u32 {
+    let n = if inverted { 0x0020_0000 } else { 0 };
+    sf(s)
+        | logic_bits(op)
+        | 0x0A00_0000
+        | shift_bits(shift) << 22
+        | n
+        | reg(rm) << 16
+        | field(amount, 6) << 10
+        | reg(rn) << 5
+        | reg(rd)
+}
+
+pub fn arith_reg(s: Size, op: Arith, rd: u32, rn: u32, rm: u32, shift: Shift, amount: u32) -> u32 {
+    sf(s)
+        | arith_bits(op)
+        | 0x0B00_0000
+        | shift_bits(shift) << 22
+        | reg(rm) << 16
+        | field(amount, 6) << 10
+        | reg(rn) << 5
+        | reg(rd)
+}
+
+/// `amount` is 0 to 4. Here 31 is sp in rn, and in rd but for Adds and Subs.
+pub fn arith_ext(s: Size, op: Arith, rd: u32, rn: u32, rm: u32, ext: Extend, amount: u32) -> u32 {
+    sf(s)
+        | arith_bits(op)
+        | 0x0B20_0000
+        | reg(rm) << 16
+        | extend_bits(ext) << 13
+        | field(amount, 3) << 10
+        | reg(rn) << 5
+        | reg(rd)
+}
+
+/// ADC, ADCS, SBC and SBCS, named by the Arith of the same shape.
+pub fn carry(s: Size, op: Arith, rd: u32, rn: u32, rm: u32) -> u32 {
+    sf(s) | arith_bits(op) | 0x1A00_0000 | reg(rm) << 16 | reg(rn) << 5 | reg(rd)
+}
+
+pub fn two_source(s: Size, op: TwoSource, rd: u32, rn: u32, rm: u32) -> u32 {
+    let opcode = match op {
+        TwoSource::Udiv => 2,
+        TwoSource::Sdiv => 3,
+        TwoSource::Lslv => 8,
+        TwoSource::Lsrv => 9,
+        TwoSource::Asrv => 10,
+        TwoSource::Rorv => 11,
+    };
+    sf(s) | 0x1AC0_0000 | reg(rm) << 16 | opcode << 10 | reg(rn) << 5 | reg(rd)
+}
+
+/// Rev32 is only on X; on W, Rev reverses the 4 bytes.
+pub fn one_source(s: Size, op: OneSource, rd: u32, rn: u32) -> u32 {
+    let opcode = match op {
+        OneSource::Rbit => 0,
+        OneSource::Rev16 => 1,
+        OneSource::Rev32 => 2,
+        OneSource::Rev => if s == Size::X { 3 } else { 2 },
+        OneSource::Clz => 4,
+        OneSource::Cls => 5,
+    };
+    sf(s) | 0x5AC0_0000 | opcode << 10 | reg(rn) << 5 | reg(rd)
+}
+
+/// The long and high forms are always X. Smulh and Umulh take ra = 31.
+pub fn three_source(s: Size, op: ThreeSource, rd: u32, rn: u32, rm: u32, ra: u32) -> u32 {
+    let bits = match op {
+        ThreeSource::Madd => sf(s),
+        ThreeSource::Msub => sf(s) | 0x8000,
+        ThreeSource::Smaddl => 0x8020_0000,
+        ThreeSource::Smsubl => 0x8020_8000,
+        ThreeSource::Smulh => 0x8040_0000,
+        ThreeSource::Umaddl => 0x80A0_0000,
+        ThreeSource::Umsubl => 0x80A0_8000,
+        ThreeSource::Umulh => 0x80C0_0000,
+    };
+    bits | 0x1B00_0000 | reg(rm) << 16 | reg(ra) << 10 | reg(rn) << 5 | reg(rd)
+}
+
+pub fn mul(s: Size, rd: u32, rn: u32, rm: u32) -> u32 {
+    three_source(s, ThreeSource::Madd, rd, rn, rm, ZR)
+}
+
+pub fn select(s: Size, op: Select, rd: u32, rn: u32, rm: u32, cond: Cond) -> u32 {
+    let bits = match op {
+        Select::Csel => 0,
+        Select::Csinc => 0x400,
+        Select::Csinv => 0x4000_0000,
+        Select::Csneg => 0x4000_0400,
+    };
+    sf(s) | bits | 0x1A80_0000 | reg(rm) << 16 | cond_bits(cond) << 12 | reg(rn) << 5 | reg(rd)
+}
+
+/// 1 where `cond` holds, else 0; `cond` is not Al or Nv.
+pub fn cset(s: Size, rd: u32, cond: Cond) -> u32 {
+    select(s, Select::Csinc, rd, ZR, ZR, invert(cond))
+}
+
+/// All ones where `cond` holds, else 0.
+pub fn csetm(s: Size, rd: u32, cond: Cond) -> u32 {
+    select(s, Select::Csinv, rd, ZR, ZR, invert(cond))
+}
+
+/// CCMP, or CCMN where `negated`. `second` is rm, or a 5-bit constant where `constant`.
+pub fn cond_compare(
+    s: Size,
+    negated: bool,
+    rn: u32,
+    second: u32,
+    constant: bool,
+    nzcv: u32,
+    cond: Cond,
+) -> u32 {
+    let op = if negated { 0x3A40_0000 } else { 0x7A40_0000 };
+    let form = if constant { 0x800 } else { 0 };
+    sf(s) | op | form | field(second, 5) << 16 | cond_bits(cond) << 12 | reg(rn) << 5 | field(nzcv, 4)
+}
+
+/// MOV between general registers, neither of them sp.
+pub fn mov_reg(s: Size, rd: u32, rm: u32) -> u32 {
+    logic_reg(s, Logic::Orr, false, rd, ZR, rm, Shift::Lsl, 0)
+}
+
+/// MOV to or from sp.
+pub fn mov_sp(s: Size, rd: u32, rn: u32) -> u32 {
+    arith_imm(s, Arith::Add, rd, rn, 0)
+}
+
+pub fn cmp_reg(s: Size, rn: u32, rm: u32) -> u32 {
+    arith_reg(s, Arith::Subs, ZR, rn, rm, Shift::Lsl, 0)
+}

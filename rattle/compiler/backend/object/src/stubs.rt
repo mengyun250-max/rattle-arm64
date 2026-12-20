@@ -16,9 +16,15 @@ const RSP: u8 = 4;
 
 const LARGEST_STUB: usize = 32;
 
+/// arm64 `adrp x16, 0; add x16, x16, 0; br x16`, which an `AdrpAdd` at its start fills in. It reaches
+/// 4 GiB either way, overwrites only `x16`, and keeps `x30`, so it serves `b`, `bl` and `b.cond`.
+const FAR_BRANCH: [u32; 3] = [0x9000_0010, 0x9100_0210, 0xD61F_0200];
+
 impl Code {
     /// Gives each near relocation a stub. Code stays as it is if the stubs would make it too long,
-    /// if it loads an address into `rsp`, or if its relocations overlap or are out of order.
+    /// if it loads an address into `rsp`, or if its relocations overlap or are out of order. arm64
+    /// code also stays if its size isn't a multiple of 4, if its branches might not reach their stubs,
+    /// or if it has x86 near relocations too.
     pub fn with_stubs(&self) -> Code
         ensures { result ≡ spec.with_stubs self.now }
     {
@@ -36,7 +42,10 @@ fn takes_stubs(code: &Code) -> bool
     let (size, relocations) = (code.bytes().len(), code.relocations());
     let most = size as u128 + LARGEST_STUB as u128 * relocations.len() as u128;
 
-    has_near(relocations) && most <= MAX_OFFSET as u128 && suit_stubs(relocations, size as u64)
+    has_near(relocations)
+        && most <= MAX_OFFSET as u128
+        && suit_stubs(relocations, size as u64)
+        && suit_a64_stubs(relocations, size as u64, most as u64)
 }
 
 fn suit_stubs(relocations: &[Relocation<Symbol>], size: u64) -> bool
@@ -50,6 +59,26 @@ fn suit_stubs(relocations: &[Relocation<Symbol>], size: u64) -> bool
         from = relocation.end();
     }
     from <= size
+}
+
+/// Whether arm64 stubs, which start after all of the code and the stubs before them, would be
+/// aligned to 4 bytes and within reach of their branches. `most` bounds where the last stub ends.
+fn suit_a64_stubs(relocations: &[Relocation<Symbol>], size: u64, most: u64) -> bool {
+    let (mut x86, mut a64) = (false, false);
+    for relocation in relocations {
+        let field = relocation.field();
+        match field {
+            Field::Near | Field::Address(_) => x86 = true,
+            Field::Branch26 | Field::Cond19 => {
+                if most.wrapping_sub(relocation.offset() as u64) > field.reach() {
+                    return false;
+                }
+                a64 = true;
+            }
+            _ => {}
+        }
+    }
+    !a64 || (!x86 && size % 4 == 0)
 }
 
 fn suits_stub(field: Field) -> bool
@@ -90,6 +119,8 @@ fn to_stub(start: u32, relocation: &Relocation<Symbol>) -> Relocation<Symbol>
     let field = match relocation.field() {
         Field::Near => Field::NearOrStub(start - (offset + 4)),
         Field::Address(_) => Field::AddressOrStub(start - (offset + 5)),
+        Field::Branch26 => Field::Branch26OrStub(start - offset),
+        Field::Cond19 => Field::Cond19OrStub(start - offset),
         other => other,
     };
     Relocation::new(offset, field, relocation.target())
@@ -99,10 +130,14 @@ fn push_parts(out: &mut Vec<Relocation<Symbol>>, start: u32, relocation: &Reloca
     requires { start < 2 ^ 31 }
     ensures { out.new ≡ out.old ++ spec.in_stub start relocation.now }
 {
-    if relocation.is_near() {
-        let target = relocation.target();
-        out.push(Relocation::new(start + 3, Field::FarLow, target));
-        out.push(Relocation::new(start + 17, Field::FarHigh, target));
+    let target = relocation.target();
+    match relocation.field() {
+        Field::Near | Field::Address(_) => {
+            out.push(Relocation::new(start + 3, Field::FarLow, target));
+            out.push(Relocation::new(start + 17, Field::FarHigh, target));
+        }
+        Field::Branch26 | Field::Cond19 => out.push(Relocation::new(start, Field::AdrpAdd, target)),
+        _ => {}
     }
 }
 
@@ -122,6 +157,11 @@ fn push_stub(out: &mut Vec<u8>, start: u32, relocation: &Relocation<Symbol>)
             push_far_load(out, r);
             out.push(0xE9);
             push_four(out, way_back(start, relocation.offset()));
+        }
+        Field::Branch26 | Field::Cond19 => {
+            for word in FAR_BRANCH {
+                push_four(out, word);
+            }
         }
         _ => {}
     }

@@ -2,6 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The executable of an incremental build, which each link patches if it can.
+//!
+//! For `aarch64-macos` it is a Mach-O object instead, which each link writes whole: `ld` signs the
+//! executable that a script makes of it (`cc prog.o shim.o -o prog`), and a patch would break that
+//! signature.
 
 use super::stamp::Stamp;
 use cli::arguments::Arguments;
@@ -10,6 +14,7 @@ use codegen::{Program, Seen};
 use link::{Patch, Update};
 use object::Object;
 use pool::Pool;
+use resolve::BuildTarget;
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::unix::fs::FileExt;
@@ -61,13 +66,17 @@ impl Executable {
 
         let mut program = match self.take_patchable() {
             Some(program) => program,
-            None => Program::new(arguments.crate_name, arguments.limits, arguments.runtime()),
+            None => new_program(arguments),
         };
         match program.link_shared(objects, pool) {
             Ok(update) => self.write(&update)?,
             Err(error) => return Err(steps::link_error(arguments, &error)),
         }
 
+        // Nothing patches a Mach-O object, so the next link starts again.
+        if !program.patches() {
+            return Ok(());
+        }
         if let Some(stamp) = Stamp::of(fs::symlink_metadata(&self.path)) {
             self.last = Some((program, stamp));
         }
@@ -128,6 +137,16 @@ impl Executable {
     fn patch(&self, patches: &[Patch]) -> io::Result<()> {
         write_patches(&self.open()?, patches)?;
         fs::rename(&self.partial, &self.path)
+    }
+}
+
+#[never_panics]
+fn new_program(arguments: &Arguments<'_>) -> Program {
+    let (name, limits, config) = (arguments.crate_name, arguments.limits, arguments.runtime());
+    if arguments.target == BuildTarget::Arm64Macos {
+        Program::new_mach_object(name, limits, config)
+    } else {
+        Program::new(name, limits, config)
     }
 }
 

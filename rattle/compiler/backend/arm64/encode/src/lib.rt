@@ -1,0 +1,177 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! A64 instructions as their 32-bit words: one function for each format, and in `imm` the constants that
+//! fit them. Registers are numbers below 32, and each field is masked to its width, so a number that is
+//! too large spoils only its own field. Which number means sp and which the zero register is the
+//! format's choice, as the manual gives it.
+//!
+//! A line-by-line C twin of every function, tested against clang, is the reference this was translated
+//! from; the C names are the same, with `imm_` for `imm::`.
+
+#![targets("x86_64-linux", "aarch64-macos")]
+#![total]
+
+pub mod branch;
+pub mod data;
+pub mod float;
+pub mod imm;
+pub mod memory;
+
+/// 31 in a field that names the stack pointer.
+pub const SP: u32 = 31;
+/// 31 in a field that names the zero register.
+pub const ZR: u32 = 31;
+/// The link register.
+pub const LR: u32 = 30;
+/// The frame pointer.
+pub const FP: u32 = 29;
+
+/// The width of a general register operation: w or x registers.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Size {
+    W,
+    X,
+}
+
+/// The conditions, in their encoding's order.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Cond {
+    Eq,
+    Ne,
+    Hs,
+    Lo,
+    Mi,
+    Pl,
+    Vs,
+    Vc,
+    Hi,
+    Ls,
+    Ge,
+    Lt,
+    Gt,
+    Le,
+    Al,
+    Nv,
+}
+
+/// The shifts of a register operand.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Shift {
+    Lsl,
+    Lsr,
+    Asr,
+    Ror,
+}
+
+/// The extensions of a register operand.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Extend {
+    Uxtb,
+    Uxth,
+    Uxtw,
+    Uxtx,
+    Sxtb,
+    Sxth,
+    Sxtw,
+    Sxtx,
+}
+
+/// A scalar float's format.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Float {
+    S,
+    D,
+}
+
+/// The low `bits` bits of a field, where bits < 32.
+#[inline(always)]
+pub fn field(value: u32, bits: u32) -> u32 {
+    value & ((1 << bits) - 1)
+}
+
+/// A register number's 5 bits.
+#[inline(always)]
+pub fn reg(n: u32) -> u32 {
+    n & 31
+}
+
+/// Bit 31, set for x registers.
+#[inline(always)]
+pub fn sf(s: Size) -> u32 {
+    if s == Size::X { 0x8000_0000 } else { 0 }
+}
+
+pub fn size_bits(s: Size) -> u32 {
+    if s == Size::X { 64 } else { 32 }
+}
+
+pub fn cond_bits(c: Cond) -> u32 {
+    match c {
+        Cond::Eq => 0,
+        Cond::Ne => 1,
+        Cond::Hs => 2,
+        Cond::Lo => 3,
+        Cond::Mi => 4,
+        Cond::Pl => 5,
+        Cond::Vs => 6,
+        Cond::Vc => 7,
+        Cond::Hi => 8,
+        Cond::Ls => 9,
+        Cond::Ge => 10,
+        Cond::Lt => 11,
+        Cond::Gt => 12,
+        Cond::Le => 13,
+        Cond::Al => 14,
+        Cond::Nv => 15,
+    }
+}
+
+/// The opposite condition. `Al` and `Nv` both mean always, so neither has one; each gives the other.
+pub fn invert(c: Cond) -> Cond {
+    match c {
+        Cond::Eq => Cond::Ne,
+        Cond::Ne => Cond::Eq,
+        Cond::Hs => Cond::Lo,
+        Cond::Lo => Cond::Hs,
+        Cond::Mi => Cond::Pl,
+        Cond::Pl => Cond::Mi,
+        Cond::Vs => Cond::Vc,
+        Cond::Vc => Cond::Vs,
+        Cond::Hi => Cond::Ls,
+        Cond::Ls => Cond::Hi,
+        Cond::Ge => Cond::Lt,
+        Cond::Lt => Cond::Ge,
+        Cond::Gt => Cond::Le,
+        Cond::Le => Cond::Gt,
+        Cond::Al => Cond::Nv,
+        Cond::Nv => Cond::Al,
+    }
+}
+
+pub fn shift_bits(s: Shift) -> u32 {
+    match s {
+        Shift::Lsl => 0,
+        Shift::Lsr => 1,
+        Shift::Asr => 2,
+        Shift::Ror => 3,
+    }
+}
+
+pub fn extend_bits(e: Extend) -> u32 {
+    match e {
+        Extend::Uxtb => 0,
+        Extend::Uxth => 1,
+        Extend::Uxtw => 2,
+        Extend::Uxtx => 3,
+        Extend::Sxtb => 4,
+        Extend::Sxth => 5,
+        Extend::Sxtw => 6,
+        Extend::Sxtx => 7,
+    }
+}
+
+/// The ftype field of a float format.
+pub fn ftype(f: Float) -> u32 {
+    if f == Float::D { 1 } else { 0 }
+}
