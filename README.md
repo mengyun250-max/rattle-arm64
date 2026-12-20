@@ -9,8 +9,8 @@ and rebuild its [native source driver and MIR compiler](rattle/compiler/backend/
 from Rattle sources. AnTT is still required for the reference front end.
 The bundled `--std` path talks to AnTT directly from Rattle. It runs the
 upstream `fraction_arithmetic`, `sequences` and `lunar_lander` examples with
-byte-identical expected output. Use only trusted sources. A [checked arithmetic model for branch relocations](rattle/compiler/backend/aarch64/README.md#checked-branch-displacement-arithmetic)
-covers the signed immediate and bit fields. The complete upstream compiler,
+byte-identical expected output. Use only trusted sources. The [checked arithmetic models](rattle/compiler/backend/aarch64/README.md#checked-branch-and-callback-address-arithmetic)
+cover branch displacements, bit fields and static callback addresses. The complete upstream compiler,
 optimizations and machine-code correctness theorem still target x86-64.
 
 ### ARM64 快速开始
@@ -33,7 +33,11 @@ printf 'Rattle ARM64\n' | "$work/echo"
 说明了标准库、内存和运行环境要求。0.12 起支持最多 256 个参数的内部调用。
 0.13 新增部分 `impl Trait` 支持。0.14 接入文件读写和目录操作。
 0.15 支持共享、可变和堆上对象的部分 `dyn Trait` 调用。[原版示例检查](rattle/compiler/backend/aarch64/tests/first-programs.sh)
-会逐字节核对分数运算、序列和月球着陆模拟的输出。下方保留上游项目介绍。
+会逐字节核对分数运算、序列、月球着陆模拟和形状报告的输出。
+0.16 支持[静态函数表](rattle/compiler/backend/aarch64/examples/static_fn.rt)、
+标准库的 [`Result` 返回和流刷新](rattle/compiler/backend/aarch64/examples/buffered.rt)，
+可编译原编译器的 [`limits` 与 `base` 两个库](rattle/compiler/backend/aarch64/README.md#compiler-crate-check)并调用其中的函数。
+这些检查尚未覆盖整个上游编译器。下方保留上游项目介绍。
 
 ---
 
