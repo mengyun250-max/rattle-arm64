@@ -1,0 +1,97 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The requested number, width mask and function boundaries are supplied
+-- independently of the code. Bind those data to all actual words including
+-- the prefix, the system instruction or adapter call, and the final RET.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌%◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Path use refl, subst, ◌≡◌
+from std.Logic use ◌≢◌
+from A64.Word use W
+from A64.Machine use Bank, State, Map
+from A64.MovePlan use Code, count, Placed
+from A64.ConstantSite use found, placed
+from A64Calls.Arguments use prefix, narrow, Correct
+use A64Calls.Direct as Direct
+use A64Calls.Compat as Compat
+
+pub record Site : Type 0 where
+    pub offset : ℕ
+    pub span : ℕ
+    pub model : ℕ
+    pub mask : ℕ
+    pub number : ℕ
+
+abbrev pub code : ℕ → Site → Code
+code t q = cond (eqb q.number 65535)
+    (Compat.program q.offset q.mask q.model t) (Direct.program q.mask q.number)
+
+abbrev pub valid : ℕ → Site → Bool
+valid t q =
+    let a = Compat.caller q.offset q.mask in
+    eqb (q.offset % 4) 0 && ltb q.model 65536 && ltb q.mask 256 && ltb q.number 65536 &&
+    cond (eqb q.number 65535) (eqb (t % 4) 0 && leb a (t + 134217728) && ltb t (a + 134217728)) true
+
+abbrev pub checked : Bank → ℕ → Site → Bool
+checked image t q =
+    valid t q && eqb q.span (4 * count (code t q)) && found image q.offset (code t q)
+
+abbrev pub Verified : Bank → ℕ → Site → Type 0
+Verified image t q =
+    let p = code t q in
+    (q.span ≡ 4 * count p) × ((m : Map) → m.base % 16384 ≡ 0 →
+    m.base + q.offset + q.span < W →
+    let env = record m { image = image } in
+    Placed env (m.base + q.offset) p ×
+    (q.number ≢ 65535 → (s : State) → s.pc ≡ m.base + q.offset →
+        Direct.Issued env s q.mask q.number) ×
+    (q.number ≡ 65535 → m.base + t < W →
+        Placed env (m.base + q.offset) (prefix q.mask 6) ×
+        Correct q.mask 6 (prefix q.mask 6) ×
+        Compat.Middle env q.offset q.mask q.model t))
+
+pub bind : (image : Bank) (t : ℕ) (q : Site) →
+    checked image t q ≡ true → Verified image t q
+bind image t q ok =
+    let p = code t q in
+    let right : valid t q ≡ true = grind_qf only (ok) in
+    let bytes : found image q.offset p ≡ true = grind_qf only (ok) in
+    let span : q.span ≡ 4 * count p = grind_qf only (ok) in
+    let aligned : q.offset % 4 ≡ 0 = grind_qf only (right) in
+    (span, λ m page room.
+        let env = record m { image = image } in
+        let at = placed env q.offset p page aligned (omega) bytes in
+        (at,
+         λ ordinary s pc.
+            let skip : eqb q.number 65535 ≡ false = grind_qf only (ordinary) in
+            let family : code t q ≡ Direct.program q.mask q.number = rw skip refl in
+            let words : Placed env s.pc (Direct.program q.mask q.number) =
+                    rw pc (subst (Placed env (m.base + q.offset)) family at) in
+            Direct.all_masks env s q.mask q.number (grind_qf only (right)) words,
+         λ special target.
+            let take : eqb q.number 65535 ≡ true = grind_qf only (special) in
+            let plan = Compat.program q.offset q.mask q.model t in
+            let family : code t q ≡ plan = rw take refl in
+            let words : Placed env (m.base + q.offset) plan = subst (Placed env (m.base + q.offset)) family at in
+            let length : q.span ≡ 4 * count plan = subst (λ c. q.span ≡ 4 * count c) family span in
+            let fit : m.base + Compat.caller q.offset q.mask + 4 < W =
+                    omega (Compat.size q.offset q.mask q.model t) in
+            let dest : t % 4 ≡ 0 = grind_qf only (right, take) in
+            (Compat.checked_prefix env q.offset q.mask q.model t words,
+             narrow q.mask 6 (omega),
+             Compat.checked_call env q.offset q.mask q.model t (grind_qf only (right))
+                fit target (omega) (grind_qf only (right, take), grind_qf only (right, take)) words)))
+
+abbrev pub scan : Bank → ℕ → List Site → Bool
+scan image t [] = true
+scan image t (q ∷ qs) = checked image t q && scan image t qs
+
+abbrev pub Results : Bank → ℕ → List Site → Type 0
+Results image t [] = scan image t [] ≡ true
+Results image t (q ∷ qs) = Verified image t q × Results image t qs
+
+pub all : (image : Bank) (t : ℕ) (qs : List Site) → scan image t qs ≡ true → Results image t qs
+all image t [] ok = refl
+all image t (q ∷ qs) ok =
+    (bind image t q (grind_qf only (ok)), all image t qs (grind_qf only (ok)))

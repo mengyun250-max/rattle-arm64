@@ -1,0 +1,120 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Both halves of an emitted direct Linux/Android system call. We never
+-- equate issuing SVC to a successful call, or assume a call must return.
+from A64Calls.Arguments use prefix, arg, narrow
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌*◌, ◌%◌, ◌<◌, ◌≤◌
+from std.Bool use false
+from std.Logic use ◌≢◌
+from std.Path use refl, ap, ◌≡◌, ◌∙◌
+from A64.Word use little, wrap
+from A64.Flags use Flags
+from A64.Machine use Bank, Map, State, Svc, Next, put, run, fetch, chain
+from A64.Immediate use immediate
+from A64.MovePlan use Code, More, count, Placed, fetch_at
+from A64.Syscall use next, request, restored, direct, resume
+
+abbrev pub stub : Code → ℕ → Code
+stub p n = More (More (More (More (More (More p 0xaa0003e9)
+    (little (immediate false 8 n 0))) 0xd4000001) 0xaa0003e6) 0xaa0903e0) 0xd65f03c0
+
+pub words : (p : Code) (n : ℕ) → count (stub p n) ≡ count p + 6
+words p n = omega
+
+-- Conventional kernel reply. x0 is unconstrained and may contain a
+-- negative errno. Memory and NZCV are those on return, not on entry.
+abbrev pub Reply : State → State → Type 0
+Reply t u =
+    (u.pc ≡ next t.pc) × (u.sp ≡ t.sp) ×
+    ((i : ℕ) → i < 31 → i ≢ 0 → u.r i ≡ t.r i)
+
+pub possible : (t : State) (raw : ℕ) (mem : Bank) (flags : Flags) →
+    (u : State) × Reply t u × (u.r 0 ≡ raw) × (u.mem ≡ mem) × (u.nzcv ≡ flags)
+possible t raw mem flags =
+    (record t { pc = next t.pc; r = put t.r 0 raw; mem = mem; nzcv = flags },
+     (refl, refl, λ i valid ne. grind_qf), refl, refl, refl)
+
+abbrev pub Done : Map → State → State → Type 0
+Done m s t = (u : State) → Reply t u →
+    (v : State) × (run m 3 u ≡ Next v) × (v.r 6 ≡ u.r 0) × (v.r 0 ≡ s.r 0) ×
+    (v.pc ≡ s.r 30) × (v.sp ≡ s.sp) × (v.mem ≡ u.mem) × (v.nzcv ≡ u.nzcv) ×
+    ((i : ℕ) → i < 31 → i ≢ 0 → i ≢ 6 → i ≢ 8 → i ≢ 9 → v.r i ≡ s.r i)
+
+-- Prefix and tail share a single code image and starting PC.
+pub tail : (m : Map) (a n : ℕ) (p : Code) (s : State) →
+    n < 65536 → Placed m a (stub p n) → s.pc ≡ wrap (a + 4 * count p) →
+    (run m 3 s ≡ Svc 0 (request s n)) × Done m s (request s n)
+tail m a n p s small at pos =
+    let q = count p in
+    let code0 = at.0.0.0.0.0.1 in
+    let code1 = at.0.0.0.0.1 in
+    let code2 = at.0.0.0.1 in
+    let code3 = at.0.0.1 in
+    let code4 = at.0.1 in
+    let code5 = at.1 in
+    let b : next s.pc ≡ wrap (a + 4 * (q + 1)) = omega in
+    let c : next (next s.pc) ≡ wrap (a + 4 * (q + 1 + 1)) = omega in
+    let trap = direct m s n small
+        (ap (fetch m) pos ∙ fetch_at m _ _ code0)
+        (ap (fetch m) b ∙ fetch_at m _ _ code1)
+        (ap (fetch m) c ∙ fetch_at m _ _ code2) in
+    (trap, λ u reply.
+        let d : u.pc ≡ wrap (a + 4 * (q + 1 + 1 + 1)) = omega reply.0 in
+        let e : next u.pc ≡ wrap (a + 4 * (q + 1 + 1 + 1 + 1)) = omega in
+        let f : next (next u.pc) ≡ wrap (a + 4 * (q + 1 + 1 + 1 + 1 + 1)) = omega in
+        let back = resume m u (ap (fetch m) d ∙ fetch_at m _ _ code3)
+                (ap (fetch m) e ∙ fetch_at m _ _ code4)
+                (ap (fetch m) f ∙ fetch_at m _ _ code5) in
+        (restored u, back, refl, reply.2 9 (omega) (omega), reply.2 30 (omega) (omega),
+            reply.1, refl, refl, λ i valid x y z w. grind_qf (reply.2 i valid x)))
+
+abbrev pub program : ℕ → ℕ → Code
+program mask n = stub (prefix mask 6) n
+
+pub size : (mask n : ℕ) → (6 ≤ count (program mask n)) × (count (program mask n) ≤ 12)
+size mask n = (omega, omega (narrow mask 6 (omega)).0)
+
+-- For a returning call, keep the kernel's actual response in x6, including
+-- errors. Registers that were narrowed keep their low word. x18 survives.
+abbrev pub Deliver : Map → State → ℕ → State → Type 0
+Deliver m s mask t = (u : State) → Reply t u →
+    (v : State) × (run m 3 u ≡ Next v) × (v.r 6 ≡ u.r 0) ×
+    (v.r 0 ≡ arg mask 6 s.r 0) × (v.pc ≡ s.r 30) × (v.sp ≡ s.sp) ×
+    (v.mem ≡ u.mem) × (v.nzcv ≡ u.nzcv) × (v.r 18 ≡ s.r 18) ×
+    ((i : ℕ) → i < 31 → i ≢ 6 → i ≢ 8 → i ≢ 9 → v.r i ≡ arg mask 6 s.r i)
+
+abbrev pub Issued : Map → State → ℕ → ℕ → Type 0
+Issued m s mask n =
+    let q = count (prefix mask 6) in
+    (t : State) × (run m (q + 3) s ≡ Svc 0 t) × (t.pc ≡ wrap (s.pc + 4 * (q + 2))) ×
+    (t.r 8 ≡ n) × (t.r 9 ≡ arg mask 6 s.r 0) ×
+    ((i : ℕ) → i < 6 → t.r i ≡ arg mask 6 s.r i) ×
+    (t.r 18 ≡ s.r 18) × (t.sp ≡ s.sp) × (t.mem ≡ s.mem) × (t.nzcv ≡ s.nzcv) ×
+    Deliver m s mask t
+
+pub all_masks : (m : Map) (s : State) (mask n : ℕ) → n < 65536 →
+    Placed m s.pc (program mask n) → Issued m s mask n
+all_masks m s mask n ok at =
+    let p = prefix mask 6 in
+    let first = (narrow mask 6 (omega)).1 m s at.0.0.0.0.0.0 in
+    let z = first.0 in
+    let last = tail m s.pc n p z ok at first.2 in
+    let t = request z n in
+    let regs : (i : ℕ) → i < 6 → t.r i ≡ arg mask 6 s.r i =
+            λ i small. (let same : t.r i ≡ z.r i = grind_qf only (small) in same ∙ first.6 i) in
+    (t, chain m (count p) 3 s z _ first.1 last.0,
+     omega first.2, refl, first.6 0, regs, first.6 18, first.3, first.4, first.5,
+     λ u reply.
+        let done = last.1 u reply in
+        let keep : (i : ℕ) → i < 31 → i ≢ 6 → i ≢ 8 → i ≢ 9 → done.0.r i ≡ arg mask 6 s.r i =
+                λ i valid other6 other8 other9.
+                    let same : done.0.r i ≡ z.r i = keep_one z done.0 i valid other6 other8 other9 done.3 done.8 in
+                    same ∙ first.6 i in
+        (done.0, done.1, done.2, done.3 ∙ first.6 0, done.4 ∙ first.6 30, done.5 ∙ first.3,
+         done.6, done.7, keep 18 (omega) (omega) (omega) (omega), keep))
+  where
+    keep_one : (z v : State) (i : ℕ) → i < 31 → i ≢ 6 → i ≢ 8 → i ≢ 9 →
+        v.r 0 ≡ z.r 0 →
+        ((j : ℕ) → j < 31 → j ≢ 0 → j ≢ 6 → j ≢ 8 → j ≢ 9 → v.r j ≡ z.r j) →
+        v.r i ≡ z.r i
+    keep_one z v zero ok a b c h q = h
+    keep_one z v (suc i) ok a b c h q = q (suc i) ok (omega) a b c

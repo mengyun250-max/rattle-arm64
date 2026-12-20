@@ -1,0 +1,46 @@
+-- SPDX-License-Identifier: Apache-2.0
+pub mod Arguments
+pub mod Direct
+pub mod Compat
+pub mod Sites
+pub mod Image
+pub mod Requests
+from Image use file, length, image
+from Requests use sites, target
+from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌
+from native.Bool use leb, eqb
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Path use refl, ◌≡◌
+from A64.Elf use read64, va, filesz, memsz, layout_at, readable, address
+from Sites use Site, scan, Results, all
+
+pub layout : layout_at file length (read64 file 24) (va file 2) (va file 3)
+    (filesz file 3) (memsz file 3) ≡ true
+layout = refl
+
+pub backed : (a : ℕ) → va file 2 ≤ a → a + 4 ≤ va file 3 →
+    (address file a ≡ a) × (readable file length a ≡ true) × (image a ≡ file a)
+backed a lo hi =
+    let offset : address file a ≡ a = omega in
+    let read : readable file length a ≡ true = grind_qf in
+    (offset, read, rw (read, offset) refl)
+
+abbrev inside : List Site → Bool
+inside [] = true
+inside (q ∷ qs) = leb (va file 2) q.offset && leb (q.offset + q.span) (va file 3) &&
+    cond (eqb q.number 65535) (leb (va file 2) target && leb (target + 4) (va file 3)) true &&
+    inside qs
+
+abbrev nonempty : List Site → Bool
+nonempty [] = false
+nonempty (q ∷ qs) = true
+
+pub ranges : (nonempty sites ≡ true) × (inside sites ≡ true)
+ranges = (refl, refl)
+
+pub instructions : scan image target sites ≡ true
+instructions = refl
+
+pub wrappers : Results image target sites
+wrappers = all image target sites instructions

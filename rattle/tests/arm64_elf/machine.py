@@ -223,7 +223,7 @@ def words(elf, case):
             for i in range(0, n, 4):
                 result[a + i] = region[i:i + 4]
         return Image(len(elf), result)
-    if case.name in ("startup", "constants"):
+    if case.name in ("startup", "constants", "syscalls"):
         return Image(len(elf), result)
     # Extract every Elf64_Rela consumed by _start, including its type.
     count, data_at, span = {"contract": (1, 0x18000, 16), "minimum": (2, 0x18000, 32),
@@ -522,14 +522,14 @@ BOOT_REQUIRED = {
 }
 
 
-def main_symbol(elf):
-    """Read a main expectation independently of the instruction at the call."""
+def function_symbols(elf):
+    """Read defined function names and bounds independently of opcodes."""
     if len(elf) < 64 or elf[:7] != b"\x7fELF\x02\x01\x01":
         raise ValueError("invalid ELF64 header")
     offset, = struct.unpack_from("<Q", elf, 40)
     stride, count = struct.unpack_from("<HH", elf, 58)
     if not count or stride != 64 or offset + stride * count > len(elf):
-        raise ValueError("no ordinary ELF section table, provide --main-offset")
+        raise ValueError("no ordinary ELF section table (--case boot also accepts --main-offset)")
 
     def section(index):
         if index >= count:
@@ -539,7 +539,6 @@ def main_symbol(elf):
             raise ValueError("ELF section extends past end of file")
         return fields
 
-    entries = set()
     for index in range(count):
         sym = section(index)
         if sym[1] != 2:  # SHT_SYMTAB
@@ -548,7 +547,7 @@ def main_symbol(elf):
         if names[1] != 3 or sym[9] != 24 or sym[5] % 24:
             raise ValueError("invalid ELF symbol or string table")
         for pos in range(sym[4], sym[4] + sym[5], 24):
-            name, info, _, shndx, address, _ = struct.unpack_from("<IBBHQQ", elf, pos)
+            name, info, _, shndx, address, size = struct.unpack_from("<IBBHQQ", elf, pos)
             if not shndx or info & 15 != 2:  # defined STT_FUNC
                 continue
             if name >= names[5]:
@@ -557,9 +556,14 @@ def main_symbol(elf):
             end = elf.find(b"\0", begin, names[4] + names[5])
             if end < 0:
                 raise ValueError("unterminated symbol name")
-            label = elf[begin:end]
-            if label == b"main" or label.endswith(b"::main"):
-                entries.add((address, label.decode("utf-8", "replace")))
+            label = elf[begin:end].decode("utf-8", "replace")
+            yield label, address, size
+
+
+def main_symbol(elf):
+    """Read a main expectation independently of the instruction at the call."""
+    entries = {(address, label) for label, address, _ in function_symbols(elf)
+               if label == "main" or label.endswith("::main")}
     if len(entries) != 1:
         raise ValueError("expected one defined main symbol, provide --main-offset")
     return entries.pop()
@@ -600,6 +604,61 @@ def verify_boot(path, main, work, report, negative):
             rela_count=n, rela_range=[0x4000, 0x4000 + 24 * n], data_range=[data, data + size],
             text_ranges=case.ranges, image_sha256=hashlib.sha256(table.encode()).hexdigest(),
             assumptions="A64.Script", steps_to_main=240 + 9 * n, theorem="A64Boot.from_entry",
+            rejected_mutations=rejected,
+        )
+        publish(report, result)
+
+
+CALL_REQUIRED = {
+    "A64Calls": {"layout", "backed", "ranges", "instructions", "wrappers"},
+    "A64Calls.Arguments": {"decode_mov", "skip", "extend", "narrow"},
+    "A64Calls.Direct": {"words", "possible", "tail", "size", "all_masks"},
+    "A64Calls.Compat": {"size", "invoke", "registers", "checked_call", "checked_prefix"},
+    "A64Calls.Sites": {"bind", "all"},
+    "A64Calls.Image": {"file", "length", "image"},
+    "A64Calls.Requests": {"sites", "target"},
+}
+
+
+def verify_calls(path, selected, work, report, negative):
+    from runtime_calls import COMPAT, TABLES, mutations, requests, resolve
+    if report and report.exists() and path.samefile(report):
+        raise ValueError("report must not replace an input")
+    elf = path.read_bytes()
+    target, sites = resolve(function_symbols(elf), selected)
+    entry, = struct.unpack_from("<Q", elf, 24)
+    ranges = tuple((q["offset"], q["offset"] + q["span"]) for q in sites)
+    case = Case("syscalls", "", entry, ranges, (), "")
+    image = words(elf, case)
+    source = project_files(PROJECT / "syscalls", work / "syscalls")
+    table = render(image, case)
+    params = requests(target, sites)
+    (source / "Image.antt").write_text(table, encoding="utf-8")
+    (source / "Requests.antt").write_text(params, encoding="utf-8")
+    result = check_tree(source, CALL_REQUIRED)
+    compat = sum(q["number"] == COMPAT for q in sites)
+    count = sum(q["span"] // 4 for q in sites)
+    print(f"AnTT accepted {len(sites) - compat} direct wrappers, {compat} adapter calls, "
+          f"{count} instruction positions", flush=True)
+    rejected = []
+    if negative:
+        for offset, xor, reason in mutations(sites):
+            changed = Image(image.size, dict(image.words))
+            word = int.from_bytes(image.words[offset], "little") ^ xor
+            changed.words[offset] = word.to_bytes(4, "little")
+            (source / "Image.antt").write_text(render(changed, case), encoding="utf-8")
+            failures = expect_mismatch(source, "A64Calls")
+            if "instructions" not in failures:
+                raise ValueError("expected the syscall instruction check to fail")
+            rejected.append(dict(offset=offset, xor=xor, reason=reason, failures=failures))
+            print(f"AnTT rejected changed {reason} at {offset:#x} in A64Calls.instructions", flush=True)
+    if report:
+        result["arm64_syscalls"] = dict(
+            entry=entry, sha256=hashlib.sha256(elf).hexdigest(), file_size=len(elf),
+            metadata_sha256=TABLES, whole_catalog=not selected, sites=sites,
+            direct=len(sites) - compat, compat=compat, compat_target=target if compat else None,
+            instruction_words=count, image_sha256=hashlib.sha256(table.encode()).hexdigest(),
+            requests_sha256=hashlib.sha256(params.encode()).hexdigest(),
             rejected_mutations=rejected,
         )
         publish(report, result)
@@ -874,6 +933,11 @@ def build(case, work, sdk):
     source = Path("tests/arm64_elf") / case.name / "src/main.rt"
     command = [compiler, "build", "--unproved", "--crate-name", case.crate,
                "--target", "aarch64-android", "--threads", "1", "--output", str(path)]
+    if case.name == "syscalls":
+        # Only an incremental link retains every runtime wrapper, even for
+        # the tiny contract program. EOF requests exactly the initial build.
+        command.append("--incremental")
+        source = Path("tests/arm64_elf/contract/src/main.rt")
     crate = f"{case.crate}={source}"
     if case.name == "wide":
         sdk = sdk or Path(shutil.which(compiler) or compiler).resolve().parent.parent
@@ -885,7 +949,10 @@ def build(case, work, sdk):
                 raise ValueError(f"missing {interface}, specify --sdk or --elf")
             command.append(f"{lib}={interface}")
         crate += ",core,std"
-    subprocess.run([*command, crate], check=True, env=dict(os.environ, RATTLE_STACK_BYTES="67108864"))
+    subprocess.run([*command, crate], check=True, stdin=subprocess.DEVNULL,
+                   env=dict(os.environ, RATTLE_STACK_BYTES="67108864"))
+    if not path.is_file():
+        raise ValueError(f"build did not produce {case.name}")
     return path
 
 
@@ -941,8 +1008,8 @@ def verify(inputs, work, report=None, negative=False, mir_dir=None, crate_dir=No
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--case", choices=[*CASES, "startup", "boot", "literal", "selection", "constants", "contracts", "all"], default="contract",
-                        help="check an ELF, startup, entry to main, literal, selection, constant loads, both contracts, or all three main examples")
+    parser.add_argument("--case", choices=[*CASES, "startup", "boot", "literal", "selection", "constants", "syscalls", "contracts", "all"], default="contract",
+                        help="check an ELF, startup, entry to main, literal, selection, constant loads, syscall wrappers, both contracts, or all three main examples")
     inputs_group = parser.add_mutually_exclusive_group()
     inputs_group.add_argument("--elf", type=Path, help="read this already built PIE, never execute it")
     inputs_group.add_argument("--elf-dir", type=Path, help="read PIEs named contract, minimum, wide")
@@ -953,6 +1020,8 @@ def main():
                         help="pin --case boot to this virtual offset instead of reading the main symbol")
     parser.add_argument("--load", type=constant_site, action="append", metavar="OFFSET,REG,VALUE",
                         help="verify this X-register materialization with --case constants --elf (repeatable)")
+    parser.add_argument("--call", action="append", metavar="NAME",
+                        help="limit --case syscalls to a named runtime wrapper (repeatable, default all)")
     parser.add_argument("--mir-dir", type=Path,
                         help="bind verdict outputs main.mir and minimum/main.mir (contracts or all)")
     parser.add_argument("--crate-mir-dir", type=Path,
@@ -962,6 +1031,8 @@ def main():
     parser.add_argument("--negative", action="store_true", help="also check deliberate byte changes")
     args = parser.parse_args()
     refinement = args.case in ("contracts", "all")
+    if args.call and args.case != "syscalls":
+        parser.error("--call requires --case syscalls")
     if args.main_offset is not None and args.case != "boot":
         parser.error("--main-offset requires --case boot")
     if args.load and (args.case != "constants" or not args.elf):
@@ -1004,6 +1075,13 @@ def main():
         return
     if args.sdk and (args.sdk / "bin/antt").is_file():
         os.environ.setdefault("ANTT", str((args.sdk / "bin/antt").resolve()))
+    if args.case == "syscalls":
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            case = Case("syscalls", "arm64_contract", 0, (), (), "")
+            path = args.elf_dir / "syscalls" if args.elf_dir else args.elf or build(case, work, args.sdk)
+            verify_calls(path, args.call, work, args.report, args.negative)
+        return
     if args.case == "constants":
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp)

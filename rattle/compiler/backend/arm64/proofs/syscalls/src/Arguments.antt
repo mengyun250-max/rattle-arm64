@@ -1,0 +1,70 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- arm64_linux.rt::system_call visits register indices 0 through 5 in
+-- order. A set bit emits MOV Wi,Wi, which also clears Xi[63:32].
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌*◌, ◌%◌, ◌<◌, ◌≤◌
+from native.Bool use ltb, eqb
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.Path use refl, ap, ◌≡◌, ◌∙◌
+from A64.Word use W, little, wrap
+from A64.Decode use decode, MoveR, set
+from A64.Machine use Map, Bank, State, Next, read, assign, execute, fetch, step, run, chain
+from A64.MovePlan use Code, Empty, More, count, Placed, fetch_at
+
+abbrev pub mov : ℕ → ℕ
+mov i = little (0x2a0003e0 + 65536 * i + i)
+
+pub decode_mov : (i : ℕ) → i < 6 → decode (mov i) ≡ MoveR false i i
+decode_mov zero ok = refl
+decode_mov (suc zero) ok = refl
+decode_mov (suc (suc zero)) ok = refl
+decode_mov (suc (suc (suc zero))) ok = refl
+decode_mov (suc (suc (suc (suc zero)))) ok = refl
+decode_mov (suc (suc (suc (suc (suc zero))))) ok = refl
+decode_mov (suc (suc (suc (suc (suc (suc i)))))) ok = grind_qf
+
+abbrev pub prefix : ℕ → ℕ → Code
+prefix mask zero = Empty
+prefix mask (suc n) =
+    let p = prefix mask n in
+    cond (set mask n) (More p (mov n)) p
+
+abbrev pub arg : ℕ → ℕ → Bank → Bank
+arg mask n regs i = cond (ltb i n && set mask i) (regs i % 4294967296) (regs i)
+
+abbrev pub Correct : ℕ → ℕ → Code → Type 0
+Correct mask n p =
+    (count p ≤ n) × ((m : Map) (s : State) → Placed m s.pc p →
+    (t : State) × (run m (count p) s ≡ Next t) ×
+    (t.pc ≡ wrap (s.pc + 4 * count p)) × (t.sp ≡ s.sp) ×
+    (t.mem ≡ s.mem) × (t.nzcv ≡ s.nzcv) ×
+    ((i : ℕ) → t.r i ≡ arg mask n s.r i))
+
+pub skip : (mask n : ℕ) (p : Code) → set mask n ≡ false →
+    Correct mask n p → Correct mask (suc n) p
+skip mask n p clear good =
+    (omega good.0, λ m s at.
+        let t = good.1 m s at in
+        (t.0, t.1, t.2, t.3, t.4, t.5, λ i. t.6 i ∙ (grind_qf only (clear))))
+
+pub extend : (mask n : ℕ) (p : Code) → n < 6 → set mask n ≡ true →
+    Correct mask n p → Correct mask (suc n) (More p (mov n))
+extend mask n p small narrow good =
+    (omega good.0, λ m s at.
+        let done = good.1 m s at.0 in
+        let t = done.0 in
+        let u = assign t n (read t.r n % 4294967296) in
+        let code = ap (fetch m) done.2 ∙ fetch_at m _ _ at.1 ∙ decode_mov n small in
+        let last : step m t ≡ Next u = ap (execute m t) code in
+        let pc : u.pc ≡ wrap (s.pc + 4 * count (More p (mov n))) = omega done.2 in
+        let keep : (i : ℕ) → u.r i ≡ arg mask (suc n) s.r i =
+                λ i. grind_qf only (narrow, small, done.6 i, done.6 n) in
+        (u, chain m (count p) 1 s t _ done.1 last, pc, done.3, done.4, done.5, keep))
+
+pub narrow : (mask n : ℕ) → n ≤ 6 → Correct mask n (prefix mask n)
+narrow mask zero small = (omega, λ m s at. (s, refl, omega, refl, refl, refl, λ i. grind_qf))
+narrow mask (suc n) small = choose (set mask n) refl (narrow mask n (omega))
+  where
+    choose : (b : Bool) → set mask n ≡ b → Correct mask n (prefix mask n) →
+        Correct mask (suc n) (cond b (More (prefix mask n) (mov n)) (prefix mask n))
+    choose false clear prev = skip mask n _ clear prev
+    choose true bit prev = extend mask n _ (omega) bit prev

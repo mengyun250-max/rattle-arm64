@@ -1,0 +1,112 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Compatibility wrappers pass their original model number in X6 and
+-- BL to the C adapter. The target comes from an independent ELF symbol.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌%◌, ◌<◌, ◌≤◌
+from std.Bool use false
+from std.Logic use ◌≢◌
+from std.Path use refl, ap, ◌≡◌, ◌∙◌
+from A64.Word use W, little, wrap
+from A64.Immediate use immediate, decode_z
+from A64.Patch use direct, call_to
+from A64.Relocation use aligned, imm26, in_range
+from A64.Machine use State, Map, Next, put, assign, execute, step, run, compose
+from A64.MovePlan use Code, More, count, At, Placed, fetch_at
+from A64Calls.Arguments use prefix
+
+-- The save and restore words are kept explicit because some of these
+-- instructions transfer Q registers outside the scalar A64 subset.
+abbrev pub save : Code → Code
+save p =
+    let f = More (More p 0xa9b47bfd) 0x910003fd in
+    let g = More (More (More f 0xa90107e0) 0xa90213e2) 0xf9001be5 in
+    More (More (More (More g 0xad0207e0) 0xad030fe2) 0xad0417e4) 0xad051fe6
+
+abbrev pub restore : Code → Code
+restore p =
+    let g = More (More (More (More p 0xaa0003e6) 0xa94107e0) 0xa94213e2) 0xf9401be5 in
+    let v = More (More (More (More g 0xad4207e0) 0xad430fe2) 0xad4417e4) 0xad451fe6 in
+    More (More v 0xa8cc7bfd) 0xd65f03c0
+
+abbrev pub number : ℕ → ℕ
+number model = little (immediate false 6 model 0)
+
+abbrev pub bl : ℕ → ℕ → ℕ
+bl a t = direct 0x94000000 (imm26 a t)
+
+abbrev pub caller : ℕ → ℕ → ℕ
+caller base mask = base + 4 * (count (prefix mask 6) + 10)
+
+abbrev pub program : ℕ → ℕ → ℕ → ℕ → Code
+program base mask model target =
+    let p = save (prefix mask 6) in
+    restore (More (More p (number model)) (bl (caller base mask) target))
+
+pub size : (a mask model t : ℕ) →
+    count (program a mask model t) ≡ count (prefix mask 6) + 21
+size a mask model t = omega
+
+abbrev pub jumped : Map → State → ℕ → ℕ → State
+jumped m s model target = record s {
+    pc = m.base + target; r = put (put s.r 6 model) 30 (wrap (s.pc + 8))
+}
+
+-- Independent of the state before the saves, including the stack
+-- contents. No postcondition of the C code is used to reach this point.
+pub invoke : (m : Map) (s : State) (a model t : ℕ) → model < 65536 →
+    s.pc + 4 ≡ m.base + a → m.base + a + 4 < W → m.base + t < W →
+    aligned (m.base + a) → aligned (m.base + t) → in_range a t 134217728 →
+    At m s.pc (number model) → At m (m.base + a) (bl a t) →
+    run m 2 s ≡ Next (jumped m s model t)
+invoke m s a model t small pos fit to edge landing range load call =
+    let v = assign s 6 model in
+    let dec = fetch_at m _ _ load ∙ decode_z 6 model 0 (omega) small (omega) in
+    let first : step m s ≡ Next v = ap (execute m s) dec ∙
+            ap (λ x. Next (assign s 6 x)) (omega) in
+    let pc : v.pc ≡ m.base + a = omega in
+    let disp : imm26 a t ≡ imm26 v.pc (m.base + t) = omega in
+    let ret : wrap (v.pc + 4) ≡ wrap (s.pc + 8) = omega in
+    let here : At m v.pc (direct 0x94000000 (imm26 v.pc (m.base + t))) =
+            rw (← disp, pc) call in
+    let last : step m v ≡ Next (jumped m s model t) =
+            ap (execute m v) (fetch_at m _ _ here) ∙
+            call_to m v (m.base + t) 0x94000000 refl (omega) to (omega) landing
+                (omega range.0, omega range.1) ∙ (rw ret refl) in
+    compose m 1 s v _ first last
+
+pub registers : (m : Map) (s : State) (model t : ℕ) →
+    let u = jumped m s model t in
+    (u.pc ≡ m.base + t) × (u.r 6 ≡ model) × (u.r 30 ≡ wrap (s.pc + 8)) ×
+    (u.sp ≡ s.sp) × (u.mem ≡ s.mem) × (u.nzcv ≡ s.nzcv) × (u.r 18 ≡ s.r 18) ×
+    ((i : ℕ) → i ≢ 6 → i ≢ 30 → u.r i ≡ s.r i)
+registers m s model t = (refl, refl, refl, refl, refl, refl, refl, λ i x y. grind_qf)
+
+-- These conclusions use the same Placed proof as the prefix. In particular
+-- the final address is not inferred from the immediate we are checking.
+abbrev pub Middle : Map → ℕ → ℕ → ℕ → ℕ → Type 0
+Middle m base mask model t =
+    let a = caller base mask in
+    (s : State) → s.pc + 4 ≡ m.base + a →
+    run m 2 s ≡ Next (jumped m s model t)
+
+pub checked_call : (m : Map) (base mask model t : ℕ) → model < 65536 →
+    m.base + caller base mask + 4 < W → m.base + t < W → aligned (m.base + t) →
+    in_range (caller base mask) t 134217728 →
+    Placed m (m.base + base) (program base mask model t) →
+    Middle m base mask model t
+checked_call m base mask model t small fit target land range at s pos =
+    let p = save (prefix mask 6) in
+    let pair = at.0.0.0.0.0.0.0.0.0.0 in
+    let i : wrap (m.base + base + 4 * count p) ≡ s.pc = omega in
+    let j : wrap (m.base + base + 4 * count (More p (number model))) ≡
+            m.base + caller base mask = omega in
+    let move : At m s.pc (number model) = rw (← i) pair.0.1 in
+    let next : At m (m.base + caller base mask) (bl (caller base mask) t) =
+            rw (← j) pair.1 in
+    invoke m s (caller base mask) model t small pos fit target next.0 land range move next
+
+pub checked_prefix : (m : Map) (base mask model t : ℕ) →
+    Placed m (m.base + base) (program base mask model t) →
+    Placed m (m.base + base) (prefix mask 6)
+checked_prefix m base mask model t at =
+    let frame = at.0.0.0.0.0.0.0.0.0.0 in
+    frame.0.0.0.0.0.0.0.0.0.0.0
