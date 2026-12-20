@@ -2,6 +2,7 @@
 //! Baseline AArch64 lowering. Locals have stack homes and remain live across
 //! calls. X9-X12 and V16-V18 are scratch. Never use the platform register X18.
 use crate::a64::{Assembler, Label};
+use crate::fp;
 use crate::mir::{Arg, Body, Expr, Function, Program, Res, Stmt, Ty};
 use std::collections::BTreeMap;
 
@@ -11,6 +12,7 @@ const EQ: u32 = 0;
 const NE: u32 = 1;
 const HS: u32 = 2;
 const LO: u32 = 3;
+const VS: u32 = 6;
 const HI: u32 = 8;
 const LS: u32 = 9;
 const GE: u32 = 10;
@@ -113,6 +115,16 @@ impl Lower<'_> {
         }
         Ok(())
     }
+    // Conversion and arithmetic results must fit their declared width.
+    fn check_width(&mut self, t: Ty) {
+        if t.bits() == 64 {
+            return;
+        }
+        self.a.emit(0xaa0903ec); // mov x12,x9
+        normalize(self.a, 9, t);
+        self.a.emit(0xeb09019f); // cmp x12,x9
+        self.a.cond(NE, self.trap);
+    }
     fn assign(&mut self, i: usize, e: &Expr) -> Res<()> {
         let dst = self.local(i)?;
         match *e {
@@ -153,9 +165,18 @@ impl Lower<'_> {
                 Self::require(t, dst)?;
                 Self::require(self.arg(x, 9)?, t)?;
                 if t.float() {
-                    return Err("floating unary expression".into());
+                    fp::unary(self.a, self.trap, t, op)?;
+                } else {
+                    match op {
+                        2 => {
+                            self.a.emit(0xeb0903e9); // negs
+                            self.a.cond(VS, self.trap);
+                            self.check_width(t);
+                        }
+                        3 => self.a.emit(0xaa2903e9), // mvn
+                        _ => return Err(format!("unsupported integer unary {op}")),
+                    }
                 }
-                self.a.emit(if op == 2 { 0xcb0903e9 } else { 0xaa2903e9 }); // neg / mvn
             }
             Expr::Binary(op, mode, t, x, y) => {
                 Self::require(self.arg(x, 9)?, t)?;
@@ -169,24 +190,83 @@ impl Lower<'_> {
             Expr::Cast(kind, src, to, x) => {
                 Self::require(self.arg(x, 9)?, src)?;
                 Self::require(to, dst)?;
-                if kind != 7 && (src.float() || to.float()) {
-                    return Err("floating conversion".into());
+                if kind == 7 {
+                    if src.bits() != to.bits() {
+                        return Err("bit cast changes size".into());
+                    }
+                } else if src.float() || to.float() {
+                    fp::convert(self.a, self.trap, src, to, kind)?;
+                    if !to.float() {
+                        self.check_width(to);
+                    }
+                } else if kind == 5 {
+                    if src.signed() != to.signed() {
+                        self.a.emit(0xf100013f); // cmp x9,#0
+                        self.a.cond(LT, self.trap);
+                    }
+                    self.check_width(to);
                 }
             }
         }
         self.store(i, 9)
     }
     fn binary(&mut self, op: u64, mode: u64, t: Ty) -> Res<()> {
-        if t.float() || mode > 1 {
+        if t.float() {
+            return fp::binary(self.a, self.trap, t, op, mode);
+        }
+        if mode > 1 {
             return Err(format!("unsupported operator {op} for {t:?}, mode {mode}"));
         }
         let signed = t.signed();
         match op {
-            1 => self.a.emit(0x8b0a0129), // add x9,x9,x10
-            2 => self.a.emit(0xcb0a0129),
-            3 => self.a.emit(0x9b0a7d29),
+            1 | 2 => {
+                self.a.emit(if op == 1 { 0xab0a0129 } else { 0xeb0a0129 }); // adds / subs
+                if mode == 0 {
+                    if t.bits() == 64 {
+                        let overflow = if signed {
+                            VS
+                        } else if op == 1 {
+                            HS
+                        } else {
+                            LO
+                        };
+                        self.a.cond(overflow, self.trap);
+                    } else {
+                        self.check_width(t);
+                    }
+                }
+            }
+            3 => {
+                if mode == 0 && t.bits() == 64 {
+                    self.a.emit(if signed { 0x9b4a7d2b } else { 0x9bca7d2b }); // smulh / umulh
+                }
+                self.a.emit(0x9b0a7d29);
+                if mode == 0 {
+                    if t.bits() == 64 {
+                        if signed {
+                            self.a.emit(0xeb89fd7f); // cmp x11, x9, asr #63
+                        } else {
+                            self.a.emit(0xf100017f); // cmp x11, #0
+                        }
+                        self.a.cond(NE, self.trap);
+                    } else {
+                        self.check_width(t);
+                    }
+                }
+            }
             4 | 5 => {
                 self.a.cbz(10, self.trap);
+                if mode == 0 && signed {
+                    // MIN / -1 is also invalid for the strict remainder.
+                    let valid = self.a.label();
+                    self.a.emit(0xb100055f); // cmn x10,#1
+                    self.a.cond(NE, valid);
+                    self.a.imm(11, 1u64 << (t.bits() - 1));
+                    normalize(self.a, 11, t);
+                    self.a.emit(0xeb0b013f); // cmp x9,x11
+                    self.a.cond(EQ, self.trap);
+                    self.a.bind(valid);
+                }
                 let div = if signed { 0x9aca0d20 } else { 0x9aca0920 };
                 if op == 4 {
                     self.a.emit(div | 9);
@@ -199,7 +279,10 @@ impl Lower<'_> {
             7 => self.a.emit(0xaa0a0129),
             8 => self.a.emit(0xca0a0129),
             9 | 10 => {
-                if mode == 1 && t.bits() < 64 {
+                if mode == 0 {
+                    self.a.emit(0xf100015f | t.bits() << 10); // cmp x10, #width
+                    self.a.cond(HS, self.trap); // includes negative signed counts
+                } else if t.bits() < 64 {
                     self.a.imm(11, (t.bits() - 1) as u64);
                     self.a.emit(0x8a0b014a);
                 }
@@ -261,7 +344,11 @@ impl Lower<'_> {
             match stmt {
                 Stmt::Assign(i, e) => self.assign(*i, e)?,
                 Stmt::Return(v) => {
-                    Self::require(self.arg(*v, 0)?, self.func.result)?;
+                    let ty = self.func.result;
+                    Self::require(self.arg(*v, 0)?, ty)?;
+                    if ty.float() {
+                        fp::to_fp(self.a, ty, 0, 0);
+                    }
                     self.a.jump(self.leave);
                     break;
                 }
@@ -310,11 +397,23 @@ impl Lower<'_> {
                     if target.nargs != args.len() {
                         return Err("invalid call arity".into());
                     }
+                    let (mut x, mut v) = (0, 0);
                     for (i, &arg) in args.iter().enumerate() {
-                        Self::require(self.arg(arg, i as u32)?, target.locals[i])?;
+                        let t = target.locals[i];
+                        if t.float() {
+                            Self::require(self.arg(arg, 9)?, t)?;
+                            fp::to_fp(self.a, t, v, 9);
+                            v += 1;
+                        } else {
+                            Self::require(self.arg(arg, x)?, t)?;
+                            x += 1;
+                        }
                     }
                     Self::require(self.local(*dst)?, target.result)?;
                     self.a.call(self.labels[f]);
+                    if target.result.float() {
+                        fp::from_fp(self.a, target.result, 0, 0);
+                    }
                     self.store(*dst, 0)?;
                 }
                 Stmt::Storage(l, t, b) => {
@@ -375,8 +474,17 @@ impl Lower<'_> {
         if frame > 0 {
             self.a.emit(0xd10003ff | frame << 10);
         }
+        let (mut x, mut v) = (0, 0);
         for i in 0..self.func.nargs {
-            self.store(i, i as u32)?;
+            let t = self.local(i)?;
+            if t.float() {
+                fp::from_fp(self.a, t, 9, v);
+                self.store(i, 9)?;
+                v += 1;
+            } else {
+                self.store(i, x)?;
+                x += 1;
+            }
         }
         self.statements(&self.func.body)?;
         self.a.emit(TRAP); // falling off the end is not an implicit return

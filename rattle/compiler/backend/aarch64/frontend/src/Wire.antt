@@ -67,6 +67,8 @@ mod _ (terms : List M.Term) where
   binary M.ge = [ 16, 0 ]
   binary (M.min m) = [ 17, mode m ]
   binary (M.max m) = [ 18, mode m ]
+  binary (M.minimum m) = [ 19, mode m ]
+  binary (M.maximum m) = [ 20, mode m ]
   binary _ = [ 999, 0 ]
 
   -- Name tags only. Linux call numbers belong to machine code generation.
@@ -90,6 +92,9 @@ mod _ (terms : List M.Term) where
   expr (M.address_of (M.deref p _)) = 11 ∷ arg p
   expr (M.intrinsic (M.system_call name) [ file, p, n ]) =
       12 ∷ system_tag name ∷ (arg file ++ arg p ++ arg n)
+  expr (M.unary (M.abs M.strict) t a) = 13 ∷ ty t ∷ arg a
+  expr (M.unary (M.sqrt M.strict) t a) = 14 ∷ ty t ∷ arg a
+  expr (M.rounding_cast M.strict s t a) = 15 ∷ ty s ∷ ty t ∷ arg a
   expr _ = [ 999 ]
 
   abbrev mutual

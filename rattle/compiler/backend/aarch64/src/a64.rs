@@ -35,6 +35,9 @@ impl Assembler {
     pub fn jump(&mut self, dest: Label) {
         self.relative(0x14000000, dest, 26, 0);
     }
+    pub fn cond(&mut self, condition: u32, dest: Label) {
+        self.relative(0x54000000 | condition, dest, 19, 5);
+    }
     pub fn cbz(&mut self, reg: u32, dest: Label) {
         self.relative(0xb4000000 | reg, dest, 19, 5);
     }

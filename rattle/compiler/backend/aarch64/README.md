@@ -33,13 +33,17 @@ If you move the binary, set `RATTLE_A64_ROOT` to this directory.
 - Integer scalars through 64 bits, bool, control flow, direct calls, simple
   scoped storage and scalar loads and stores. Eight parameters and a 4080-byte
   frame are the current limits.
+- Scalar f32 and f64 arithmetic, comparisons, exact numeric conversions and
+  mixed integer/floating-point function calls. See [geometry.rt](examples/geometry.rt).
+  Unsupported operators such as floating remainder are rejected.
 - The minimal core declares Linux read and write intrinsics. See
   [echo.rt](examples/echo.rt) for an example using both and early return.
 - `--emit-wire` prints the versioned MIR word stream instead of generating
   an ELF file. Unsupported constructs fail at the bridge or during lowering.
 - No full standard library, ownership or contract verification, optimizing
-  passes, self-hosting or ARM machine proof. Strict integer overflow and
-  numeric conversions are still under development. No guarantees for invalid
+  passes, self-hosting or ARM machine proof. Strict add, subtract, multiply,
+  divide and shift faults branch to an undefined-instruction trap. This is
+  a debugging aid. There are no guarantees for invalid
   programs. The reference compiler's scalar layout assumptions are still
   shared with its original little-endian 64-bit target.
 - The driver executes AnTT in a private directory and passes the original

@@ -2,6 +2,7 @@
 //! Machine code and executable image generation for the experimental port.
 mod a64;
 mod elf;
+mod fp;
 mod lower;
 mod mir;
 

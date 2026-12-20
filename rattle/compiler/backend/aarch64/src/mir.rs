@@ -107,9 +107,9 @@ impl Reader<'_> {
     fn expr(&mut self) -> Res<Expr> {
         Ok(match self.n()? {
             1 => Expr::Use(self.arg()?),
-            t @ (2 | 3) => Expr::Unary(t, self.ty()?, self.arg()?),
+            t @ (2 | 3 | 13 | 14) => Expr::Unary(t, self.ty()?, self.arg()?),
             4 => Expr::Binary(self.n()?, self.n()?, self.ty()?, self.arg()?, self.arg()?),
-            t @ (5..=7) => Expr::Cast(t, self.ty()?, self.ty()?, self.arg()?),
+            t @ (5..=7 | 15) => Expr::Cast(t, self.ty()?, self.ty()?, self.arg()?),
             t @ (8 | 9) => Expr::Size(self.ty()?, t == 9),
             10 => Expr::Load(self.ty()?, self.arg()?),
             11 => Expr::Address(self.arg()?),
