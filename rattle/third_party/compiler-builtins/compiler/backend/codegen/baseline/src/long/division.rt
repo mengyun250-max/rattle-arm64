@@ -8,12 +8,21 @@ ghost { use Rattle.x64_refinement.specs.Internal.Long as spec };
 
 use crate::codegen::Codegen;
 use crate::long::Long;
+use crate::target::is_a64;
 use assembler::Condition::*;
 use assembler::Instruction::*;
 use assembler::Register::*;
-use assembler::Source::{Imm, Reg};
-use assembler::{AluOp, BitsOp, RelativeOp, ShiftOp};
+use assembler::Source::{Imm, Mem, Reg};
+use assembler::{Address, AluOp, BitsOp, Register, RelativeOp, ShiftOp, Width};
 use mir::Mode;
+
+/// Where `divide_wide` keeps `rcx` on A64: just below `rsp`, where nothing is live. Like stage 1's
+/// temporaries (bootstrap/backend-a64/INTERFACES.md, 0.2), it counts on no signal handler running
+/// on this stack in between.
+const KEPT_COUNT: Address = Address {
+    base: Rsp,
+    offset: -8,
+};
 
 impl<'a> Codegen<'a> {
     pub fn long_quotient(&mut self, mode: Mode, long: Long)
@@ -68,7 +77,7 @@ impl<'a> Codegen<'a> {
         self.emit(Div(R8));
         self.emit(Mov(Rdi, Reg(Rax)));
         self.emit(Mov(Rax, Reg(Rsi)));
-        self.emit(Div(R8));
+        self.divide_wide(R8);
         self.emit(Mov(Rsi, Reg(Rdx)));
         self.emit(Mov(Rdx, Reg(Rdi)));
         self.emit(Mov(Rdi, Imm(0)));
@@ -112,7 +121,7 @@ impl<'a> Codegen<'a> {
     fn guess_quotient(&mut self)
         ensures { Adds self.old self.new spec.GuessQuotient }
     {
-        self.emit(Div(R9));
+        self.divide_wide(R9);
         self.emit(Shift(ShiftOp::Shr, Rax));
         self.flip_count();
         self.emit(Shift(ShiftOp::Shr, R9));
@@ -149,6 +158,39 @@ impl<'a> Codegen<'a> {
         self.emit(Mov(Rax, Reg(Rcx)));
         self.emit(Alu(AluOp::Add, Rsi, Reg(R8)));
         self.emit(Alu(AluOp::Adc, Rdi, Reg(R9)));
+    }
+
+    /// Divides `rdx:rax` by the divisor, which is more than `rdx`, so that the quotient fits in
+    /// `rax`; the remainder goes in `rdx`. That is x86's `div`. A64's divides only 64 bits by 64,
+    /// so there this takes the quotient a bit at a time. Each turn shifts `rdx:rax` left by one,
+    /// and where the divisor fits in `rdx` and the bit that came out of it, it takes the divisor
+    /// from `rdx` and sets the bit that came into `rax`. `rdx` stays below the divisor, so after 64
+    /// turns `rax` is the quotient. It changes no other register, but the flags.
+    fn divide_wide(&mut self, divisor: Register) {
+        if !is_a64() {
+            self.emit(Div(divisor));
+            return;
+        }
+        let take = self.asm.new_label();
+        let to_take = take.label();
+        let next = self.asm.new_label();
+        let to_next = next.label();
+
+        self.emit(Store(Width::Bits64, KEPT_COUNT, Rcx));
+        self.emit(Mov(Rcx, Imm(64)));
+        let turn = self.asm.label_here();
+        self.emit(Alu(AluOp::Add, Rax, Reg(Rax)));
+        self.emit(Alu(AluOp::Adc, Rdx, Reg(Rdx)));
+        self.asm.jump(RelativeOp::JumpIf(Below), to_take);
+        self.emit(Alu(AluOp::Cmp, Rdx, Reg(divisor)));
+        self.asm.jump(RelativeOp::JumpIf(Below), to_next);
+        self.asm.bind(take);
+        self.emit(Alu(AluOp::Sub, Rdx, Reg(divisor)));
+        self.emit(Alu(AluOp::Or, Rax, Imm(1)));
+        self.asm.bind(next);
+        self.emit(Alu(AluOp::Sub, Rcx, Imm(1)));
+        self.asm.jump(RelativeOp::JumpIf(NotEqual), turn);
+        self.emit(Mov(Rcx, Mem(KEPT_COUNT)));
     }
 }
 
