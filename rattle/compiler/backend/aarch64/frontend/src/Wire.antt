@@ -11,7 +11,7 @@ from RattleDenotation.Program use Program
 from RattleLanguage.Types use Environment, a_const, instantiate, lookup
 from RattleLanguage.Value use Callee
 from RattleReference.Prelude use
-    List, Option, [], flat_map, length, numbered, position, some, zero, ℕ, if◌then◌else◌, ◌++◌, ◌==◌, ◌∷◌
+    List, Option, [], flat_map, length, none, numbered, position, some, zero, ℕ, if◌then◌else◌, ◌++◌, ◌+◌, ◌==◌, ◌∷◌
 
 abbrev static_index : Program → ℕ → Option ℕ
 static_index program id = position (λ (s : M.Static). s.id == id) program.statics
@@ -41,8 +41,27 @@ mod _ (program : Program) where
         | _ ↦ [ 999 ]
       ]
 
+  -- With no clone/spawn syscall or foreign entry, the initial thread owns
+  -- one zeroed object per TLS declaration. This is not a shared-library ABI.
+  abbrev tls_item : ℕ → Words
+  tls_item id = elim (program.declarations.thread_locals id) [
+    | some item ↦
+      let gen : M.Generics = record { parameter_count = 0; terms = item.terms } in
+      elim (instantiate program.declarations gen []) [
+        | some env ↦ 1 ∷ (describe program.declarations env item.type ++ [ 4 ])
+        | _ ↦ [ 999 ]
+      ]
+    | _ ↦ [ 999 ]
+  ]
+
+  abbrev local_index : List ℕ → ℕ → Option ℕ
+  local_index locals id = elim (position (λ i. i == id) locals) [
+    | some i ↦ some (length program.statics + i)
+    | _ ↦ none
+  ]
+
 mod _ (ty : M.Ty → Words) (env : Environment) (callee : M.FunctionRef → Option ℕ)
-      (address : ℕ → Option ℕ) where
+      (address tls : ℕ → Option ℕ) where
   abbrev arg : M.Operand → Words
   arg (M.copy i) = [ 0, i ]
   arg (M.constant t n) = 1 ∷ (ty t ++ [ n ])
@@ -120,6 +139,11 @@ mod _ (ty : M.Ty → Words) (env : Environment) (callee : M.FunctionRef → Opti
     | some i ↦ [ 18, i ]
     | _ ↦ [ 999 ]
   ]
+  expr (M.thread_local_pointer id) = elim (tls id) [
+    | some i ↦ [ 18, i ]
+    | _ ↦ [ 999 ]
+  ]
+  expr (M.intrinsic (M.repeat t) [ value ]) = 22 ∷ (ty t ++ arg value)
   expr _ = [ 999 ]
 
   abbrev mutual
@@ -149,21 +173,21 @@ mod _ (ty : M.Ty → Words) (env : Environment) (callee : M.FunctionRef → Opti
     arms (M.otherwise b) = 0 ∷ body b
     arms (M.arm keys b rest) = 1 ∷ length keys ∷ (keys ++ body b ++ arms rest)
 
-abbrev definition : Program → List Callee → (ℕ × Callee) → Words
-definition program seen (i, target) = elim (instance program target) [
+abbrev definition : Program → List ℕ → List Callee → (ℕ × Callee) → Words
+definition program locals seen (i, target) = elim (instance program target) [
   | some (f, env) ↦
     let tag = describe program.declarations env in
     let resolve = index_of program.declarations env seen in
     1 ∷ i ∷ 0 ∷ (tag f.result ++
         (length f.parameters ∷ length f.variables ∷
-         (flat_map tag (M.local_types f) ++ body tag env resolve (static_index program) f.body)))
+         (flat_map tag (M.local_types f) ++ body tag env resolve (static_index program) (local_index program locals) f.body)))
   | _ ↦ [ 999 ]
 ]
 
-abbrev pub encode : Program → ℕ → Words
-encode program main = elim (reachable program main) [
-  | some seen ↦ 3 ∷ 0 ∷ length program.statics ∷
-      (flat_map (data_item program) program.statics ++
-       (length seen ∷ flat_map (definition program seen) (numbered seen)))
+abbrev pub encode : Program → ℕ → List ℕ → Words
+encode program main locals = elim (reachable program main) [
+  | some seen ↦ 3 ∷ 0 ∷ (length program.statics + length locals) ∷
+      (flat_map (data_item program) program.statics ++ flat_map (tls_item program) locals ++
+       (length seen ∷ flat_map (definition program locals seen) (numbered seen)))
   | _ ↦ [ 3, 0, 0, 1, 999 ]
 ]

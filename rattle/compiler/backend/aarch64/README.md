@@ -22,6 +22,8 @@ echo "$?"   # 73
 
 Run `cargo test --offline` for the backend, `"$ANTT" check --no-cache frontend/src`
 for the AnTT bridge and `bash tests/smoke.sh` for source-to-execution checks.
+From a source checkout, run `bash tests/upstream.sh` for original reference
+programs and a module from the Rattle optimizing backend.
 For cross-compilation on Linux the smoke script expects `qemu-aarch64`.
 Use an executable temporary directory. The native executable needs no
 dynamic loader. The compiler itself needs AnTT and the matching source tree.
@@ -29,14 +31,19 @@ If you move the binary, set `RATTLE_A64_ROOT` to this directory.
 
 ## Scope
 
-- Programs with `fn main() -> u8`. Exit status is the returned byte.
+- Safe `fn main() -> u8` or `fn main()`. The latter exits with zero.
+- Byte strings, static objects, interior address relocations and
+  single-thread zeroed storage for promoted constants. ELF separates code,
+  read-only data and writable data. No native thread creation is available.
+- Linux `argv` and `envp` bounds via `core::process::inputs()`. See
+  [args.rt](examples/args.rt) for raw arguments, including the program path.
 - Integer scalars through 64 bits, bool, control flow, direct calls, simple
   scoped storage and scalar loads and stores. Eight parameters and a 32 KiB
   frame are the current limits.
 - Reachability and monomorphization for direct calls and statically resolved
   methods, including array destructors. The worklist stops at 2048 instances.
   Dynamic dispatch and indirect calls are unsupported.
-- Structs, arrays, fields, checked array indexes, nested value copies and
+- Structs, arrays, repeated initializers, fields, checked array indexes, nested value copies and
   aggregate returns. The bridge uses RattleLanguage.Layout to choose field
   offsets. Cross-function aggregate transfers use a private by-address ABI,
   with a result area in x8. They are internal calls only.

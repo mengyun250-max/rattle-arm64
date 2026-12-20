@@ -67,9 +67,23 @@ pub fn address(a: &mut Assembler, r: u32, offset: u32) {
     }
 }
 
-// Copy an exact byte count. The addresses are distinct live ranges or
-// identical. Only the scratch register x13 may be clobbered.
-pub fn copy(a: &mut Assembler, dst: u32, src: u32, bytes: u32) {
+// The addresses are distinct live ranges or identical. Keep the emitted
+// code bounded for large aggregate assignments. Clobbers x11..x14.
+pub fn copy(a: &mut Assembler, mut dst: u32, mut src: u32, mut bytes: u32) {
+    if bytes >= 64 {
+        a.emit(0xaa0003eb | src << 16); // mov x11,source
+        a.emit(0xaa0003ec | dst << 16); // mov x12,destination
+        a.imm(14, (bytes / 8).into());
+        let again = a.label();
+        a.bind(again);
+        a.emit(0xf840856d); // ldr x13,[x11],#8
+        a.emit(0xf800858d); // str x13,[x12],#8
+        a.emit(0xf10005ce); // subs x14,x14,#1
+        a.cond(1, again);
+        src = 11;
+        dst = 12;
+        bytes %= 8;
+    }
     let mut at = 0;
     for (n, store) in [
         (8, 0xf9000000),
@@ -78,22 +92,9 @@ pub fn copy(a: &mut Assembler, dst: u32, src: u32, bytes: u32) {
         (1, 0x39000000),
     ] {
         while bytes - at >= n {
-            // The last few bytes of a large odd-sized object might not fit
-            // the scaled addressing mode. In that case use x14 as an index.
-            if at / n < 4096 {
-                let op = store | (at / n) << 10 | 13;
-                a.emit(op | 1 << 22 | src << 5);
-                a.emit(op | dst << 5);
-            } else {
-                a.imm(14, at as u64);
-                let op = match n {
-                    4 => 0xb82e680d,
-                    2 => 0x782e680d,
-                    _ => 0x382e680d,
-                };
-                a.emit(op | 1 << 22 | src << 5);
-                a.emit(op | dst << 5);
-            }
+            let op = store | (at / n) << 10 | 13;
+            a.emit(op | 1 << 22 | src << 5);
+            a.emit(op | dst << 5);
             at += n;
         }
     }

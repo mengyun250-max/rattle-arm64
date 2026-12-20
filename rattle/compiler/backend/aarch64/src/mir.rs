@@ -67,6 +67,7 @@ pub enum Expr {
     Inputs,
     Addr(Arg),
     WithAddr(Arg, Arg),
+    Repeat(Ty, Arg),
     Io(u64, Arg, Arg, Arg),
 }
 #[derive(Debug)]
@@ -196,6 +197,7 @@ impl Reader<'_> {
             }
             2 => Initial::Repeat(self.word32()?, Box::new(self.initial(d + 1)?)),
             3 => Initial::Address(self.idx()?, self.idx()?),
+            4 => Initial::Zero,
             n => return Err(format!("unsupported static initializer {n}")),
         })
     }
@@ -221,6 +223,7 @@ impl Reader<'_> {
             }
             20 => Expr::Addr(self.arg()?),
             21 => Expr::WithAddr(self.arg()?, self.arg()?),
+            22 => Expr::Repeat(self.ty()?, self.arg()?),
             t => return Err(format!("unsupported MIR rvalue {t}")),
         })
     }
@@ -324,8 +327,8 @@ pub fn decode(words: &[u64]) -> Res<Program> {
         return Err("trailing MIR data".into());
     }
     let entry = functions.get(&main).ok_or("missing main")?;
-    if entry.nargs != 0 || entry.result != Ty(8) {
-        return Err("expected fn main() -> u8".into());
+    if entry.nargs != 0 || !matches!(entry.result, Ty(8) | Ty(0)) {
+        return Err("expected fn main() or fn main() -> u8".into());
     }
     Ok(Program {
         main,

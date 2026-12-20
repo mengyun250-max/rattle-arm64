@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Baseline AArch64 lowering. Locals have stack homes and remain live across
-//! calls. X9-X14 and V16-V18 are scratch. Never use the platform register X18.
+//! calls. X9-X16 and V16-V18 are scratch. Never use the platform register X18.
 use crate::a64::{Assembler, Label};
 use crate::fp;
 use crate::frame::{self, Frame};
@@ -219,6 +219,23 @@ impl Lower<'_> {
                 Self::require(field, dst)?;
                 self.offset(off);
                 self.read_at(field)?;
+            }
+            Expr::Repeat(t, v) => {
+                Self::require(dst, t)?;
+                let (element, n) = self.program.layouts.array(t)?;
+                Self::require(self.arg(v, 9)?, element)?;
+                if n > 0 && self.program.layouts.size(element) > 0 {
+                    frame::address(self.a, 10, self.frame.homes[i]);
+                    self.a.imm(15, n.into());
+                    self.a.imm(16, self.program.layouts.size(element).into());
+                    let again = self.a.label();
+                    self.a.bind(again);
+                    self.write_at(element)?;
+                    self.a.emit(0x8b10014a); // add x10,x10,x16
+                    self.a.emit(0xf10005ef); // subs x15,x15,#1
+                    self.a.cond(NE, again);
+                }
+                return Ok(());
             }
             Expr::Inputs => {
                 if !dst.pointer() {

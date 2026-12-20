@@ -62,3 +62,6 @@ printf '%s\0' "$work/args" harbor 海港 '' > "$work/expected"
 env -i timeout 5 "${runner[@]}" "$work/args" harbor 海港 '' > "$work/got"
 cmp "$work/got" "$work/expected"
 echo 'argv boundaries: OK'
+check plainunit 0
+printf 'Test\n' | cmp - "$work/plainunit.out"
+check repeat 129

@@ -8,6 +8,7 @@ use crate::{
 
 #[derive(Debug)]
 pub enum Initial {
+    Zero,
     Bits(u64),
     Fields(Vec<Initial>),
     Repeat(u32, Box<Initial>),
@@ -59,6 +60,7 @@ impl Data {
 }
 fn write(layouts: &Layouts, addresses: &[u64], ty: Ty, dst: &mut [u8], init: &Initial) -> Res<()> {
     match init {
+        Initial::Zero => dst.fill(0),
         Initial::Bits(x) => {
             ty.scalar()?;
             dst.copy_from_slice(&x.to_le_bytes()[..dst.len()]);
