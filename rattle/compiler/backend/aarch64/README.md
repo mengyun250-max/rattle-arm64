@@ -199,7 +199,10 @@ unchanged, then executes a program using `CompilationConfig`. It checks
 the default, zero and maximum depths, including saturating multiplication.
 The bridge accepts the crate's original `targets` attribute as metadata.
 It checks source bodies but emits code only for reachable functions.
-This does not build the full upstream driver or validate its proofs.
+The companion `bash tests/compiler-base.sh "$bundle/bin/rattle-native"`
+also builds `compiler/base` from its original module tree and runs a client
+using `Span`, `IdVec`, `ItemId` and `CompilationConfig` together. Neither
+test builds the full upstream driver or validates its proofs.
 
 ## Optional Sculta-Rattle kernel check
 

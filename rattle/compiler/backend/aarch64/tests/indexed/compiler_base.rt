@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: Apache-2.0
+use base::{IdVec, ItemId, Span};
+use limits::CompilationConfig;
+
+fn main() -> u8 {
+    let mut spans: IdVec<u8, Span> = IdVec::new();
+    let a = spans.push(Span::new(14, 2));
+    let b = spans.push(Span::new(28, 5));
+    if a.index() != 0 || b.index() != 1 || spans.len() != 2 { return 1; }
+    if spans.at(a).start() != 14 || spans.at(b).len() != 5 { return 2; }
+    let item = ItemId::root("demo").child("entry");
+    if ItemId::from_bits(item.to_bits()).to_bits() != item.to_bits() { return 3; }
+    if CompilationConfig::default().max_type_depth() != 128 { return 4; }
+    62
+}
