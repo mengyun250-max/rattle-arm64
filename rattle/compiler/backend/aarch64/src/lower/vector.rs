@@ -33,6 +33,14 @@ impl Lower<'_> {
             return self.store(i, 9);
         }
         let (element, count) = self.program.layouts.vector(dst)?;
+        let invert = matches!(
+            op,
+            Vector::Binary {
+                test: true,
+                op: 12,
+                ..
+            }
+        );
         let (left_mem, right_mem, instr) = match op {
             Vector::Bitmask(_) => unreachable!(),
             Vector::Each(a) => (self.lanes(a, 9, element, count)?, false, None),
@@ -53,13 +61,21 @@ impl Lower<'_> {
             } => {
                 Self::require(element, if test { Ty(108) } else { lane })?;
                 let inst = match (test, op, mode, lane) {
-                    (false, 1, 1, _) => 0x4e318610,     // add
-                    (false, 2, 1, _) => 0x6e318610,     // sub
-                    (false, 6, 0, _) => 0x4e311e10,     // and
-                    (false, 7, 0, _) => 0x4eb11e10,     // orr
-                    (false, 8, 0, _) => 0x6e311e10,     // eor
-                    (true, 11, 0, _) => 0x6e318e10,     // cmeq
-                    (true, 16, 0, Ty(8)) => 0x6e313e10, // cmhs
+                    (false, 1, 1, _) => 0x4e318610, // add
+                    (false, 2, 1, _) => 0x6e318610, // sub
+                    (false, 6, 0, _) => 0x4e311e10, // and
+                    (false, 7, 0, _) => 0x4eb11e10, // orr
+                    (false, 8, 0, _) => 0x6e311e10, // eor
+                    // Compare bytes. For < and <=, exchange the inputs.
+                    (true, 11 | 12, 0, Ty(8 | 108)) => 0x6e318e10, // cmeq, optionally inverted
+                    (true, 15, 0, Ty(8)) => 0x6e313610,            // cmhi
+                    (true, 13, 0, Ty(8)) => 0x6e303630,            // cmhi v16,v17,v16
+                    (true, 14, 0, Ty(8)) => 0x6e303e30,            // cmhs v16,v17,v16
+                    (true, 16, 0, Ty(8)) => 0x6e313e10,            // cmhs
+                    (true, 15, 0, Ty(108)) => 0x4e313610,          // cmgt
+                    (true, 13, 0, Ty(108)) => 0x4e303630,          // cmgt v16,v17,v16
+                    (true, 14, 0, Ty(108)) => 0x4e303e30,          // cmge v16,v17,v16
+                    (true, 16, 0, Ty(108)) => 0x4e313e10,          // cmge
                     _ => return Err(format!("unsupported byte SIMD operation {op}/{mode}")),
                 };
                 (
@@ -83,6 +99,9 @@ impl Lower<'_> {
             } // ldr q17,[x10]
             if let Some(inst) = instr {
                 self.a.emit(inst);
+                if invert {
+                    self.a.emit(0x6e205a10); // mvn v16.16b,v16.16b
+                }
             }
             self.a.emit(0x3d800170 | part << 10); // str q16,[x11]
         }

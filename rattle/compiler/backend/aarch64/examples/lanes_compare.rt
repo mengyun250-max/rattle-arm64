@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: Apache-2.0
+// Crossing the sign boundary is intentional. Repeat the pattern on
+// both sides of the two-register split in a 32-lane vector.
+use core::simd::{Simd, at_least, at_most, different, equal, from_array, greater, less, mask, splat};
+
+fn unsigned() -> Simd<u8, 32> {
+    from_array([
+        0, 127, 128, 255, 0, 127, 128, 255, 0, 127, 128, 255, 0, 127, 128, 255,
+        0, 127, 128, 255, 0, 127, 128, 255, 0, 127, 128, 255, 0, 127, 128, 255,
+    ])
+}
+
+fn signed() -> Simd<i8, 16> {
+    from_array([-128, -1, 0, 127, -128, -1, 0, 127, -128, -1, 0, 127, -128, -1, 0, 127])
+}
+
+fn main() -> u8 {
+    let m1: Simd<i8, 32> = equal(unsigned(), splat(128u8));
+    if mask(m1) != 0x44444444 { return 1; }
+    let m2: Simd<i8, 16> = equal(signed(), splat(0i8));
+    if mask(m2) != 0x4444 { return 2; }
+    let m3: Simd<i8, 32> = different(unsigned(), splat(128u8));
+    if mask(m3) != 0xbbbbbbbb { return 3; }
+    let m4: Simd<i8, 16> = different(signed(), splat(0i8));
+    if mask(m4) != 0xbbbb { return 4; }
+    let m5: Simd<i8, 32> = less(unsigned(), splat(128u8));
+    if mask(m5) != 0x33333333 { return 5; }
+    let m6: Simd<i8, 16> = less(signed(), splat(0i8));
+    if mask(m6) != 0x3333 { return 6; }
+    let m7: Simd<i8, 32> = at_most(unsigned(), splat(128u8));
+    if mask(m7) != 0x77777777 { return 7; }
+    let m8: Simd<i8, 16> = at_most(signed(), splat(0i8));
+    if mask(m8) != 0x7777 { return 8; }
+    let m9: Simd<i8, 32> = greater(unsigned(), splat(128u8));
+    if mask(m9) != 0x88888888 { return 9; }
+    let m10: Simd<i8, 16> = greater(signed(), splat(0i8));
+    if mask(m10) != 0x8888 { return 10; }
+    let m11: Simd<i8, 32> = at_least(unsigned(), splat(128u8));
+    if mask(m11) != 0xcccccccc { return 11; }
+    let m12: Simd<i8, 16> = at_least(signed(), splat(0i8));
+    if mask(m12) != 0xcccc { return 12; }
+    84
+}

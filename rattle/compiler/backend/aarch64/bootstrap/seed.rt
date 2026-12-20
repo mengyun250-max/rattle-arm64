@@ -296,6 +296,7 @@ fn discriminants(p: *mut u8, t: usize, bytes: usize) {
 fn decode_type(p: *mut u8, depth: usize) -> usize {
     if depth >= 32 { fail(p, 53, depth); }
     let tag = next(p);
+    if tag == 510 && depth == 0 { return kind(p, next(p)); }
     if tag == 0 || tag == 1 || tag == 8 || tag == 16 || tag == 32 || tag == 64
         || tag == 108 || tag == 116 || tag == 132 || tag == 164 || fp(tag)
         || tag == 364 || tag == 464 || tag == 500 { return tag; }
@@ -1387,8 +1388,15 @@ fn futex(p: *mut u8, op: usize) {
 // Byte vectors occupy one or two 128-bit NEON registers.
 fn vector_op(p: *mut u8, compare_lanes: bool, op: usize, mode: usize, lane: usize) -> usize {
     if compare_lanes {
-        if op == 11 && mode == 0 { return 0x6e318e10; }
-        if op == 16 && mode == 0 && lane == 8 { return 0x6e313e10; }
+        if mode == 0 && (lane == 8 || lane == 108) {
+            // NEON cmhi, cmhs and their signed counterparts cmgt, cmge.
+            // Less-than and less-or-equal take the registers in reverse.
+            if op == 11 || op == 12 { return 0x6e318e10; }
+            if op == 15 { return if lane == 8 { 0x6e313610 } else { 0x4e313610 }; }
+            if op == 13 { return if lane == 8 { 0x6e303630 } else { 0x4e303630 }; }
+            if op == 14 { return if lane == 8 { 0x6e303e30 } else { 0x4e303e30 }; }
+            if op == 16 { return if lane == 8 { 0x6e313e10 } else { 0x4e313e10 }; }
+        }
     } else {
         if op == 1 && mode == 1 { return 0x4e318610; }
         if op == 2 && mode == 1 { return 0x6e318610; }
@@ -1436,6 +1444,7 @@ fn vector(p: *mut u8) {
     let mut left = false;
     let mut right = false;
     let mut inst = 0usize;
+    let mut invert = false;
     if k == 1 { left = lanes(p, 9, elem, count); }
     else if k == 2 {
         let src = arg(p, 9);
@@ -1447,6 +1456,8 @@ fn vector(p: *mut u8) {
         let op = next(p);
         let mode = next(p);
         let lane = ty(p);
+        if (k == 5 && elem != 108) || (k == 4 && elem != lane) { fail(p, 92, elem); }
+        invert = k == 5 && op == 12;
         inst = vector_op(p, k == 5, op, mode, lane);
         left = lanes(p, 9, lane, count);
         right = lanes(p, 10, lane, count);
@@ -1458,6 +1469,7 @@ fn vector(p: *mut u8) {
         else if part > 0 && inst != 0 { emit(p, 0x4e010d30); }
         if right { emit(p, 0x3dc00151 | (part << 10)); }
         if inst != 0 { emit(p, inst); }
+        if invert { emit(p, 0x6e205a10); }
         emit(p, 0x3d800170 | (part << 10));
         part += 1;
     }
@@ -1976,6 +1988,8 @@ fn function(p: *mut u8, main_id: usize) {
     if tag != 1 { fail(p, 35, tag); }
     let id = next(p);
     if id >= MAX_FUNCTIONS || next(p) != 0 { fail(p, 36, id); }
+    // No function result or static may read another function's locals.
+    put(p, NLOCALS, 0);
     let result = ty(p);
     put(p, RESULT, result);
     let args = next(p);
@@ -1983,7 +1997,6 @@ fn function(p: *mut u8, main_id: usize) {
     if id == main_id && (args != 0 || (result != 0 && result != 8)) { fail(p, 37, id); }
     if args > MAX_ARGS || extra > 4096 - args { fail(p, 38, extra); }
     let slots = args + extra;
-    put(p, NLOCALS, slots);
     let mut area = if result >= SHAPES { 8usize } else { 0usize };
     put(p, HIGH, area);
     put(p, EXIT, fresh(p));
@@ -1992,6 +2005,7 @@ fn function(p: *mut u8, main_id: usize) {
     while i < slots {
         let t = ty(p);
         put(p, LOCAL + i, t);
+        put(p, NLOCALS, i + 1);
         let start = slot_start(p, area, t);
         put(p, HOME + i, start);
         area = slot_end(p, start, t);

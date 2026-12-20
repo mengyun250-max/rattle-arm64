@@ -14,7 +14,7 @@ from RattleA64.Specialize use Instance, Keys, cases, descriptor_of, dynamic, hid
 from RattleDenotation.Program use Program
 from RattleLanguage.Types use Environment, a_const, instantiate, lookup
 from RattleReference.Prelude use
-    List, Option, [], zero, suc, flat_map, is_empty, length, map, none, numbered, position, some, spells, text, ℕ, if◌then◌else◌, ◌&&◌, ◌<◌, ◌%◌, ◌/◌, ◌++◌, ◌+◌, ◌==◌, ◌∷◌
+    List, Option, Bool, false, [], zero, suc, flat_map, is_empty, length, map, none, numbered, position, some, spells, text, ℕ, if◌then◌else◌, ◌&&◌, ◌<◌, ◌%◌, ◌/◌, ◌++◌, ◌+◌, ◌==◌, ◌∷◌
 
 abbrev limb : ℕ
 limb = 18446744073709551616
@@ -385,6 +385,21 @@ mod _ (ty : M.Ty → Words) (env : Environment) (callee : M.FunctionRef → Opti
     arms (M.otherwise b) = 0 ∷ body b
     arms (M.arm keys b rest) = 1 ∷ length keys ∷ (keys ++ body b ++ arms rest)
 
+-- Type tag 510 borrows a fully decoded local layout in this function.
+-- A type-parameter index uniquely identifies a type within one instance.
+-- Conditions and storage slots often name the same large enum repeatedly.
+abbrev generic_local : ℕ → M.Ty → Bool
+generic_local n (M.generic i) = n == i
+generic_local _ _ = false
+
+abbrev short_type : (M.Ty → Words) → List M.Ty → ℕ → M.Ty → Words
+short_type full types limit (M.generic n) =
+    elim (position (generic_local n) types) [
+      | some i ↦ if i < limit then [ 510, i ] else full (M.generic n)
+      | none ↦ full (M.generic n)
+    ]
+short_type full _ _ other = full other
+
 abbrev pub definition : Program → List ℕ → Keys → (ℕ × Instance) → Words
 definition program locals seen (i, (f, env)) =
     let tag = describe program.declarations env in
@@ -393,9 +408,11 @@ definition program locals seen (i, (f, env)) =
         (hidden_types program.declarations seen field) in
     let extra = if is_empty (dynamic f.body) && is_empty (queries f.body) then [] else [ M.usize ] in
     let types = M.local_types f in
+    let local = short_type tag types in
+    let locals_and_extra = numbered (types ++ extra) in
     1 ∷ i ∷ 0 ∷ (tag f.result ++
         (length f.parameters ∷ length (f.variables ++ extra) ∷
-         (flat_map tag (types ++ extra) ++ body tag env resolve (static_index program) (local_index program locals)
+         (flat_map (λ pair. local pair.0 pair.1) locals_and_extra ++ body (local (length types)) env resolve (static_index program) (local_index program locals)
             (descriptor_of env seen) (cases program.declarations env seen) shapes (length types) f.body)))
 
 -- A newly fetched library static may itself contain a reference to

@@ -155,7 +155,8 @@ pub struct Program {
     pub functions: BTreeMap<u64, Function>,
 }
 
-struct Reader<'a>(&'a [u64], Layouts, bool, Vec<Static>);
+// Only fully decoded slots in this function can be type backreferences.
+struct Reader<'a>(&'a [u64], Layouts, bool, Vec<Static>, Vec<Ty>);
 impl Reader<'_> {
     fn n(&mut self) -> Res<u64> {
         let (&n, rest) = self.0.split_first().ok_or("truncated MIR")?;
@@ -200,6 +201,13 @@ impl Reader<'_> {
             return Err("aggregate nesting exceeds 32".into());
         }
         match self.n()? {
+            510 if depth == 0 => {
+                let slot = self.idx()?;
+                self.4
+                    .get(slot)
+                    .copied()
+                    .ok_or_else(|| format!("unresolved local type reference {slot}"))
+            }
             t @ (505 | 506) => self.1.add(Shape {
                 kind: Kind::Int128 { signed: t == 506 },
                 size: 16,
@@ -519,7 +527,7 @@ impl Reader<'_> {
 }
 
 pub fn decode(words: &[u64]) -> Res<Program> {
-    let mut s = Reader(words, Layouts::default(), false, Vec::new());
+    let mut s = Reader(words, Layouts::default(), false, Vec::new(), Vec::new());
     if s.n()? != 4 {
         return Err("unsupported MIR wire version".into());
     }
@@ -587,10 +595,15 @@ pub fn decode(words: &[u64]) -> Res<Program> {
                 "function {id} exceeds frame limits ({nargs} parameters and {nvars} locals)"
             ));
         }
-        let locals = (0..nargs + nvars)
-            .map(|i| s.ty().map_err(|e| format!("function {id} local {i}: {e}")))
-            .collect::<Res<_>>()?;
+        s.4.reserve(nargs + nvars);
+        for i in 0..nargs + nvars {
+            let ty = s
+                .ty()
+                .map_err(|e| format!("function {id} local {i}: {e}"))?;
+            s.4.push(ty);
+        }
         let body = s.body(0).map_err(|e| format!("function {id}: {e}"))?;
+        let locals = std::mem::take(&mut s.4);
         if functions
             .insert(
                 id,
@@ -631,6 +644,19 @@ mod tests {
         assert!(missing.contains("item 31") && missing.contains("foo"));
         assert!(decode(&[4, 0, 0, 1, 996, 31, 3, 102]).is_err());
         assert!(decode(&[4, 0, 0, 1, 998]).unwrap_err().contains("8192"));
+    }
+    #[test]
+    fn local_type_references_are_bounded_to_completed_slots() {
+        let mut wire = vec![4, 0, 0, 1, 1, 0, 0, 8, 0, 2, 8, 510, 0, 2, 1, 510, 1, 63, 0];
+        let program = decode(&wire).unwrap();
+        assert_eq!(program.functions[&0].locals, [Ty(8), Ty(8)]);
+        wire[12] = 1;
+        assert!(decode(&wire).unwrap_err().contains("unresolved local type"));
+        wire[12] = 0;
+        wire[3] = 2;
+        wire.extend([1, 1, 0, 510, 1, 0, 0, 0]);
+        assert!(decode(&wire).unwrap_err().contains("unresolved local type"));
+        assert!(decode(&[4, 0, 1, 0, 510, 0, 4, 1, 1, 0, 0, 0, 0, 0, 0]).is_err());
     }
     #[test]
     fn checks_header_and_truncation() {
