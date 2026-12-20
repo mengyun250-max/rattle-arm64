@@ -6,7 +6,17 @@
 set -euo pipefail
 export RATTLE_STACK_BYTES=${RATTLE_STACK_BYTES:-67108864}
 target=${RATTLE_TARGET:-aarch64-android}
-work=$(realpath "${RATTLE_WORK:-$PWD/build/$target}")
+default="$PWD/build/$target"
+if [[ ${RATTLE_RESUME:-0} == 1 ]]; then
+    default+=-resume-v1
+fi
+work=$(realpath "${RATTLE_WORK:-$default}")
+store=${RATTLE_STORE:-"$work/store"}
+if [[ ${RATTLE_RESUME:-0} == 1 ]]; then
+    store="$work/.arm64-resume-v1/$target/store"
+    exec 9>>"$work/.arm64-resume-v1/lock"
+    flock -n 9 || { echo "Another ARM64 build is running" >&2; exit 1; }
+fi
 seed=$(realpath "${RATTLE_SEED:?set RATTLE_SEED to the ARM64 compiler}")
 testdir=compiler/backend/arm64/assembler/tests/stage0
 # Use the keyed store so a matching compiler build only needs to compile
@@ -15,10 +25,10 @@ graph="$work/assembler-test.crates"
 cat "$work/compiler.crates" > "$graph"
 printf 'asmcheck %s/%s/app/main.rt core assembler object std\n' "$PWD" "$testdir" >> "$graph"
 python3 tools/arm64-port/W8.4/selfbuild.py build --rattle "$PWD" \
-    --crates "$graph" --stage1 "$seed" --store "$work/store" \
+    --crates "$graph" --stage1 "$seed" --store "$store" \
     --target asmcheck --relative-sources --compile-target "$target" --jobs "${JOBS:-2}" --link
 exe=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["linked"])' \
-    "$work/store/last-build.json")
+    "$store/last-build.json")
 status=0
 "$exe" || status=$?
 if [[ $status -ne 42 ]]; then

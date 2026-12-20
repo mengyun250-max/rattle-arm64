@@ -5,6 +5,11 @@
 # the dependency scheduler from punnerud/rattle. Run from rattle/.
 set -euo pipefail
 
+case ${RATTLE_RESUME:-0} in
+    0) ;;
+    1) exec python3 bootstrap/arm64_resume.py "${1:?expected an ARM64 build step}" ;;
+    *) echo "RATTLE_RESUME must be 0 or 1" >&2; exit 2 ;;
+esac
 action=${1:?use prepare, bootstrap, compiler, or library}
 export RATTLE_TARGET=${RATTLE_TARGET:-aarch64-android}
 case $RATTLE_TARGET in
@@ -60,10 +65,14 @@ for crate in $(crates "$top"); do
     printf '\n'
 done > "$graph"
 
-store="$work/store"
+store=${RATTLE_STORE:-"$work/store"}
+resume_options=()
+if [[ -n ${RATTLE_PROGRESS_SECONDS:-} ]]; then
+    resume_options=(--progress-seconds "$RATTLE_PROGRESS_SECONDS" --retry-failed --rebuild-stale)
+fi
 python3 tools/arm64-port/W8.4/selfbuild.py build --rattle "$PWD" \
     --crates "$graph" --stage1 "$seed" --store "$store" \
-    --relative-sources --compile-target "$RATTLE_TARGET" --jobs "$jobs" --link
+    --relative-sources --compile-target "$RATTLE_TARGET" --jobs "$jobs" --link "${resume_options[@]}"
 cp "$store/last-build.json" "$work/$action.json"
 
 # Select an artifact by its key, even if multiple generations are cached.
