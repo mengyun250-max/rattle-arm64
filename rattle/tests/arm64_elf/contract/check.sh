@@ -41,4 +41,17 @@ if "${runner[@]}" verdict "${args[@]}" --output "$out/unverified-exe" "$out/main
 fi
 grep -F 'no ARM64 machine-code theorem' "$out/guard.log"
 test ! -e "$out/unverified-exe"
+# The interpreter reads per-crate MIR. The verifier writes a whole program.
+plain=(--crate-name arm64_contract --target aarch64-android --threads 1)
+"${runner[@]}" mir "${plain[@]}" --output "$out/crate.mir" "$testdir/src/main.rt"
+"${runner[@]}" interpret "${plain[@]}" --output "$out/exit-status" "$out/crate.mir"
+grep -Fx 'returned 7' "$out/exit-status"
+"${runner[@]}" build --unproved "${plain[@]}" --output "$out/contract-exe" \
+    "arm64_contract=$testdir/src/main.rt"
+status=0
+"$out/contract-exe" || status=$?
+if [[ $status != 7 ]]; then
+    echo "Expected exit 7 from the unproved ARM64 build, got $status" >&2
+    exit 1
+fi
 echo "Verified MIR written to $out/main.mir"
