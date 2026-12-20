@@ -7,6 +7,7 @@ The compiler needs no assembler or C toolchain when it builds a program.
 import argparse
 import os
 from pathlib import Path
+import re
 import shlex
 import struct
 import subprocess
@@ -19,7 +20,17 @@ EXPECTED = {"start", "map_pages", "unmap_pages", "remap_pages", "wait",
 FLAGS = ("-std=c11 -Os -Wall -Wextra -Werror -ffreestanding -fno-builtin -fno-strict-aliasing "
          "-fno-stack-protector -fno-asynchronous-unwind-tables -fno-unwind-tables "
          "-fno-jump-tables -ffunction-sections -fno-pic -fno-sanitize=all "
-         "-mgeneral-regs-only -ffixed-x18")
+         "-mgeneral-regs-only -ffixed-x18 "
+         # Zig 0.14.1 can override -ffixed-x18 when applying -mcpu. Pass
+         # the reservation to the Clang frontend last, then audit its output.
+         "-Xclang -target-feature -Xclang +reserve-x18")
+
+
+def check_registers(path):
+    for i, line in enumerate(path.read_text().splitlines(), 1):
+        instruction = line.split("//", 1)[0].strip()
+        if re.search(r"\b[wx]18\b", instruction, re.IGNORECASE):
+            raise ValueError(f"{path.name}:{i}: Android reserves x18: {instruction}")
 
 
 def words(path):
@@ -53,8 +64,13 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         for part in ("kernel", "compat"):
             obj = Path(tmp) / (part + ".o")
-            subprocess.run(shlex.split(args.cc) + FLAGS.split() +
-                           ["-c", f"{part}.c", "-o", str(obj)], cwd=HERE, check=True)
+            assembly = Path(tmp) / (part + ".s")
+            cc = shlex.split(args.cc)
+            subprocess.run(cc + FLAGS.split() + ["-S", f"{part}.c", "-o", str(assembly)],
+                           cwd=HERE, check=True)
+            check_registers(assembly)
+            # Assemble the same checked text rather than running codegen twice.
+            subprocess.run(cc + ["-c", str(assembly), "-o", str(obj)], cwd=HERE, check=True)
             for name, code in words(obj):
                 if name in routines:
                     raise ValueError(f"duplicate routine {name}")
