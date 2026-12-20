@@ -488,3 +488,37 @@ form must each fit in a 64 MiB buffer. The backend's limits still apply.
 The native CLI requires flags in the order shown. For project directories,
 multiple crates, alternative indices and other options, use the bundled
 rattle-aarch64 driver.
+
+## Checked branch displacement arithmetic
+
+[proofs/src/Lib.antt](proofs/src/Lib.antt) proves an arithmetic model of
+the branch relocation formulas in [seed.rt](bootstrap/seed.rt),
+[elf.rt](bootstrap/elf.rt) and [object.rs](src/object.rs).
+It needs only the AnTT standard library. No native extensions are enabled
+in this proof project. From the backend directory run
+
+    antt check --no-cache proofs/src
+    cargo test --offline branch
+    python3 tests/branch-edges.py /path/to/compiled/elf
+
+Use --wide on the last command to also link a 128 MiB test image.
+The test independently decodes the emitted words. It never executes the
+artificial image.
+
+The model uses instruction indices. A byte position is the start of
+text plus four times the index. If pc ≤ target + h and target < pc + h,
+the theorem `branch_target` says the signed field decoded from the packed
+instruction gives the original target. `preserved_high` and `preserved_low`
+preserve the opcode and low bits. `fits_word` bounds the packed value
+given bounds on all the parts.
+
+| Instructions | h | Span | Low radix | Fields outside the immediate |
+|---|---:|---:|---:|---|
+| [B](https://www.scs.stanford.edu/~zyedidia/arm64/b_uncond.html), [BL](https://www.scs.stanford.edu/~zyedidia/arm64/bl.html) | 2²⁵ | 2²⁶ | 1 | 6 high bits |
+| [B.cond](https://www.scs.stanford.edu/~zyedidia/arm64/b_cond.html) | 2¹⁸ | 2¹⁹ | 32 | 8 high bits, zero bit 4 and a 4-bit condition |
+| [CBZ X](https://www.scs.stanford.edu/~zyedidia/arm64/cbz.html) | 2¹⁸ | 2¹⁹ | 32 | 8 high bits and a 5-bit register |
+
+These lemmas concern unbounded natural-number arithmetic. Relating the
+source implementations to that model, proving machine execution semantics
+and carrying the MIR theorem to ARM64 remain open. This work gives no
+reason to remove --unproved.

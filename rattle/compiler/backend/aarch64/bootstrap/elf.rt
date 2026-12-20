@@ -176,11 +176,15 @@ fn relocate(f: &Image) -> bool {
             if kind == 26 {
                 if bits != 0x14000000 && bits != 0x94000000 { return false; }
             } else if kind == 19 {
-                let op = bits & 0xffffffe0;
-                if op != 0x54000000 && op != 0xb4000000 { return false; }
+                // B.cond has four low bits, CBZ has five. Bit 4 of
+                // B.cond belongs to the opcode.
+                if (bits & 0xfffffff0) != 0x54000000 && (bits & 0xffffffe0) != 0xb4000000 {
+                    return false;
+                }
             } else {
                 return false;
             }
+            // See the arithmetic model in proofs/src/Lib.antt.
             let limit = if kind == 26 { 33554432usize } else { 262144usize };
             if dest + limit < pc || dest >= pc + limit { return false; }
             let offset = (dest + limit * 2 - pc) % (limit * 2);

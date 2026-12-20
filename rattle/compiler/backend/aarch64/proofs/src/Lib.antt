@@ -1,0 +1,150 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The displacement formula in bootstrap/seed.rt (resolve) and bootstrap/elf.rt
+-- (relocate). Positions count 4-byte instructions. The hardware sign-extends
+-- the field and appends two zero bits. Work in natural instruction indices
+-- here. This file proves the arithmetic, not an instruction-set semantics.
+from std.Nat use
+    ℕ, zero, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌,
+    le_refl, le_trans, le-add_right, lt_of_lt_of_le, lt_of_not-le, not-le_of_lt,
+    add_comm, add_left_comm, add_right_comm, sub-add_cancel, add-sub_cancel,
+    sub-lt_left_of_lt-add, eq-sub_of_add-eq, add-le-add, add-le-add_iff_right,
+    add-lt-add_iff_right, add-mod_right, mod-eq_of_lt, mod-lt, dec_lt, dec_le,
+    mul-add-div_right, div-eq_of_lt, mul-add-mod_self_right, add-lt-add_of_le_of_lt,
+    mul-le-mul_right, suc-mul, le_of_eq, add-mul
+from std.Path use ◌≡◌, refl, ap, sym, subst, ◌∙◌
+
+-- h is half the range. B and BL use h = 2^25. B.cond and CBZ use 2^18.
+abbrev pub field : ℕ → ℕ → ℕ → ℕ
+field pc target h = (target + (h + h) - pc) % (h + h)
+
+abbrev signed_target : (pc h f : ℕ) → Dec (f < h) → ℕ
+signed_target pc h f (yes _) = f + pc
+signed_target pc h f (no _) = f + pc - (h + h)
+
+abbrev pub decode : ℕ → ℕ → ℕ → ℕ
+decode pc h f = signed_target pc h f (dec_lt f h)
+
+forward_decode : (pc h f : ℕ) → f < h → decode pc h f ≡ f + pc
+forward_decode pc h f small = split (dec_lt f h)
+  where
+    split : (d : Dec (f < h)) → signed_target pc h f d ≡ f + pc
+    split (yes _) = refl
+    split (no bad) = absurd (bad small)
+
+backward_decode : (pc h f : ℕ) → h ≤ f → decode pc h f ≡ f + pc - (h + h)
+backward_decode pc h f large = split (dec_lt f h)
+  where
+    split : (d : Dec (f < h)) → signed_target pc h f d ≡ f + pc - (h + h)
+    split (yes bad) = absurd (not-le_of_lt bad large)
+    split (no _) = refl
+
+forward : (pc target h : ℕ) → pc ≤ target → target < pc + h →
+    decode pc h (field pc target h) ≡ target
+forward pc target h after hi =
+    ap (decode pc h) encode
+    ∙ forward_decode pc h (target - pc) small
+    ∙ sub-add_cancel after
+  where
+    small : target - pc < h
+    small = sub-lt_left_of_lt-add after hi
+
+    shifted : target + (h + h) - pc ≡ target - pc + (h + h)
+    shifted = sym (eq-sub_of_add-eq (target - pc + (h + h)) pc
+        (add_right_comm (target - pc) (h + h) pc
+        ∙ ap (λ x. x + (h + h)) (sub-add_cancel after)))
+
+    encode : field pc target h ≡ target - pc
+    encode = ap (λ x. x % (h + h)) shifted
+        ∙ add-mod_right (target - pc) (h + h)
+        ∙ mod-eq_of_lt (lt_of_lt_of_le small (le-add_right h h))
+
+backward : (pc target h : ℕ) → target < pc → pc ≤ target + h →
+    decode pc h (field pc target h) ≡ target
+backward pc target h before lo =
+    ap (decode pc h) (mod-eq_of_lt small)
+    ∙ backward_decode pc h f large
+    ∙ ap (λ x. x - (h + h)) travel
+    ∙ add-sub_cancel target (h + h)
+  where
+    f : ℕ
+    f = target + (h + h) - pc
+
+    travel : f + pc ≡ target + (h + h)
+    travel = sub-add_cancel (le_trans lo (add-le-add (le_refl target) (le-add_right h h)))
+
+    small : f < h + h
+    small = (add-lt-add_iff_right pc {n = f} {m = h + h}).0
+        (subst (λ x. x < h + h + pc) (sym travel)
+            (subst (λ x. target + (h + h) < x) (add_comm pc (h + h))
+                ((add-lt-add_iff_right (h + h) {n = target} {m = pc}).1 before)))
+
+    large : h ≤ f
+    large = (add-le-add_iff_right pc {n = h} {m = f}).0
+        (subst (λ x. h + pc ≤ x) (add_left_comm h target h ∙ sym travel)
+            (add-le-add (le_refl h) lo))
+
+pub reaches : (pc target h : ℕ) → pc ≤ target + h → target < pc + h →
+    decode pc h (field pc target h) ≡ target
+reaches pc target h lo hi = split (dec_le pc target)
+  where
+    split : Dec (pc ≤ target) → decode pc h (field pc target h) ≡ target
+    split (yes after) = forward pc target h after hi
+    split (no before) = backward pc target h (lt_of_not-le before) lo
+
+-- high and low are the two unchanged parts of the instruction. For the
+-- 26-bit format the low radix is 1. For the 19-bit format it is 32.
+abbrev pub pack : (high f low span radix : ℕ) → ℕ
+pack high f low span radix = (high * span + f) * radix + low
+
+-- Arithmetic insertion into an initially clear immediate field.
+pub insert : (high f low span radix : ℕ) →
+    high * span * radix + low + f * radix ≡ pack high f low span radix
+insert high f low span radix = add_right_comm (high * span * radix) low (f * radix)
+    ∙ ap (λ n. n + low) (sym (add-mul (high * span) f radix))
+
+quotient : (x y z : ℕ) → zero < z → y < z → (x * z + y) / z ≡ x
+quotient x y z pos small = mul-add-div_right pos x y
+    ∙ ap (λ n. x + n) (div-eq_of_lt small)
+
+remainder : (x y z : ℕ) → y < z → (x * z + y) % z ≡ y
+remainder x y z small = mul-add-mod_self_right x z y ∙ mod-eq_of_lt small
+
+pub preserved_low : (high f low span radix : ℕ) → low < radix →
+    pack high f low span radix % radix ≡ low
+preserved_low high f low span radix small = remainder (high * span + f) low radix small
+
+pub preserved_high : (high f low span radix : ℕ) → zero < span → zero < radix →
+    f < span → low < radix → pack high f low span radix / radix / span ≡ high
+preserved_high high f low span radix pos rpos fm lm =
+    ap (λ x. x / span) (quotient (high * span + f) low radix rpos lm)
+    ∙ quotient high f span pos fm
+
+pub extracted : (high f low span radix : ℕ) → zero < radix → f < span → low < radix →
+    pack high f low span radix / radix % span ≡ f
+extracted high f low span radix rpos fm lm =
+    ap (λ x. x % span) (quotient (high * span + f) low radix rpos lm)
+    ∙ remainder high f span fm
+
+bounded : (x y a b : ℕ) → x < a → y < b → x * b + y < a * b
+bounded x y a b first second =
+    lt_of_lt_of_le (add-lt-add_of_le_of_lt (le_refl (x * b)) second)
+        (le_trans (le_of_eq (sym (suc-mul x b))) (mul-le-mul_right b first))
+
+pub fits_word : (high f low top span radix : ℕ) → high < top → f < span → low < radix →
+    pack high f low span radix < top * span * radix
+fits_word high f low top span radix hm fm lm =
+    bounded (high * span + f) low (top * span) radix (bounded high f top span hm fm) lm
+
+abbrev pub instruction : (pc target h high low radix : ℕ) → ℕ
+instruction pc target h high low radix =
+    pack high (field pc target h) low (h + h) radix
+
+-- Decode the actual field after packing the complete word. The guards
+-- admit -h, reject +h and apply equally when pc and target coincide.
+pub branch_target : (pc target h high low radix : ℕ) → zero < h → zero < radix →
+    low < radix → pc ≤ target + h → target < pc + h →
+    decode pc h (instruction pc target h high low radix / radix % (h + h)) ≡ target
+branch_target pc target h high low radix hpos rpos lm lo hi =
+    ap (decode pc h) (extracted high (field pc target h) low (h + h) radix rpos
+        (mod-lt (target + (h + h) - pc) (lt_of_lt_of_le hpos (le-add_right h h))) lm)
+    ∙ reaches pc target h lo hi

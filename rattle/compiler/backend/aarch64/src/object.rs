@@ -14,6 +14,32 @@ pub struct Object {
     pub(crate) relocations: Vec<(usize, Target)>,
 }
 
+// Arithmetic model: proofs/src/Lib.antt (field, insert, branch_target).
+// pc and word are instruction indices. Use widened arithmetic for both
+// the inclusive backward and exclusive forward limits.
+fn branch(template: u32, bits: u32, pc: usize, word: usize) -> Res<u32> {
+    let (h, radix): (u128, u128) = match bits {
+        26 if matches!(template, 0x14000000 | 0x94000000) => (1 << 25, 1),
+        19 if template & !15 == 0x54000000 || template & !31 == 0xb4000000 => (1 << 18, 32),
+        _ => {
+            return Err(format!(
+                "unsupported branch template {template:#010x}/{bits}"
+            ));
+        }
+    };
+    let pc = pc as u128;
+    let target = word as u128;
+    if target + h < pc || target >= pc + h {
+        return Err(format!(
+            "A64 branch at word {pc} exceeds its signed {bits}-bit range"
+        ));
+    }
+    let span = h + h;
+    let field = (target + span - pc) % span;
+    u32::try_from(u128::from(template) + field * radix)
+        .map_err(|_| "A64 branch does not fit one instruction word".into())
+}
+
 impl Object {
     pub fn link(mut self) -> Res<Sections> {
         let code = &mut self.sections.code;
@@ -21,15 +47,10 @@ impl Object {
         for (pc, target) in self.relocations {
             match target {
                 Target::Branch { word, bits } => {
-                    let offset = word as i64 - pc as i64;
-                    let limit = 1i64 << (bits - 1);
-                    if !(-limit..limit).contains(&offset) {
-                        return Err(format!(
-                            "A64 branch at word {pc} exceeds its signed {bits}-bit range"
-                        ));
+                    if word >= code.len() {
+                        return Err("branch target outside text".into());
                     }
-                    let shift = if bits == 26 { 0 } else { 5 };
-                    code[pc] |= ((offset as u32) & ((1 << bits) - 1)) << shift;
+                    code[pc] = branch(code[pc], bits, pc, word)?;
                 }
                 Target::Address { offset, register } => {
                     let addr =
@@ -78,5 +99,52 @@ impl Object {
             out.write_all(&segment)?;
         }
         out.flush()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::branch;
+
+    #[test]
+    fn branch_boundaries_and_preserved_bits() {
+        for (bits, shift, op) in [
+            (26u32, 0, 0x14000000),
+            (26, 0, 0x94000000),
+            (19, 5, 0x5400000e),
+            (19, 5, 0xb400001f),
+        ] {
+            let h = 1usize << (bits - 1);
+            let mask = ((1u32 << bits) - 1) << shift;
+            for pc in [2 * h, usize::MAX - h] {
+                for target in [pc - h - 1, pc - h, pc - 1, pc, pc + 1, pc + h - 1, pc + h] {
+                    let result = branch(op, bits, pc, target);
+                    if target == pc - h - 1 || target == pc + h {
+                        assert!(result.is_err());
+                        continue;
+                    }
+                    let word = result.unwrap();
+                    assert_eq!(word & !mask, op);
+                    // Recover the signed immediate independently, using
+                    // the high bit of a signed 32-bit lane.
+                    let shift_left = 32 - bits;
+                    let value = ((word >> shift << shift_left) as i32) >> shift_left;
+                    assert_eq!(pc as i128 + i128::from(value), target as i128);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn reject_reserved_bit_and_dirty_immediates() {
+        for (bits, op) in [
+            (19, 0x54000010),
+            (19, 0xb4000021),
+            (26, 0x14000001),
+            (19, 0x14000000),
+            (0, 0x94000000),
+        ] {
+            assert!(branch(op, bits, 0, 0).is_err());
+        }
     }
 }

@@ -188,12 +188,17 @@ fn resolve(p: *mut u8) {
             n += 1;
             continue;
         }
-        let wide = (op & 0x7c000000) == 0x14000000;
+        // Keep the immediate field empty and all opcode bits fixed.
+        // See proofs/src/Lib.antt for the signed displacement arithmetic.
+        let wide = op == 0x14000000 || op == 0x94000000;
+        if !wide && (op & 0xfffffff0) != 0x54000000 && (op & 0xffffffe0) != 0xb4000000 {
+            fail(p, 100, op);
+        }
         let span = if wide { 67108864usize } else { 524288usize };
         let target = to - 1;
         if target + span / 2 < at || target >= at + span / 2 { fail(p, 20, at); }
         let delta = (target + span - at) % span;
-        instruction(p, at, op | (if wide { delta } else { delta << 5 }));
+        instruction(p, at, op + (if wide { delta } else { delta * 32 }));
         n += 1;
     }
 }
