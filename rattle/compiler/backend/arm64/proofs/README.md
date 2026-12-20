@@ -62,6 +62,48 @@
 没有使用 `verdict` 为整个 Rust 方言程序出具源码证明。函数记录按审阅过的位置取出。
 文件包头、尾部校验值和任意未检查的元数据不在通用反序列化证明之内。
 
+## 两个可变程序的入口定理
+
+两个模板都从 ELF 文件的槽位读取实际指令，同时从独立生成的 `verdict --mir` 文件读取函数。
+[ByteRun](src/ByteRun.antt) 和 [SelectionRun](src/SelectionRun.antt) 的参数化执行以
+[Script](src/Script.antt) 指定的进程状态和内核应答为前提。机器初始化时使用的文件和执行
+`main` 时取指的文件相同。相应的栈空间充足。先前关于小栈的结论仍以调用前的状态为起点。
+
+| 模板 | 可以变化的字段 | 验证的结果 |
+| --- | --- | --- |
+| [字节返回](refinement/src/Instance.antt) | 任意 `u8` 和 `0xc02c` 的一条 `MOVZ` | 从 `e_entry` 起 264 步进入 `exit_group`，`x0` 与 MIR 求值一致 |
+| [取小再选择](refinement/src/SelectionInstance.antt) | `x,y` 各 0 至 65535，`k` 为 0 至 4095，两个出口各为任意 `u8` | 调用 `minimum(x,y)`，取小值等于 `k` 时走第一个出口，否则走第二个出口 |
+
+第二个模板使用两个 `u64` 操作数，数值范围由调用方的两条 `MOVZ` 及一条无移位的 `CMP` 限定。
+单独的 [minimum 函数证明](src/Minimum.antt) 仍适用于任意 `u64` 对。
+[SelectionProof](refinement/src/SelectionProof.antt) 检查 MIR 发出的调用请求、被调函数的结果和调用方接下来的计算。
+中间的 `x6` 与被调函数返回值一致，最后的 `x0` 与调用方结果一致。
+两条分支的常量都会检查，即使某一条未被当前输入执行。
+
+执行步数为 312 加上两项增量。`x < y` 时加 2，`min(x,y) == k` 时再加 2。
+定理覆盖给定范围内的全部字段组合，检查器要求实际文件符合模板。它没有证明编译器对所有输入都生成这种布局。
+
+## 宽立即数与逻辑掩码
+
+[MoveWide](src/MoveWide.antt) 和 [MoveStep](src/MoveStep.antt) 对照编码器中的
+[move_wide](../encode/src/data.rt) 核对寄存器号、半字编号和 16 位字段。
+[MoveHalves](src/MoveHalves.antt) 证明逐个写入和省略四个半字的效果。
+[MoveCost](src/MoveCost.antt) 比较以 `MOVZ` 和 `MOVN` 开头的两种策略，跟随
+[wide_moves](../encode/src/imm.rt) 的平局规则，对全零和全一保留一条初始化指令。
+[MoveResult.all_u64](src/MoveResult.antt) 从任意初态出发，在对应机器字可取指的前提下，
+用 1 至 4 步得到任意 64 位常量，同时证明 PC、栈、内存、标志位和其他寄存器的结果。
+
+[LogicalMask](src/LogicalMask.antt) 覆盖 2、4、8、16、32、64 位的重复单元、旋转别名和保留字段。
+[OrImmediate](src/OrImmediate.antt) 检查具有源寄存器的逻辑立即数指令 `ORR Xd,Xn,#imm`，并给出 `Xn = XZR` 的装载结论。
+[Materialize](src/Materialize.antt) 证明若找到了有效且能还原目标值的掩码，超过一条的宽立即数序列可替换为一条 `ORR`。
+未证明搜索代码总能找到可编码的掩码，也未证明 Rattle 编译器本身等价于这些编码公式。
+
+[ConstantSite](src/ConstantSite.antt) 从实际首条指令恢复候选掩码。
+[常量检查工程](constants/src/Lib.antt) 逐个核对被占用的机器字和可执行范围，
+证明目的寄存器、其余寄存器和 PC 的变化。检查以调用方给出的地址和值为准，无需假定掩码搜索成功。
+此处是局部执行结论，未要求程序一定会运行到给出的地址。拒绝目的寄存器 `x18` 和 `31`。
+
+
 ## 如何复验
 
 在仓库或复验包的 `rattle/` 中运行。需要 Python 3.9 及以上和本仓库版本的 `antt`。
@@ -72,8 +114,8 @@
 python3 tests/arm64_elf/machine.py --case all --sdk "$SDK" --report arm64.json
 ```
 
-复验包内同时提供三份 ELF、两份 `verdict --mir`、两份逐库 MIR，以及常量为 255 的另一组文件。
-以下命令只读取文件。已解包 SDK 中的 `bin/antt` 可直接用于这两种检查。
+第二版复验包内提供三份固定程序、一个字节返回程序、两个取小再选择的程序、九组常量的程序及对应的 MIR 输入。
+以下命令只读取程序文件。检查器使用解包后 SDK 中的 `bin/antt`。
 
 ```sh
 export ANTT="$SDK/bin/antt"
@@ -81,11 +123,18 @@ python3 tests/arm64_elf/machine.py --case all --elf-dir elf \
     --mir-dir mir --crate-mir-dir mir --report loaded.json
 python3 tests/arm64_elf/machine.py --case literal --elf elf/byte-255 \
     --literal-mir mir/byte-255/main.mir --negative --report byte.json
+python3 tests/arm64_elf/machine.py --case selection --elf elf/select-42 \
+    --selection-mir mir/select-42/main.mir --negative --report select.json
+python3 tests/arm64_elf/machine.py --case constants --elf elf/constants --report constants.json
 ```
 
 `--case literal` 先将审阅区间中除单个指令槽外的内容与模板逐字节比对，再把该槽的四字节和
 完整 MIR 写入临时 `Candidate` 模块。AnTT 核对 MIR 函数声明、操作数、指令与退出值。
-此实例结论从最后一条调用 `main` 的 `BL` 开始。表中的 264 步入口结论专属原始返回 7 的程序。
+实例包含从 `e_entry` 开始的 264 步结论，以及从最后一条调用 `main` 的 `BL` 开始的栈空间分类。
+
+`--case selection` 允许变动五个指令槽。检查器把两条操作数、比较常量、两个出口的机器字和
+实际 MIR 文件一同交给 AnTT。`select-42` 包含 `65535,257,12,88,42`，312 步后请求退出，
+状态码为 42。将命令中的两个 `select-42` 改为 `select-0` 可检查相等分支，314 步后请求退出，状态码为 0。
 
 `--case all` 和 `--case contracts` 检查两层工程，使用相同的临时 ELF 指令表。
 未指定 `--mir-dir` 或 `--crate-mir-dir` 时，相应表使用库中的记录并在终端说明。
@@ -94,9 +143,11 @@ python3 tests/arm64_elf/machine.py --case literal --elf elf/byte-255 \
 
 `--negative` 要求指定模块对每处临时变异产生声明级 `TypeMismatch`。
 `--case all` 有 29 个 ELF 反例。再提供两个 MIR 目录会增加 2 个 MIR 反例。
-仅检查 MIR 变异可用 `--negative-mir`。`--case literal --negative` 另有一个把常量位翻转的反例。
+仅检查 MIR 变异可用 `--negative-mir`。单独指定 `literal` 时对立即数及启动调用位置分别变异。
+`selection` 会修改未执行分支，再单独修改 MIR 比较值。两项检查均要求 `exact_words` 失败。
 `arm64_binding` 记录本次读取的 ELF、SHA-256 和文件区间。`arm64_refinement.mir_binding`
-记录外部 MIR 文件和取出的字节范围。常量检查使用 `arm64_literal`。报告只在所有请求的步骤通过后生成。
+记录外部 MIR 文件和取出的字节范围。各单独检查的记录使用 `arm64_literal`、`arm64_selection`、`arm64_constants`、`arm64_boot` 或 `arm64_startup`。
+报告只在所有请求的步骤通过后生成。
 
 仅在完整源码仓库中，按[构建说明](../../../../docs/ARM64_ELF.md)准备逻辑库后，可将两个带合约程序的源码检查、
 `verdict --mir`、解释执行、机器码检查及原生执行连在一起。该命令会执行本地构建的程序。
@@ -105,10 +156,12 @@ python3 tests/arm64_elf/machine.py --case literal --elf elf/byte-255 \
 export ANTT="$SDK/bin/antt"
 RATTLE_ARM64_MACHINE=1 bash tests/arm64_elf/contract/check.sh "$SDK/bin/rattle"
 RATTLE_ARM64_BYTE=255 bash tests/arm64_elf/contract/check.sh "$SDK/bin/rattle"
+RATTLE_ARM64_SELECT=65535,257,12,88,42 bash tests/arm64_elf/contract/check.sh "$SDK/bin/rattle"
 ```
 
 设置 `RATTLE_ARM64_BYTE` 会单独生成相应的 `main.rt` 和返回值合约，默认产物位于
-`build/arm64-contract/byte-255/` 等独立子目录。重新生成逐库 MIR 可使用下面的命令。
+`build/arm64-contract/byte-255/` 等独立子目录。`RATTLE_ARM64_SELECT` 依次指定两个操作数、
+相等测试常量、相等和不相等的退出码。二者请分开使用。重新生成逐库 MIR 可使用下面的命令。
 
 ```bash
 mkdir -p mir
@@ -124,6 +177,42 @@ done
 "$SDK/bin/rattle" mir --crate-name core "${common[@]}" \
     --output mir/core.mir library/core/src/lib.rt
 ```
+
+## 复验其他应用从入口到 main 的路径
+
+[启动路径工程](boot/src/Lib.antt) 以本版 Rattle 自包含 PIE 为输入。
+它对 `Script` 的固定参数、栈和六次系统调用应答给出从 `e_entry` 到调用目标第一条指令前的单线程结论。
+它要求默认的栈分配路径和函数序言。`APP` 是待查 ELF。使用 `--elf` 时，读取器只读取程序文件。
+
+```sh
+export ANTT="$SDK/bin/antt"
+python3 tests/arm64_elf/machine.py --case boot --elf "$APP" --report boot.json
+```
+
+默认从 ELF 符号表读取唯一的 `main` 或 `::main` 函数，独立检查最后一条调用的目标。
+若没有符号表，可用 `--main-offset` 给出已知的目标虚拟偏移。此时结论以给定地址为准。
+符号名解析属于读取器的可信边界。[Prepare](boot/src/Prepare.antt) 复核段表、入口路径和循环的九个指令位置。
+[Entries](boot/src/Entries.antt) 检查每条 RELA 记录的来源、类型、目标对齐、写入权限、初值及地址顺序。
+目标需在文件支持的可写范围内，原始槽为零且按地址严格递增、互不重叠。加数需在映像地址范围内。
+提取的未初始化内存按零处理，未参与启动的其他应用数据没有被解释。
+
+[循环证明](src/RelaLoop.antt) 一次归纳覆盖所有记录，保证每个目标单元得到加载偏移与加数之和的低 64 位，
+并保留其他单元。到达调用目标需要 `240 + 9n` 步，`n` 为实际重定位数。还检查 `x18`、`x27`、SP 和返回地址。
+它没有证明传入其他命令行参数的行为、符号对应的业务逻辑、程序退出或内核实现。
+
+在 0.19.2 SDK 构建的 Sculta-Rattle `e231cde` 上，`0xa32a0` 到 `sculta::main` 的
+`0xa0fb0` 共 7,755 步，含 835 条重定位。改变 `0xa3378` 的 `BL` 和 `0x8e38` 的最后一条记录的
+`r_info` 会分别使 `main_call` 与 `records` 失败。
+以下命令检查同一份 CLI 启动辅助函数里的两次装载，偏移只适用于这份文件。
+
+```sh
+python3 tests/arm64_elf/machine.py --case constants --elf "$APP" \
+    --load 0xa33b4,8,0xfffffeffffffffff --load 0xa33b8,14,0xffffff0000000000
+```
+
+`--load` 的三项依次为相对映像的虚拟地址、寄存器编号和期望的无符号常量。可重复使用该选项。
+省略 `--load` 时采用 [九组示例](../../../../tests/arm64_elf/constants/src/main.rt) 的已知位置。
+
 
 ## 检查其他应用的启动 ABI
 
@@ -149,13 +238,16 @@ ANTT="$SDK/bin/antt" python3 tests/arm64_elf/machine.py --case startup \
    表外取指失败。SHA-256 用于标识输入，核验约束限于所列的文件区域。
 2. [Machine](src/Machine.antt) 和 [Sdk](src/Sdk.antt) 是手写的 A64 用户态指令子集。异常、未知指令和没有权限的访问均不能悄悄继续。
    模型正确性、读取器、AnTT 内核及原生自然数扩展 `nat` 在可信边界内。报告的 `trust.assumed` 为空，
-   `trust.clean` 因启用原生计算而为 `false`。机器码层 961 项、MIR 层 93 项声明包括定义和定理，检查时禁用缓存。
+   `trust.clean` 因启用原生计算而为 `false`。机器码层 1,145 项、MIR 层 123 项声明包括定义和定理，检查时禁用缓存。
    第二层还使用原生 `char` 和 `string` 扩展、上游 MIR 语法与类型声明适配。
 3. 原版程序证明使用 Linux x86-64 语义。这里建立了特定函数、指令模板与目标字节之间的联系。
    仍缺从任意已验证 MIR 到机器码的语义保持定理，`rattle build` 仍要求 `--unproved`。
    没有证明 Android 加载器、内核实现、所有系统调用、并发内存模型或任意 ELF 的行为。
 
 编码和 ABI 参考 [Arm A64 指令伪代码](https://www.scs.stanford.edu/~zyedidia/arm64/)、
+[MOVN](https://www.scs.stanford.edu/~zyedidia/arm64/movn.html)、
+[MOVK](https://www.scs.stanford.edu/~zyedidia/arm64/movk.html)、
+[ORR](https://www.scs.stanford.edu/~zyedidia/arm64/orr_log_imm.html)、
 [LDAXR](https://www.scs.stanford.edu/~zyedidia/arm64/ldaxr.html)、
 [STLXR](https://www.scs.stanford.edu/~zyedidia/arm64/stlxr.html)、
 [AAELF64](https://github.com/ARM-software/abi-aa/blob/main/aaelf64/aaelf64.rst)、

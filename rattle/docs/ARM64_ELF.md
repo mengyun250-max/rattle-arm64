@@ -272,8 +272,10 @@ bash bootstrap/arm64-elf.sh verify
 新增的 [MIR 语义工程](../compiler/backend/arm64/proofs/refinement) 使用 Rattle 本身的
 `Grammar.function`、`Items.function_of` 和 `run_function`。它检查两份验证过的全程序 MIR 中的三个函数，
 还有来自标准库和调用程序逐库 MIR 的四个函数。后一组没有整个源码程序的合约证明。
-另有一类可变化的程序，允许将返回字节设为 0 到 255。对每个值均证明了从最后的 `BL`
-到退出或栈陷阱的行为，并将机器码返回值与读取出的 MIR 函数返回值联系起来。
+证明更新 `aarch64-v0.19.2-proofs.2` 沿用 0.19.2 SDK。新增两类从 ELF 入口到退出请求的参数化证明。
+第一类把任意字节作为退出码。第二类调用 `minimum(x,y)` 后与常量 `k` 比较，按相等与否选择两个字节之一。
+`x,y` 可取 0 至 65535，`k` 可取 0 至 4095。机器码结果与 MIR 计算结果一致。
+另有定理覆盖任意 64 位常量的半字分解、宽立即数序列和有效逻辑掩码的单指令装入。
 
 在 `rattle/` 中使用本版 SDK 检查真实链接结果。只读检查已有 ELF 的办法见上面的工程说明。
 
@@ -292,19 +294,28 @@ Android 平台保留寄存器 `x18`。旧编译器生成的启动辅助函数有
 从同一个仓库检查其他本版 Rattle 程序的启动 ABI。请将 `APP` 设置为实际应用的路径。
 
 ```sh
-ANTT="$SDK/bin/antt" python3 tests/arm64_elf/machine.py --case startup --elf "$APP" --report startup.json
+export ANTT="$SDK/bin/antt"
+python3 tests/arm64_elf/machine.py --case startup --elf "$APP" --report startup.json
+python3 tests/arm64_elf/machine.py --case boot --elf "$APP" --report boot.json
 ```
+
+`startup` 检查启动寄存器和返回后的退出约定。`boot` 从符号表独立取得 `main` 的目标，
+核对重定位表，并按 [Script](../compiler/backend/arm64/proofs/src/Script.antt) 的单参数、
+固定加载地址和六次约定系统调用应答，证明入口到该目标的执行。裸地址可由 `--main-offset` 指定。
 
 ### 本次开发环境验证
 
-- 三份 ELF 分别检查 329、376、1,978 个指令位置。机器码层 40 个模块共 961 项声明，
-  语义层 15 个模块共 93 项声明。计数包含定义与定理。检查禁用缓存，无外加公理和未填写目标。
-  机器码层启用 `nat`，语义层还使用原生 `char`、`string`。29 处 ELF 变异和 2 处 MIR 变异分别被拒绝。
+- 三份 ELF 分别检查 329、376、1,978 个指令位置。机器码层 56 个模块共 1,145 项声明，
+  语义层 19 个模块共 123 项声明。计数包含定义与定理。检查禁用缓存，无外加公理和未填写目标。
+  机器码层启用 `nat`，语义层还使用原生 `char`、`string`。首版分别拒绝 29 处 ELF 变异和 2 处 MIR 变异。
+  第二版单独检查字节返回、分支、常量、启动路径和平台寄存器的 9 处变异，均被拒绝。
 - 返回 255 的合约、MIR 解释、原生执行和两个文件的一致性检查均通过。翻转立即数的一位会使
   `Instance.exact_word` 失败。另对 0 和 128 做了原生执行检查。
+- 两个取小再选择的程序通过了源码合约、MIR 解释、机器码证明与原生执行，分别在 312 和 314 步后请求退出，状态码为 42 和 0。
 - 在 Sculta-Rattle `e231cde` 的新 ARM64 原生 CLI 入口 `0xa32a0` 检查了 316 个启动指令位置。
   旧 CLI 未通过，新 CLI 通过。替入一条使用 `w18` 的指令也被拒绝。
-  此结论仅涉及指定启动位置、调用辅助函数和返回后的退出约定，不覆盖建模算法。
+  `boot` 另外证明从该入口经 835 条相对重定位到 `sculta::main` 的 `0xa0fb0` 共 7,755 步。
+  `constants` 核对了启动辅助函数中的两处实际常量装入。上述检查不覆盖建模算法。
 - `contract` 与 `minimum` 的源码检查、`verdict --mir` 与 MIR 解释通过。三个真实目标程序在 ARM64 开发环境均返回 7。
   通过 AOSP 加载器运行的 Android 编译器与 Linux musl 编译器生成了相同的 `contract` ELF。
 - 第三份 ELF 的 AnTT 路径和独立 Unicorn 2.1.4 模拟都在 10,385 步后到达退出请求。复验无需 Unicorn。
