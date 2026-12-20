@@ -124,6 +124,14 @@ DISPATCH_NAMES = ROUTE_NAMES + (
 
 FCNTL_NAMES = tuple(name for name in DISPATCH_NAMES if name.startswith("fcntl_"))
 
+# Input-dependent calls with linked local returns, or checked requests and
+# returns. This group includes the memory-bearing paths, not just NULL.
+CONDITIONAL_NAMES = (
+    "dup2", "epoll_create", "epoll_ctl_add", "epoll_ctl_del", "epoll_ctl_mod",
+    "stat", "lstat", "fstat", "newfstatat", "time",
+    "poll", "utime", "utimes", "futimesat", "select",
+)
+
 
 def adapter_slots(sites):
     lines = [

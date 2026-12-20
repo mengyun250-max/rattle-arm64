@@ -637,7 +637,7 @@ def adapter_input(elf):
 
 def verify_adapters(path, work, report, negative):
     """Prove concrete wrapper-to-kernel routes in the full incremental ELF."""
-    from runtime_calls import DISPATCH_NAMES, FCNTL_NAMES, ROUTE_NAMES, TABLES
+    from runtime_calls import CONDITIONAL_NAMES, DISPATCH_NAMES, FCNTL_NAMES, ROUTE_NAMES, TABLES
     if report and report.exists() and path.samefile(report):
         raise ValueError("report must not replace an input")
     elf = path.read_bytes()
@@ -662,21 +662,75 @@ def verify_adapters(path, work, report, negative):
         "A64Adapters.FileCalls": set(FCNTL_NAMES) | {"service", "Linked", "join"},
         "A64Adapters.Bridge": {"service", "Resumed", "Service"},
         "A64Adapters.Link": {"join", "Linked"},
+        "A64Adapters.Branch": {"Runs", "decision", "Follows"},
+        "A64Adapters.Closure": {"back_to", "restore"},
+        "A64Adapters.Connect": {"join", "Linked"},
+        "A64Adapters.Descriptors": {"ne32", "lt_one", "negative", "linked_dup2", "linked_epoll_create"},
+        "A64Adapters.Control": {"epoll_ctl_add_null", "epoll_ctl_mod_null", "epoll_ctl_del"},
+        "A64Adapters.Packed": {"layout", "untouched", "original", "word"},
+        "A64Adapters.Transfer": {"transfer", "run", "permission"},
+        "A64Adapters.Event": {"epoll_ctl_add", "epoll_ctl_mod"},
+        "A64Adapters.Handoff": {"verify", "fields"},
+        "A64Adapters.EventLink": {"epoll_ctl_add", "epoll_ctl_mod"},
+        "A64Adapters.Sizes": {
+            "openat2", "dup2", "stat", "lstat", "fstat", "newfstatat",
+            "epoll_create", "epoll_ctl_add", "epoll_ctl_del", "epoll_ctl_mod", "time",
+        },
+        "A64Adapters.Cells": {"Valid", "transfer", "result"},
+        "A64Adapters.Stat": {"convert_fields", "keep_frame", "permission"},
+        "A64Adapters.StatPath": {"stat", "lstat", "fstat", "newfstatat"},
+        "A64Adapters.Site": {"Linked", "join"},
+        "A64Adapters.Returns": {"send"},
+        "A64Adapters.StatLink": {"stat", "lstat", "fstat", "newfstatat"},
+        "A64Adapters.Clock": {"time", "success", "negative"},
+        "A64Adapters.ClockLink": {"verify", "linked_time"},
+        "A64Adapters.Millis": {"quotient", "remain", "duration", "fraction", "sign", "pointer"},
+        "A64Adapters.TimeOps": {"execute"},
+        "A64Adapters.Poll": {"poll", "fields", "linked_poll"},
+        "A64Adapters.Null": {
+            "linked_utime", "linked_utimes", "linked_futimesat",
+            "linked_select", "linked_openat2",
+        },
+        "A64Adapters.Times": {"nanos", "seconds", "keep", "start_ok", "end_ok"},
+        "A64Adapters.Stamp": {"utime", "Target"},
+        "A64Adapters.Micro": {"utimes", "futimesat"},
+        "A64Adapters.TimeLink": {"linked_utime"},
+        "A64Adapters.MicroLink": {"linked_utimes", "linked_futimesat"},
+        "A64Adapters.SignedTime": {"positive", "negative", "fraction"},
+        "A64Adapters.Select": {"select", "Trap"},
+        "A64Adapters.SelectBack": {"select_return"},
+        "A64Adapters.Timeval": {"layout", "keep", "read_write"},
+        "A64Adapters.SelectReturn": {"restore", "Returned"},
+        "A64Adapters.SelectLink": {"linked_select"},
     }
+    bound = (*ROUTE_NAMES, *FCNTL_NAMES, *CONDITIONAL_NAMES)
+    pending = [name for name in DISPATCH_NAMES if name not in bound]
+    if (len(sites) != 53 or len(models) != 37 or len(set(bound)) != len(bound)
+            or not set(bound).issubset(DISPATCH_NAMES)
+            or set(pending) != {"openat2", "getdents", "epoll_wait", "epoll_pwait", "epoll_pwait2"}):
+        raise ValueError("unreviewed compatibility coverage")
     result = check_tree(src, required, ["nat", "char", "string"])
     print(f"AnTT accepted {len(sites)} dispatches ({len(models)} models) in __a64_compat "
-          f"at {target:#x}, {len(routes)} routes and {len(FCNTL_NAMES)} fcntl commands "
-          "to SVC and conditional return", flush=True)
+          f"at {target:#x}, {len(bound)} linked conditional returns "
+          f"({len(routes)} simple, {len(FCNTL_NAMES)} fcntl, {len(CONDITIONAL_NAMES)} branching), "
+          f"{len(pending)} without a full return proof", flush=True)
     rejected = []
     if negative:
         # Mutate actual bytes independently. The shared UBFIZ change must
         # spare unlink. The ORR change affects only successful F_GETFL.
-        for rel, xor, module, name in (
+        for rel, xor, module, *names in (
             (0x9e0, 32, "Routes", "pipe"),
             (0x654, 0xf0000, "Routes", "rmdir"),
             (0x700, 32, "Routes", "open_call"),
             (0x78c, 1, "Fcntl", "getfl"),
             (0x324, 32, "Switch", "model72"),
+            (0x0b8, 4096, "Descriptors", "dup2"),           # LT -> GE
+            (0xa34, 1, "Event", "add", "modify"),          # user data source
+            (0x7c8, 1, "StatPath", "stat", "lstat", "fstat"),
+            (0x8dc, 1, "Clock", "success"),
+            (0xabc, 32, "Poll", "poll"),                   # scaled milliseconds
+            (0xbfc, 1, "Micro", "utimes", "futimesat"),
+            (0x93c, 1, "SelectBack", "select_return"),     # error condition
         ):
             offset = target + rel
             changed = Image(code.size, dict(code.words))
@@ -684,16 +738,17 @@ def verify_adapters(path, work, report, negative):
             changed.words[offset] = word.to_bytes(4, "little")
             (src / "Image.antt").write_text(adapter_image(changed, case, target, span), encoding="utf-8")
             failures = expect_mismatch(src, f"A64Adapters.{module}")
-            if set(failures) != {name}:
-                raise ValueError(f"expected only the {name} route to fail, got {failures}")
+            if set(failures) != set(names):
+                raise ValueError(f"expected only {names} in {module} to fail, got {failures}")
             rejected.append(dict(offset=offset, xor=xor, module=module, failures=failures))
-            print(f"AnTT rejected the change at {offset:#x} specifically in {name}", flush=True)
+            print(f"AnTT rejected the change at {offset:#x} in {module}: {', '.join(names)}", flush=True)
     if report:
         result["arm64_adapters"] = dict(
             entry=case.entry, sha256=hashlib.sha256(elf).hexdigest(), file_size=len(elf),
             metadata_sha256=TABLES, sites=sites, target=target, span=span, load_bias=0x4000,
             dispatch_names=list(DISPATCH_NAMES), dispatch_models=models,
             routes=list(ROUTE_NAMES), fcntl_commands=list(FCNTL_NAMES),
+            conditional_names=list(CONDITIONAL_NAMES), pending_returns=pending,
             image_sha256=hashlib.sha256(table.encode()).hexdigest(),
             slots_sha256=hashlib.sha256(slots.encode()).hexdigest(),
             rejected_mutations=rejected,
