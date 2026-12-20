@@ -9,7 +9,7 @@ use RattleLanguage.Syntax as M
 from RattleA64.Layout use Words, describe
 from RattleA64.Globals use complete
 from RattleReference.Names.Items use Items, item
-from RattleA64.Indexed use owner
+from RattleA64.Indexed use Index, owner
 from RattleA64.Specialize use Instance, index_of, reachable, found, unavailable, out_of_fuel
 from RattleDenotation.Program use Program
 from RattleLanguage.Types use Environment, a_const, instantiate, lookup
@@ -276,7 +276,7 @@ definition program locals seen (i, (f, env)) =
         (length f.parameters ∷ length f.variables ∷
          (flat_map tag (M.local_types f) ++ body tag env resolve (static_index program) (local_index program locals) f.body)))
 
-abbrev pub encode : Items → Option Items → Program → ℕ → List ℕ → Words
+abbrev pub encode : Items → Option Index → Program → ℕ → List ℕ → Words
 encode items index base main declared = elim (reachable base main) [
   | found seen instances ↦ elim (complete index base instances declared) [
     | some (program, locals) ↦

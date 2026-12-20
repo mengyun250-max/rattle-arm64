@@ -241,6 +241,18 @@ descriptor to Linux and matches the Result. Compiling with the full
 index costs more time and memory than using the built-in declarations.
 The packaged index avoids rebuilding library syntax and names.
 
+With `--core-index`, the optional `--stage0-libs` switch uses
+`RattleReference.Program.Definitions.translate` for indexed items,
+just as `reference/stage0` does when bootstrapping the pinned libraries.
+Use it only for an index built from trusted library sources. It assumes
+the library bodies are valid, disables rival searches there and skips
+an elaboration check on very large library functions. Headers already
+marked refused stay unavailable. The default uses `define`; so do all
+source files passed to the driver, including extra `--crate` arguments.
+The application layout checks still run in either mode. This helps
+when the reference checker cannot decide a generic constraint in a
+library such as `alloc::vec::Vec`'s implementation of `Extend`.
+
 ## Native ELF writer and linker in Rattle
 
 The driver can delegate ELF writing or both code relocation and ELF

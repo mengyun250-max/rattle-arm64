@@ -132,6 +132,7 @@ pub fn query(
     crates: &[String],
     dest: Option<&Path>,
     indexed: bool,
+    stage0: bool,
     externs: &[String],
 ) -> Res<String> {
     let canonical = dest.and_then(|p| p.canonicalize().ok());
@@ -196,7 +197,11 @@ pub fn query(
     let (prelude, entry, prefix) = if indexed {
         (
             "from Build.Every use value as resolved\n",
-            "emit_indexed",
+            if stage0 {
+                "emit_stage0"
+            } else {
+                "emit_indexed"
+            },
             "resolved ",
         )
     } else {

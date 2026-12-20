@@ -11,11 +11,12 @@ use std::{
 };
 
 const USAGE: &str =
-    "rattle-aarch64 --unproved [--modules] [--core-index DIR] [--extern NAME] [--elf-writer PATH | --linker PATH] [--crate NAME=ROOT.rt[,DEP...]] INPUT.rt -o OUTPUT
+    "rattle-aarch64 --unproved [--modules] [--core-index DIR [--stage0-libs]] [--extern NAME] [--elf-writer PATH | --linker PATH] [--crate NAME=ROOT.rt[,DEP...]] INPUT.rt -o OUTPUT
 rattle-aarch64 --unproved --emit-wire INPUT.rt
 rattle-aarch64 --unproved --from-wire INPUT.mir [--elf-writer PATH | --linker PATH] -o OUTPUT
 
 Experimental Linux AArch64 target for trusted programs. No ARM proof.
+--stage0-libs trusts indexed library bodies as in the upstream bootstrap.
 ANTT selects the AnTT executable. RATTLE_A64_ROOT selects the backend directory.";
 
 type Res<T> = Result<T, String>;
@@ -222,6 +223,7 @@ fn run() -> Res<()> {
     let (mut input, mut output) = (None, None);
     let mut modules = false;
     let mut from_wire = false;
+    let mut stage0 = false;
     let mut index = None;
     let mut writer = None;
     let mut link = false;
@@ -242,6 +244,7 @@ fn run() -> Res<()> {
                 return Ok(());
             }
             Some("--modules") => modules = true,
+            Some("--stage0-libs") if !stage0 => stage0 = true,
             Some("--linker") if writer.is_none() => {
                 link = true;
                 writer = Some(PathBuf::from(args.next().ok_or("missing linker path")?));
@@ -284,6 +287,9 @@ fn run() -> Res<()> {
     if dump == output.is_some() || (dump && writer.is_some()) {
         return Err(USAGE.into());
     }
+    if stage0 && index.is_none() {
+        return Err("--stage0-libs requires --core-index".into());
+    }
     let words = if from_wire {
         if dump || index.is_some() || modules || !crates.is_empty() || !externs.is_empty() {
             return Err("--from-wire accepts only a trusted MIR file and output options".into());
@@ -296,6 +302,7 @@ fn run() -> Res<()> {
             &crates,
             output.as_deref(),
             index.is_some(),
+            stage0,
             &externs,
         )?;
         frontend(query, index.as_deref())?

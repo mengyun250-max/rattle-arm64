@@ -12,7 +12,7 @@ from RattleReference.Names.Queries use result_of
 from RattleReference.Traits use normalize_fully, param_env
 from RattleReference.Types use same, u8, unit
 from RattleReference.Prelude use
-    List, Option, Result, String, Text, [], accepted, filter_map, flat_map, invalid, is_empty, none, not, pure, refused, require, some, text, ℕ, ◌&&◌, ◌||◌, ◌>>=◌, ◌>>◌, ◌∷◌
+    List, Option, Result, String, Text, [], accepted, false, true, filter_map, flat_map, invalid, is_empty, none, not, pure, refused, require, some, text, ℕ, ◌&&◌, ◌||◌, ◌>>=◌, ◌>>◌, ◌∷◌
 from RattleReference.Prelude.Failures use Failure
 from RattleReference.Program.Crates use compile_crate
 from RattleReference.Program.Linking use Compiled, link, no_crates
@@ -79,13 +79,13 @@ pub data Output : Type 0 where
   failed : String → String → Output
   encoded : List ℕ → Output
 
-abbrev begin : Option Items → List Crate → Result (ℕ × Compiled)
+abbrev begin : Option Indexed.Index → List Crate → Result (ℕ × Compiled)
 begin none crates = lower crates
 begin (some items) crates = do
-  app ← Indexed.build items (record { items = items; definitions = [] }) crates
+  app ← Indexed.build items (record { items = items.items; definitions = [] }) crates
   pure ((← entry app), app)
 
-abbrev words : Option Items → List Crate → Result (List ℕ)
+abbrev words : Option Indexed.Index → List Crate → Result (List ℕ)
 words index crates = do
   (main, app) ← begin index crates
   let linked = link (λ _. none) app
@@ -97,7 +97,7 @@ words index crates = do
   let native = Linux.supply app.items base
   pure (Wire.encode app.items index (record native { declarations = decl }) main locals)
 
-abbrev driver : Option Items → List Crate → Output
+abbrev driver : Option Indexed.Index → List Crate → Output
 driver index crates = elim (words index crates tt) [
   | accepted (out, _) ↦ encoded out
   | refused (Failure.invalid why) ↦ failed "invalid" why
@@ -110,7 +110,10 @@ abbrev pub emit_all : List Crate → Output
 emit_all = driver none
 
 abbrev pub emit_indexed : Items → List Crate → Output
-emit_indexed items = driver (some items)
+emit_indexed items = driver (some (record { items = items; stage0 = false }))
+
+abbrev pub emit_stage0 : Items → List Crate → Output
+emit_stage0 items = driver (some (record { items = items; stage0 = true }))
 
 abbrev pub emit : Text → Text → Output
 emit prelude source = emit_all [

@@ -2,11 +2,10 @@
 -- Include static objects only if a compiled body or initializer needs them.
 -- Discover each object before following its relocations, including cycles.
 from Rattle.base.specs.Item use input_bounds_id
-from RattleA64.Indexed use part
+from RattleA64.Indexed use Index, part
 from RattleA64.Specialize use in_body, Instance
 from RattleDenotation.Program use Program
 use RattleLanguage.Syntax as M
-from RattleReference.Names.Items use Items
 from RattleReference.Prelude use
     List, Option, [], any, distinct, find, flat_map, map, none, some, suc, zero, ℕ,
     if◌then◌else◌, ◌++◌, ◌==◌, ◌∷◌
@@ -22,7 +21,7 @@ abbrev mutual
   each M.no_constants = []
   each (M.next_constant v rest) = relocations v ++ each rest
 
-abbrev fetch : Items → ℕ → List M.Static → List ℕ → Option (List M.Static)
+abbrev fetch : Index → ℕ → List M.Static → List ℕ → Option (List M.Static)
 fetch _ _ seen [] = some seen
 fetch _ zero _ (_ ∷ _) = none
 fetch items (suc fuel) seen (id ∷ more) =
@@ -41,7 +40,7 @@ abbrev thread : M.Statement → List ℕ
 thread (M.assign _ (M.thread_local_pointer id)) = [ id ]
 thread _ = []
 
-abbrev pub complete : Option Items → Program → List Instance → List ℕ → Option (Program × List ℕ)
+abbrev pub complete : Option Index → Program → List Instance → List ℕ → Option (Program × List ℕ)
 complete none program _ locals = some (program, locals)
 complete (some items) program seen locals =
     let bodies = map (λ (inst : Instance). inst.0.body) seen in

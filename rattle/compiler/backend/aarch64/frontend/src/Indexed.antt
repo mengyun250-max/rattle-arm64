@@ -9,29 +9,37 @@ from RattleReference.Names.Crates use Crate, add_crate
 from RattleLanguage.Types use Declarations
 from RattleReference.Names.Items use Items, attribute, item, since
 from RattleReference.Prelude use
-    List, Option, Result, [], accepted, for_each, is_some, none, not, owner_id, pure, refused,
+    Bool, List, Option, Result, [], accepted, for_each, is_some, none, not, owner_id, pure, refused,
     require, some, suc, try_flat_map, zero, ℕ, if◌then◌else◌, ◌++◌, ◌<◌, ◌>>=◌, ◌>>◌, ◌^◌, ◌∷◌
-from RattleReference.Program.Definitions use define
+from RattleReference.Program.Definitions use define, translate
 from RattleReference.Program.Linking use Compiled, link
+
+-- Only previously indexed libraries can opt in to stage0 translation.
+-- Source crates still go through define and both layout checks.
+pub record Index : Type 0 where
+  pub items : Items
+  pub stage0 : Bool
 
 -- Like RattleStage0.owner_of, follow synthetic IDs back to the source item.
 abbrev pub owner : ℕ → ℕ → ℕ
 owner zero id = id
 owner (suc n) id = if id < 2 ^ 32 then id else owner n (owner_id id)
 
-abbrev pub part : Items → ℕ → Program
-part items id =
+abbrev pub part : Index → ℕ → Program
+part index id =
+    let items = index.items in
     let root = owner 4 id in
     let definitions = if root < items.count then
         (let it = item items root in
         if is_some (attribute it "refused") then [] else
-        elim (define items it tt) [
+        let lower = if index.stage0 then translate else define in
+        elim (lower items it tt) [
           | accepted result ↦ result.0
           | refused _ ↦ []
         ]) else [] in
     link (λ _. none) (record { items = items; definitions = definitions })
 
-abbrev fallback : {A : Type 0} → (ℕ → Option A) → Items → (Program → ℕ → Option A) → ℕ → Option A
+abbrev fallback : {A : Type 0} → (ℕ → Option A) → Index → (Program → ℕ → Option A) → ℕ → Option A
 fallback lookup items get id = elim (lookup id) [
   | some it ↦ some it
   | none ↦ get (part items id) id
@@ -39,7 +47,7 @@ fallback lookup items get id = elim (lookup id) [
 
 -- Do not synthesize static initializers. A reference to an unavailable
 -- library object is rejected by the wire encoder.
-abbrev pub extend : Items → Program → Program
+abbrev pub extend : Index → Program → Program
 extend items app =
     let base = app.declarations in
     let decl : Declarations = record base {
@@ -55,7 +63,7 @@ extend items app =
 -- Adapted from RattleReference.Program.Crates.compile_crate (Anthropic PBC).
 -- The initial layout check must see the same indexed types as the target
 -- layout check. Otherwise an Option<T> local has no definition at this point.
-abbrev pub build : Items → Compiled → List Crate → Result Compiled
+abbrev pub build : Index → Compiled → List Crate → Result Compiled
 build _ earlier [] = pure earlier
 build index earlier (crate ∷ rest) = do
   for_each crate.files λ file. require (not (has_forbidden file.1)) "a misleading character"
