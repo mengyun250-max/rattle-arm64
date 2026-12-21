@@ -1,0 +1,89 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌%◌
+from native.Bool use eqb, ltb
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.List use List
+from std.Path use refl, ap, ◌≡◌
+from A64.Word use W, little
+from A64.Machine use Map
+from A64Lower.Homes use Kind
+from A64Lower.Spill use Fits
+from A64Semantics.WordSlot use load_word
+from A64Lower.Branch use B
+use A64Semantics.If as I
+from A64Semantics.Trail use Link
+from A64Semantics.Split use Fork
+use A64Semantics.Split as B
+
+from A64.CompareImmediate use compare as sub_imm
+from A64Semantics.VerifyCode use both, word_at, fetched, code_at, placed_at, fits, at_home
+from A64Lower.Condition use Form, Reserved, Compact, Distant, choose, available, Laid, fit
+use A64Lower.Condition as Cond
+from A64.Flags use invert
+from A64Lower.Branch use CC
+
+abbrev pub jump_at : Map → ℕ → ℕ → Bool
+jump_at m pc dest = ltb dest W && (eqb (dest % 4) 0 &&
+    (Cond.fits pc dest 134217728 && word_at m pc (B false pc dest)))
+
+pub direct : (m : Map) (pc dest : ℕ) → jump_at m pc dest ≡ true → Link m pc dest
+direct m pc dest h =
+    let a = both h in
+    let b = both a.1 in
+    let c = both b.1 in
+    ((grind_qf a.0, grind_qf b.0, fit pc dest 134217728 c.0),
+     fetched m pc (B false pc dest) c.1)
+
+abbrev pub at_form : Form → Map → ℕ → ℕ → Bool
+at_form Compact m pc t = word_at m pc (CC 0 pc t)
+at_form Reserved m pc t =
+    word_at m pc (CC 0 pc t) && word_at m (pc + 4) 0xd503201f
+at_form Distant m pc t =
+    word_at m pc (CC (invert 0) pc (pc + 8)) && word_at m (pc + 4) (B false (pc + 4) t)
+
+pub laid : (f : Form) (m : Map) (pc t : ℕ) → at_form f m pc t ≡ true → Laid f m pc t 0
+laid Compact m pc t h = fetched m pc _ h
+laid Reserved m pc t h = (fetched m pc _ (both h).0, fetched m (pc + 4) _ (both h).1)
+laid Distant m pc t h = (fetched m pc _ (both h).0, fetched m (pc + 4) _ (both h).1)
+
+abbrev pub enabled : ℕ → ℕ → Bool
+enabled pc alt = ltb (pc + 8) W && ltb alt W && eqb (pc % 4) 0 &&
+    eqb (alt % 4) 0 && available pc alt
+
+pub valid_gate : (pc alt : ℕ) → enabled pc alt ≡ true → I.Valid pc alt
+valid_gate pc alt h = ((grind_qf, grind_qf, grind_qf, grind_qf, omega), grind_qf)
+
+abbrev pub fork : ℕ → ℕ → Fork
+fork d alt = record { home = d; mask = 8192; alt = alt; reserved = true }
+
+abbrev pub check_at : List Kind → Map → ℕ → ℕ → ℕ → Bool
+check_at xs m pc d alt =
+    let q = fork d alt in
+    let gate = B.gate xs q pc in
+    fits xs d && (code_at m pc (load_word xs d 6 8192) &&
+    (enabled gate alt && (word_at m (B.pick xs q pc) (little (sub_imm 6 0)) &&
+      at_form (choose gate alt true) m gate alt)))
+
+pub forked : (xs : List Kind) (m : Map) (pc d alt : ℕ) →
+    check_at xs m pc d alt ≡ true → Fits xs d 0 8192 × B.layout xs (fork d alt) m pc
+forked xs m pc d alt h =
+    let q = fork d alt in
+    let gate = B.gate xs q pc in
+    let a = both h in
+    let b = both a.1 in
+    let c = both b.1 in
+    let e = both c.1 in
+    (at_home xs d a.0,
+     (placed_at m pc (load_word xs d 6 8192) b.0, valid_gate gate alt c.0,
+      (fetched m (B.pick xs q pc) _ e.0, laid (choose gate alt true) m gate alt e.1)))
+
+abbrev pub begin : List Kind → ℕ → ℕ → ℕ
+begin xs pc d = B.gate xs (fork d 0) pc + 8
+
+pub forward_arm : (xs : List Kind) (pc d alt : ℕ) →
+    B.route xs (fork d alt) pc true ≡ begin xs pc d
+forward_arm xs pc d alt =
+    let p = B.gate xs (fork d alt) pc in
+    let fixed : (b : Bool) → Cond.size (cond b Reserved Distant) ≡ 8 =
+        λ b. elim b as (λ k. Cond.size (cond k Reserved Distant) ≡ 8) [ true ↦ refl | false ↦ refl ] in
+    ap (λ k. p + k) (fixed (Cond.fits p alt 1048576))

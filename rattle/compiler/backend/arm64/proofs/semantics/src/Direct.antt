@@ -1,0 +1,76 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌%◌, ◌<◌, ◌≤◌
+from native.List use get_elem?
+from std.Bool use Bool, true, false, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌≢◌
+from std.Option use some, some-injective
+from std.Path use refl, sym, ◌≡◌
+use RattleLanguage.Syntax as S
+from RattleLanguage.Syntax use Ty
+from A64.Machine use Map
+from A64Lower.Homes use Kind, footprint
+from A64Lower.Slots use Room, addr, permission
+
+from A64Lower.Homes use width, size, Scalar, Unit as Void, Fixed
+from A64Semantics.VerifyCode use both, fits
+from A64Lower.Slots use distinct
+from A64.Machine use allowed
+
+-- Direct local representations of codegen/baseline/src/frame.rt.
+-- Terms requiring a layout table, lent/away and dynamic storage use the
+-- more general Homes theorem. They are refused by this selector.
+abbrev pub direct : Ty → Bool
+direct S.unit = true
+direct S.bool = true
+direct S.usize = true
+direct S.isize = true
+direct S.raw_pointer = true
+direct S.non_null = true
+direct (S.int _) = true
+direct (S.float _) = true
+direct (S.maybe_nan _) = true
+direct _ = false
+
+abbrev pub repr : Ty → Kind
+repr S.unit = Void
+repr (S.int S.u128) = Fixed 16
+repr (S.int S.i128) = Fixed 16
+repr _ = Scalar
+
+abbrev pub simple : List Ty → Bool
+simple [] = true
+simple (t ∷ ts) = direct t && simple ts
+
+abbrev pub homes : List Ty → List Kind
+homes [] = []
+homes (t ∷ ts) = repr t ∷ homes ts
+
+pub located_at : (ts : List Ty) (i : ℕ) (t : Ty) →
+    simple ts ≡ true → get_elem? ts i ≡ some t →
+    (direct t ≡ true) × (get_elem? (homes ts) i ≡ some (repr t)) ×
+    (width (homes ts) i ≡ size (repr t))
+located_at [] i t ok live = grind_qf
+located_at (x ∷ ts) zero t ok live =
+    let e : x ≡ t = some-injective _ _ live in
+    rw (sym e) ((both ok).0, refl, refl)
+located_at (x ∷ ts) (suc i) t ok live =
+    located_at ts i t (both ok).1 live
+
+pub disjoint : (ts : List Ty) (i j a b fp : ℕ) (t u : Ty) →
+    simple ts ≡ true → footprint (homes ts) ≤ fp → i ≢ j →
+    get_elem? ts i ≡ some t → get_elem? ts j ≡ some u →
+    a < size (repr t) → b < size (repr u) →
+    addr fp (homes ts) i a ≢ addr fp (homes ts) j b
+disjoint ts i j a b fp t u ok space ne left right lo hi =
+    distinct fp (homes ts) i j a b space
+        (rw (located_at ts i t ok left).2 lo) (rw (located_at ts j u ok right).2 hi) ne
+
+pub addressable : (ts : List Ty) (m : Map) (i j fp n : ℕ) (t : Ty) →
+    simple ts ≡ true → Room m fp n (homes ts) → get_elem? ts i ≡ some t →
+    j % 8 ≡ 0 → j + 8 ≤ size (repr t) →
+    let a = addr fp (homes ts) i j in
+    (a % 8 ≡ 0) × (m.low ≤ a) × (a + 8 ≤ fp - 16) ×
+    (allowed m true a ≡ true) × (allowed m false a ≡ true)
+addressable ts m i j fp n t ok room found aligned fits =
+    permission m fp n (homes ts) i j room (aligned, rw (located_at ts i t ok found).2 fits)

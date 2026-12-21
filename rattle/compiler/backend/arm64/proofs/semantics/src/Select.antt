@@ -1,0 +1,83 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ
+from native.Bool use eqb
+from std.Bool use Bool, true, false
+from std.List use List
+from std.Option use some
+from std.Path use refl, ap, ◌≡◌
+use RattleLanguage.Syntax as S
+from RattleLanguage.Syntax use Body, ◌⨾◌, copy
+from A64Lower.Homes use Kind
+from A64Semantics.Order use Equal, Different, Below, AtMost, AtLeast
+from std.Option use none
+
+from A64Lower.ArithImm use amount
+from A64Semantics.Statement use source
+from std.Option use Option
+from A64Semantics.Order use Above as Greater
+from A64Semantics.OneAt use field
+from A64Semantics.Line use copy64, rr, ri, cmp_rr, cmp_ri
+from A64Semantics.Plan use Plan, single, source_of
+
+-- Run the selector on Rattle's own syntax. No unrecognized instruction
+-- becomes a NOP. Successful selection *contains* the proof that the
+-- chosen fragment reconstructs the very statement passed to it.
+abbrev pub Chosen : S.Statement → Type 0
+Chosen s = (p : Plan) × ((xs : List Kind) (tail : Body) → (s ⨾ tail) ≡ source_of xs p tail)
+
+abbrev pub prove : (b : Bool) → Option (b ≡ true)
+prove true = some refl
+prove false = none
+
+abbrev pub imm : (f sub : Bool) (d a x : ℕ) →
+    Option (eqb (amount (field x)) x ≡ true) →
+    Option (Chosen (source f true sub d a (S.constant (S.int S.u64) x)))
+imm f sub d a x none = none
+imm f sub d a x (some ok) =
+    let h : x ≡ amount (field x) = grind_qf in
+    some (single (ri f sub d a x), λ xs tail.
+        ap (λ k. source f true sub d a (S.constant (S.int S.u64) k) ⨾ tail) h)
+
+abbrev pub select : (s : S.Statement) → Option (Chosen s)
+select (S.assign d (S.operand (copy a))) = some (single (copy64 d a), λ xs tail. refl)
+select (S.assign d (S.binary (S.add S.strict) (S.int S.u64) (copy a) (copy b))) =
+    some (single (rr true false d a b), λ xs tail. refl)
+select (S.assign d (S.binary (S.add S.strict) (S.int S.u64) (copy a) (S.constant (S.int S.u64) x))) =
+    imm true false d a x (prove (eqb (amount (field x)) x))
+select (S.assign d (S.binary (S.sub S.strict) (S.int S.u64) (copy a) (copy b))) =
+    some (single (rr true true d a b), λ xs tail. refl)
+select (S.assign d (S.binary (S.sub S.strict) (S.int S.u64) (copy a) (S.constant (S.int S.u64) x))) =
+    imm true true d a x (prove (eqb (amount (field x)) x))
+select (S.assign d (S.binary (S.add S.wrapping) (S.int S.u64) (copy a) (copy b))) =
+    some (single (rr false false d a b), λ xs tail. refl)
+select (S.assign d (S.binary (S.add S.wrapping) (S.int S.u64) (copy a) (S.constant (S.int S.u64) x))) =
+    imm false false d a x (prove (eqb (amount (field x)) x))
+select (S.assign d (S.binary (S.sub S.wrapping) (S.int S.u64) (copy a) (copy b))) =
+    some (single (rr false true d a b), λ xs tail. refl)
+select (S.assign d (S.binary (S.sub S.wrapping) (S.int S.u64) (copy a) (S.constant (S.int S.u64) x))) =
+    imm false true d a x (prove (eqb (amount (field x)) x))
+select (S.assign d (S.binary S.eq (S.int S.u64) (copy a) (copy b))) =
+    some (single (cmp_rr Equal d a b), λ xs tail. refl)
+select (S.assign d (S.binary S.eq (S.int S.u64) (copy a) (S.constant (S.int S.u64) x))) =
+    some (single (cmp_ri Equal d a x), λ xs tail. refl)
+select (S.assign d (S.binary S.ne (S.int S.u64) (copy a) (copy b))) =
+    some (single (cmp_rr Different d a b), λ xs tail. refl)
+select (S.assign d (S.binary S.ne (S.int S.u64) (copy a) (S.constant (S.int S.u64) x))) =
+    some (single (cmp_ri Different d a x), λ xs tail. refl)
+select (S.assign d (S.binary S.lt (S.int S.u64) (copy a) (copy b))) =
+    some (single (cmp_rr Below d a b), λ xs tail. refl)
+select (S.assign d (S.binary S.lt (S.int S.u64) (copy a) (S.constant (S.int S.u64) x))) =
+    some (single (cmp_ri Below d a x), λ xs tail. refl)
+select (S.assign d (S.binary S.le (S.int S.u64) (copy a) (copy b))) =
+    some (single (cmp_rr AtMost d a b), λ xs tail. refl)
+select (S.assign d (S.binary S.le (S.int S.u64) (copy a) (S.constant (S.int S.u64) x))) =
+    some (single (cmp_ri AtMost d a x), λ xs tail. refl)
+select (S.assign d (S.binary S.gt (S.int S.u64) (copy a) (copy b))) =
+    some (single (cmp_rr Greater d a b), λ xs tail. refl)
+select (S.assign d (S.binary S.gt (S.int S.u64) (copy a) (S.constant (S.int S.u64) x))) =
+    some (single (cmp_ri Greater d a x), λ xs tail. refl)
+select (S.assign d (S.binary S.ge (S.int S.u64) (copy a) (copy b))) =
+    some (single (cmp_rr AtLeast d a b), λ xs tail. refl)
+select (S.assign d (S.binary S.ge (S.int S.u64) (copy a) (S.constant (S.int S.u64) x))) =
+    some (single (cmp_ri AtLeast d a x), λ xs tail. refl)
+select _ = none

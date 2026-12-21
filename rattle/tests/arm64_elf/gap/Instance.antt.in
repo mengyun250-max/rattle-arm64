@@ -4,7 +4,6 @@ from native.Bool use eqb
 from std.Bool use true, false, cond
 from std.List use List, [], ◌∷◌
 from std.Path use refl, sym, ◌≡◌
-from std.Logic use ◌⊎◌, inl, inr
 from std.Option use some-injective
 from Rattle.mir.specs.Bodies use body_of
 from Rattle.mir.specs.Internal.Nesting use nested
@@ -12,61 +11,46 @@ from Rattle.mir.specs.Internal.Parser use ◌>>=◌
 use Rattle.mir.specs.Internal.Parser as P
 use Rattle.mir.specs.Internal.Grammar as G
 use RattleLanguage.Syntax as S
+use Rattle.mir.specs.Internal.Shapes as K
+use Rattle.mir.specs.Internal.Shape as H
+use A64Replay.Shape as Shape
 from RattleLanguage.Value use Value
 from RattleDenotation.Context use Context
 from A64Check.Correct use body
 from A64.Machine use State, Map, Bank
-from A64Lower.Homes use Kind, Scalar, Unit as Z
 from A64.Word use W
-from A64Lower.Spill use Fits
-from A64Semantics.Homes use Widths
-from A64Semantics.Entry use Start, Supplied
+from A64Semantics.Entry use Supplied
 from A64Semantics.Binary use integer, typed
-from A64Semantics.Order use Below
-from A64Semantics.Choice use Choice, Valid
-from A64Semantics.Distance use program, Layout, realize, final, distance, small
-from A64Semantics.Representation use word
-from A64Semantics.Exit use EndAt
-from A64Semantics.Whole use Returns, function, full
+from A64Semantics.Distance use distance
+from A64Semantics.Whole use Returns
 from native.List use get_elem?
 
--- The absolute difference function from verdict MIR and the candidate
--- ELF. Both operand orders and the unsigned boundary cases are covered.
+from A64Semantics.OneAt use wide
+from A64Semantics.Selector use accepts, Stack, Arguments, answer, preserve, live
+from A64Semantics.SelectBody use choose
+from std.Path use subst
+-- Only the encoded function and executable words are supplied. The
+-- baseline plan and labels are selected and proved inside the kernel.
 abbrev bytes : List ℕ
 bytes = @MIR@
 
-abbrev widths : Widths
-widths _ = true
-
-abbrev xs : List Kind
-xs = [ Scalar, Scalar, Scalar, Scalar, Scalar, Scalar, Scalar, Scalar, Z, Scalar, Scalar, Scalar ]
-
-abbrev d : Choice
-d = record {
-    p = record {
-        inputs = record { lhs = 0; rhs = 1; left_mask = 8192; right_mask = 8192 };
-        dest = 3; mask = 8192; test = Below;
-    };
-    reload_mask = 8192; dest = 2; mask = 8192; alt = 0xc06c; reserved = true;
-}
-
 abbrev fn : S.Function
-fn = record {
-    generics = record { parameter_count = 0; terms = [] };
-    parameters = [ S.int S.u64, S.int S.u64 ]; result = S.int S.u64;
-    variables = [ S.int S.u64, S.bool, S.non_null, S.non_null, S.usize, S.int S.u32,
-        S.unit, S.raw_pointer, S.non_null, S.non_null ];
-    body = full (program d) 2;
-}
+fn = body bytes
 
-pub exact : ((G.function.run bytes).1 ≡ []) × (body bytes ≡ fn)
+pub exact : ((G.function.run bytes).1 ≡ []) × (Shape.accepts K.function bytes ≡ true)
 unfolding body_of nested G.int_ty G.format G.ty G.term G.mode G.rounding G.unary_op
     G.binary_op G.wide_op G.bulk_op G.ordering G.intrinsic G.operand G.projection G.place
     G.generic_arg G.function_ref G.rvalue G.mask G.vector_op G.abort_kind G.arm G.statement
     G.constant G.generics G.entry G.function G.repr G.type_definition G.method
     G.impl_constant G.impl G.thread_local G.static G.declaration P.return ◌>>=◌
     P.take_bytes P.byte P.four_bytes P.u32 P.u64 P.counted_bytes P.one_of P.u128 P.i64
-    P.option P.pair P.raw P.items P.list
+    P.option P.pair P.raw P.items P.list K.int_ty K.format K.ty K.term K.mode K.rounding
+    K.unary_op K.binary_op K.wide_op K.bulk_op K.ordering K.intrinsic K.operand K.projection
+    K.place K.generic_arg K.function_ref K.rvalue K.mask K.vector_op K.abort_kind K.arm
+    K.statement K.constant K.generics K.entry K.function K.repr K.type_definition K.method
+    K.impl_constant K.impl K.thread_local K.static K.declaration H.end H.both H.one_of
+    H.has_u32 H.has_counted H.has_raw H.bool H.u32 H.u64 H.u128 H.i64 H.counted_bytes
+    H.option H.inner H.single H.accepts_all H.list
 exact = (refl, refl)
 
 abbrev image : Bank
@@ -78,78 +62,81 @@ m = record {
     extra = λ _ _. false;
 }
 
+pub place : accepts fn m 0xc000 ≡ true
+unfolding body_of nested G.int_ty G.format G.ty G.term G.mode G.rounding G.unary_op
+    G.binary_op G.wide_op G.bulk_op G.ordering G.intrinsic G.operand G.projection G.place
+    G.generic_arg G.function_ref G.rvalue G.mask G.vector_op G.abort_kind G.arm G.statement
+    G.constant G.generics G.entry G.function G.repr G.type_definition G.method
+    G.impl_constant G.impl G.thread_local G.static G.declaration P.return ◌>>=◌
+    P.take_bytes P.byte P.four_bytes P.u32 P.u64 P.counted_bytes P.one_of P.u128 P.i64
+    P.option P.pair P.raw P.items P.list
+place = refl
+
+pub all_inputs : (ctx : Context) (s : State) (args : List Value) (fp : ℕ) →
+    let x = answer fn args in
+    s.pc ≡ 0xc000 → Stack fn m s fp → Arguments ctx fn args s →
+    live (choose fn.body) (get_elem? args) →
+    Returns ctx fn args (integer true x) x m s
+all_inputs ctx s args fp pc = preserve ctx fn args m s fp (rw pc place)
+
 abbrev s : State → ℕ → ℕ → State
 s before x y = record before {
     pc = 0xc000; sp = 0x40000;
     r = λ i. cond (eqb i 0) x (cond (eqb i 1) y (cond (eqb i 27) 0x30000 (before.r i)));
 }
 
-pub first : (i : ℕ) → i < 2 → Fits xs i 0 8192
-first i h =
-    let e : (i ≡ 0) ⊎ (i ≡ 1) = omega in
-    elim e [
-        inl a ↦ rw a ((refl, omega), λ z. grind_qf)
-      | inr b ↦ rw b ((refl, omega), λ z. grind_qf)
-    ]
-
-pub start : (before : State) (x y : ℕ) → Start m (s before x y) 0x3fff0 112 8192 xs 2
-start before x y =
-    ((refl, omega, omega, omega), refl, (refl, refl, omega, omega, omega, omega, omega),
-     omega, (λ z. grind_qf),
-     ((refl, omega, omega, refl), (refl, omega, omega, refl), (omega, (refl, omega, omega, refl))),
-     ((refl, omega, omega, refl), (refl, omega, omega, refl)), (refl, omega, omega, refl),
-     omega, first,
-     ((omega, ((refl, omega, omega, refl), (omega, (refl, omega, omega, refl)))),
-      ((refl, omega, omega, refl), (omega, (refl, omega, omega, refl)))))
-
 abbrev args : ℕ → ℕ → List Value
 args x y = [ integer true x, integer true y ]
 
 pub supplied : (before : State) (x y : ℕ) → x < W → y < W →
-    Supplied (s before x y).r widths (args x y)
+    Supplied (s before x y).r wide (args x y)
 supplied before x y a b zero v found = (omega, a, sym (some-injective _ _ found))
 supplied before x y a b (suc zero) v found = (omega, b, sym (some-injective _ _ found))
 supplied before x y a b (suc (suc i)) v found = grind_qf
 
-pub valid : Valid d xs
-valid =
-    (((first 0 (omega), first 1 (omega)), ((refl, omega), λ z. grind_qf)),
-     ((refl, omega), λ z. grind_qf), ((refl, omega), λ z. grind_qf), omega, omega)
+pub ready : (x y : ℕ) → x < W → y < W → live (choose fn.body) (get_elem? (args x y))
+unfolding body_of nested G.int_ty G.format G.ty G.term G.mode G.rounding G.unary_op
+    G.binary_op G.wide_op G.bulk_op G.ordering G.intrinsic G.operand G.projection G.place
+    G.generic_arg G.function_ref G.rvalue G.mask G.vector_op G.abort_kind G.arm G.statement
+    G.constant G.generics G.entry G.function G.repr G.type_definition G.method
+    G.impl_constant G.impl G.thread_local G.static G.declaration P.return ◌>>=◌
+    P.take_bytes P.byte P.four_bytes P.u32 P.u64 P.counted_bytes P.one_of P.u128 P.i64
+    P.option P.pair P.raw P.items P.list
+ready x y hx hy =
+    ((((hx, refl), (hy, refl)),
+     ((refl, (λ lt. (((hy, refl), (hx, refl), grind_qf), refl)),
+             (λ ge. (((hx, refl), (hy, refl), grind_qf), refl))), refl)),
+    (grind_qf, grind_qf))
 
-pub place : Layout d xs m 0xc02c
-place =
-    ((((omega, (refl, omega, omega, refl)), (omega, (refl, omega, omega, refl))),
-      ((refl, omega, omega, refl),
-       ((refl, omega, omega, refl), (refl, omega, omega, refl), (refl, omega, omega, refl))),
-      (omega, (refl, omega, omega, refl))),
-     ((omega, (refl, omega, omega, refl)), ((omega, omega, refl, refl, omega), refl),
-      ((refl, omega, omega, refl), ((refl, omega, omega, refl), (refl, omega, omega, refl)))),
-     (((omega, (refl, omega, omega, refl)), (omega, (refl, omega, omega, refl))),
-      (refl, omega, omega, refl), (omega, (refl, omega, omega, refl))),
-     ((omega, refl, (omega, omega)), (refl, omega, omega, refl)),
-     (((omega, (refl, omega, omega, refl)), (omega, (refl, omega, omega, refl))),
-      (refl, omega, omega, refl), (omega, (refl, omega, omega, refl))))
+pub computed : (x y : ℕ) → x < W → y < W → answer fn (args x y) ≡ distance x y
+unfolding body_of nested G.int_ty G.format G.ty G.term G.mode G.rounding G.unary_op
+    G.binary_op G.wide_op G.bulk_op G.ordering G.intrinsic G.operand G.projection G.place
+    G.generic_arg G.function_ref G.rvalue G.mask G.vector_op G.abort_kind G.arm G.statement
+    G.constant G.generics G.entry G.function G.repr G.type_definition G.method
+    G.impl_constant G.impl G.thread_local G.static G.declaration P.return ◌>>=◌
+    P.take_bytes P.byte P.four_bytes P.u32 P.u64 P.counted_bytes P.one_of P.u128 P.i64
+    P.option P.pair P.raw P.items P.list
+computed x y hx hy = grind_qf
 
-pub tail : EndAt m 0xc07c xs 2 8192
-tail = ((omega, (refl, omega, omega, refl)),
-    ((refl, omega, omega, refl), (refl, omega, omega, refl), (refl, omega, omega, refl)))
-
-pub verify : (ctx : Context) (before : State) (x y : ℕ) → x < W → y < W →
-    Returns ctx fn (args x y) (integer true (distance x y)) (distance x y) m (s before x y)
-verify ctx before x y hx hy =
-    let args0 = args x y in
-    let l = get_elem? args0 in
-    let a = realize d ctx (S.local_types fn) l m 0x3fff0 112 x y xs 0xc02c
-        valid place (hx, hy, refl, refl, refl) refl refl in
+pub start : (ctx : Context) (before : State) (x y : ℕ) → x < W → y < W →
+    Stack fn m (s before x y) 0x3fff0 × Arguments ctx fn (args x y) (s before x y)
+unfolding body_of nested G.int_ty G.format G.ty G.term G.mode G.rounding G.unary_op
+    G.binary_op G.wide_op G.bulk_op G.ordering G.intrinsic G.operand G.projection G.place
+    G.generic_arg G.function_ref G.rvalue G.mask G.vector_op G.abort_kind G.arm G.statement
+    G.constant G.generics G.entry G.function G.repr G.type_definition G.method
+    G.impl_constant G.impl G.thread_local G.static G.declaration P.return ◌>>=◌
+    P.take_bytes P.byte P.four_bytes P.u32 P.u64 P.counted_bytes P.one_of P.u128 P.i64
+    P.option P.pair P.raw P.items P.list
+start ctx before x y hx hy =
     let xok = typed ctx true x hx in
     let yok = typed ctx true y hy in
-    let k = distance x y in
-    let ok = small x y hx hy in
-    function ctx fn args0 m (s before x y) widths xs 0x3fff0 112 8192 (program d)
-        (final d l x y) 0xc07c 2 8192 (integer true k) k
-        (start before x y) (supplied before x y hx hy) a ((refl, omega), λ z. grind_qf)
-        tail ((rw (xok, yok) refl), refl, refl, typed ctx true k ok) (word true k ok)
+    ((refl, refl, omega, omega, omega, omega, omega),
+     (refl, (rw (xok, yok) refl), supplied before x y hx hy))
 
-pub all_inputs : (ctx : Context) (before : State) (x y : ℕ) → x < W → y < W →
+pub unconditionally : (ctx : Context) (before : State) (x y : ℕ) → x < W → y < W →
     Returns ctx (body bytes) (args x y) (integer true (distance x y)) (distance x y) m (s before x y)
-all_inputs ctx before x y hx hy = rw exact.1 (verify ctx before x y hx hy)
+unconditionally ctx before x y hx hy =
+    let a = start ctx before x y hx hy in
+    let p = all_inputs ctx (s before x y) (args x y) 0x3fff0 refl a.0 a.1 (ready x y hx hy) in
+    subst (λ z. Returns ctx fn (args x y) (integer true z) z m (s before x y))
+        (computed x y hx hy) p

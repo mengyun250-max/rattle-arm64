@@ -1,0 +1,116 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌<◌
+from std.Bool use Bool, true
+from std.List use List
+from std.Option use some
+from std.Path use ◌≡◌
+use RattleLanguage.Syntax as S
+from RattleLanguage.Syntax use Ty
+from RattleLanguage.Value use Value
+use RattleLanguage.Value as V
+from RattleDenotation.Context use Context
+from RattleDenotation.Expressions use Locals, update
+from A64.Word use W
+from A64.Machine use Map
+from A64Lower.Homes use Kind
+from A64Semantics.Binary use integer, typed
+from A64Semantics.Order use Test
+from A64Semantics.Operands use next_pc
+use A64Semantics.TestOperation as C
+use A64Semantics.Copy as M
+from RattleIntegers.Integer use pos
+from A64Semantics.Representation use word
+from A64Semantics.Execute use tested
+from A64Semantics.Composition use Fragment, Realizes
+
+from A64Semantics.Statement use Safe
+use A64Semantics.Instruction as D
+from A64Semantics.Leaves use copied, move, comparison, compare
+from A64Semantics.Math use change, changed, arithmetic
+use A64Semantics.RegisterMath as R
+use A64Semantics.CompareImmediate as J
+from std.Option use Option
+from A64Semantics.OperandsAt use calculate, binary_at, binary
+from A64Semantics.OneAt use wide, copy_to, copy_at, copied_at, unary, unary_at, one
+from A64Semantics.TestAt use comparing, test_at, checked, test_i, immediate_at, immediate_ok
+
+-- A certificate item names no registers, code offsets, frame displacements
+-- or result value. They are derived from a MIR operation and its uses.
+pub data Line : Type 0 where
+    copy64 : (dst src : ℕ) → Line
+    rr : (precise sub : Bool) (dst a b : ℕ) → Line
+    ri : (precise sub : Bool) (dst a x : ℕ) → Line
+    cmp_rr : Test → (dst a b : ℕ) → Line
+    cmp_ri : Test → (dst a x : ℕ) → Line
+
+abbrev pub bits : Option Value → ℕ
+bits (some (V.int S.u64 (pos x))) = x
+bits _ = 0
+
+abbrev pub value : Locals → ℕ → ℕ
+value l i = bits (l i)
+
+-- The fallback in bits cannot make an uninitialized or differently
+-- typed slot live. Every read below requires Word at the actual slot.
+abbrev pub Word : Locals → ℕ → Type 0
+Word l i = (value l i < W) × (l i ≡ some (integer true (value l i)))
+
+abbrev pub fragment : List Kind → Line → Fragment
+fragment xs (copy64 d a) = move (copy_to d a)
+fragment xs (rr f s d a b) = R.math (calculate f s d a b)
+fragment xs (ri f s d a x) = change wide xs (unary f s d a x)
+fragment xs (cmp_rr t d a b) = compare (comparing t d a b) true
+fragment xs (cmp_ri t d a x) = J.testing (test_i t d a x) true
+
+abbrev pub apply : Line → Locals → Locals
+apply (copy64 d a) l = update l d (integer true (value l a))
+apply (rr f s d a b) l = R.updated (calculate f s d a b) l (value l a) (value l b)
+apply (ri f s d a x) l = changed wide (unary f s d a x) l (value l a)
+apply (cmp_rr t d a b) l = tested l (comparing t d a b) (value l a) (value l b)
+apply (cmp_ri t d a x) l = J.saved (test_i t d a x) l (value l a)
+
+abbrev pub ready : Line → Locals → Type 0
+ready (copy64 d a) l = Word l a
+ready (rr f s d a b) l = Word l a × Word l b × Safe f true s (value l a) (value l b)
+ready (ri f s d a x) l = Word l a × Safe f true s (value l a) x
+ready (cmp_rr t d a b) l = Word l a × Word l b
+ready (cmp_ri t d a x) l = Word l a
+
+abbrev pub matches : List Kind → Map → ℕ → List Ty → Line → Bool
+matches xs m pc ts (copy64 d a) = copy_at xs m pc ts d a
+matches xs m pc ts (rr f s d a b) = binary_at xs m pc ts f s d a b
+matches xs m pc ts (ri f s d a x) = unary_at xs m pc ts f s d a x
+matches xs m pc ts (cmp_rr t d a b) = test_at xs m pc ts t d a b
+matches xs m pc ts (cmp_ri t d a x) = immediate_at xs m pc ts t d a x
+
+abbrev pub length : List Kind → Line → ℕ
+length xs (copy64 d a) = M.length xs (copy_to d a)
+length xs (rr f s d a b) = R.length xs (calculate f s d a b)
+length xs (ri f s d a x) = D.length wide xs (unary f s d a x)
+length xs (cmp_rr t d a b) = C.length xs (comparing t d a b)
+length xs (cmp_ri t d a x) = J.length xs (test_i t d a x)
+
+pub realize : (ctx : Context) (ts : List Ty) (l : Locals) (m : Map)
+    (fp n : ℕ) (xs : List Kind) (pc : ℕ) (op : Line) →
+    matches xs m pc ts op ≡ true → ready op l →
+    Realizes ctx ts (fragment xs op) l (apply op l) m fp n xs pc (next_pc pc (length xs op))
+realize ctx ts l m fp n xs pc (copy64 d a) ok live =
+    let h = copied_at xs m pc ts d a ok in
+    let x = value l a in
+    copied ctx ts l (copy_to d a) m fp n x xs pc (integer true x) (S.int S.u64)
+        h.0 h.1 live.1 (word true x live.0) h.2 (typed ctx true x live.0)
+realize ctx ts l m fp n xs pc (rr f s d a b) ok live =
+    let h = binary xs m pc ts f s d a b ok in
+    R.realize ctx ts l (calculate f s d a b) m fp n (value l a) (value l b) xs pc
+        h.0 h.1 live.0.0 live.1.0 live.0.1 live.1.1 h.2 live.2
+realize ctx ts l m fp n xs pc (ri f s d a x) ok live =
+    let h = one xs m pc ts f s d a x ok in
+    arithmetic ctx ts l (unary f s d a x) wide m fp n (value l a) xs pc
+        h.0 h.1 live.0.0 live.0.1 (rw h.2 live.1)
+realize ctx ts l m fp n xs pc (cmp_rr t d a b) ok live =
+    let h = checked xs m pc ts t d a b ok in
+    comparison ctx ts l (comparing t d a b) true m fp n (value l a) (value l b) xs pc
+        h.0 h.1 (live.0.0, live.1.0, live.0.1, live.1.1, h.2)
+realize ctx ts l m fp n xs pc (cmp_ri t d a x) ok live =
+    let h = immediate_ok xs m pc ts t d a x ok in
+    J.immediate ctx ts l (test_i t d a x) true m fp n (value l a) xs pc h.0 h.1 live.0 live.1 h.2

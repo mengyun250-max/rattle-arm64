@@ -142,6 +142,35 @@ python3 tests/arm64_elf/machine.py --case distance --elf "$out/gap" \
     --checked-mir "$out/gap.mir" --negative --report "$out/distance.json"
 ```
 
+## 从函数字节自动选择指令
+
+[SelectBody](semantics/src/SelectBody.antt) 直接递归读取原版 MIR 的 `Statement` 和 `Body`。
+每个成功选择携带还原原语句的等式。操作包含 u64 局部复制、严格或回绕加减、比较、任意长度序列、
+嵌套条件和最后的按局部变量返回。加减的右操作数可以是另一个寄存器或可编码的非负立即数。
+[PlanSound](semantics/src/PlanSound.antt) 组合选择结果。[Selector](semantics/src/Selector.antt)
+从函数类型推导每个栈槽和栈帧总大小，检查两侧分支、落栈、调用约定和实际返回序列。
+[Direct](semantics/src/Direct.antt) 证明直接布局中两处不同有效局部变量的字节不会相互覆盖，
+检查地址的读写权限。依赖动态表和间接存储的类型要用其他证明。
+
+在完成源码合约和 `verdict --mir` 后，可对其他函数使用同一个入口。
+`--symbol` 为 ELF 中定义的函数全名。存在多个非 main 函数时另给 `--function-id` 选择对应的 MIR 项。
+只有这两项的字节进入证明。名称与编号的选择由调用者负责，不证明该函数从入口可达。
+`--case checked` 另行验证整程序的实际调用路径。
+
+```sh
+fixture=tests/arm64_elf/selector
+rattle build --crate-name arm64_clamp "${opts[@]}" --output "$out/clamp" \
+    --antt "Lib.antt=$fixture/proofs/Lib.antt" "arm64_clamp=$fixture/src/main.rt"
+rattle verdict --mir --crate-name arm64_clamp "${opts[@]}" --output "$out/clamp.mir" "$out/clamp.typed"
+python3 tests/arm64_elf/machine.py --case selector --symbol arm64_clamp::clamp \
+    --elf "$out/clamp" --checked-mir "$out/clamp.mir" --negative --report "$out/clamp.json"
+```
+
+定理量化满足 `Stack`、`Arguments` 和 `live` 的输入。前两项描述对齐、栈空间和传参。
+`live` 要求实际执行的路径上读取的局部变量已经初始化且类型匹配，严格加减不溢出。
+通用入口单独使用时不保证这些前提可满足。下文的 `minimum` 与 `gap` 还消除了对应的
+输入前提，对两个任意 u64 参数证明返回值。循环另由 `--case loop` 检查。
+
 ## 带度量的循环
 
 [Iteration](semantics/src/Iteration.antt) 展开原版 `run_statement` 中的 `iterate`。

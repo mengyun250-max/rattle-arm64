@@ -1,0 +1,85 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ◌/◌, ℕ, ◌+◌
+from native.Bool use eqb, ltb
+from native.List use get_elem?
+from std.Bool use Bool, true, cond, ◌&&◌
+from std.List use List
+from std.Logic use ◌≢◌
+from std.Option use some
+from std.Path use refl, ap, ◌≡◌
+use RattleLanguage.Syntax as S
+from RattleLanguage.Syntax use Ty
+from A64.Machine use Map
+from A64Lower.Homes use Kind
+from A64Lower.Registers use Rax, R15, number
+from A64Semantics.Exit use general
+from A64Semantics.WordSlot use delay, load_word
+from A64Semantics.Operands use next_pc
+use A64Semantics.Copy as M
+from A64Semantics.Homes use Widths
+
+from A64Lower.ArithImm use amount
+from A64Semantics.Instruction use Operation, legal, places
+use A64Semantics.Instruction as D
+from A64Semantics.VerifyCode use both, word_at, fetched, code_at, placed_at, fits, at_home
+from A64Semantics.OperandsAt use is_word, pick_word, save_at, saving
+
+abbrev pub wide : Widths
+wide _ = true
+
+abbrev pub copy_to : ℕ → ℕ → M.Copy
+copy_to d a = record { src = a; dst = d; read_mask = 8192; write_mask = 8192 }
+
+abbrev pub copy_at : List Kind → Map → ℕ → List Ty → ℕ → ℕ → Bool
+copy_at xs m pc ts d a =
+    fits xs a && (is_word (get_elem? ts d) &&
+        (code_at m pc (load_word xs a 6 8192) &&
+         save_at xs m (next_pc pc (delay xs a 6 8192)) d))
+
+pub copied_at : (xs : List Kind) (m : Map) (pc : ℕ) (ts : List Ty) (d a : ℕ) →
+    let p = copy_to d a in
+    copy_at xs m pc ts d a ≡ true →
+    M.valid xs p × M.layout xs p m pc × (get_elem? ts d ≡ some (S.int S.u64))
+copied_at xs m pc ts d a h =
+    let i = both h in
+    let j = both i.1 in
+    let k = both j.1 in
+    let z = saving xs m (next_pc pc (delay xs a 6 8192)) d k.1 in
+    ((at_home xs a i.0, z.0), (placed_at m pc (load_word xs a 6 8192) k.0, z.1),
+     pick_word (get_elem? ts d) j.0)
+
+abbrev pub field : ℕ → ℕ
+field x = cond (ltb x 4096) x (4096 + x / 4096)
+
+abbrev pub unary : Bool → Bool → ℕ → ℕ → ℕ → Operation
+unary strict sub d a imm = record {
+    src = a; dst = d; reg = Rax; imm = field imm; precise = strict;
+    subtract = sub; flags = true; read_mask = 8192; write_mask = 8192
+}
+
+abbrev pub unary_at : List Kind → Map → ℕ → List Ty → Bool → Bool → ℕ → ℕ → ℕ → Bool
+unary_at xs m pc ts strict sub d a imm =
+    let p = unary strict sub d a imm in
+    ltb p.imm 8192 && (eqb (amount p.imm) imm &&
+    (fits xs a && (is_word (get_elem? ts d) && (code_at m pc (D.before wide xs p) &&
+    (word_at m (D.enter_at wide xs p pc) (D.instr wide xs p) &&
+     save_at xs m (D.write_at wide xs p pc) d)))))
+
+pub one : (xs : List Kind) (m : Map) (pc : ℕ) (ts : List Ty)
+    (strict sub : Bool) (d a imm : ℕ) →
+    let p = unary strict sub d a imm in
+    unary_at xs m pc ts strict sub d a imm ≡ true →
+    legal wide xs p ts × places wide xs p m pc × (amount p.imm ≡ imm)
+one xs m pc ts strict sub d a imm ok =
+    let p = unary strict sub d a imm in
+    let i = both ok in
+    let j = both i.1 in
+    let k = both j.1 in
+    let l = both k.1 in
+    let q = both l.1 in
+    let v = both q.1 in
+    let z = saving xs m (D.write_at wide xs p pc) d v.1 in
+    let diff : Rax ≢ R15 = λ e. let impossible : 6 ≡ 27 = ap number e in omega in
+    ((at_home xs a k.0, z.0, general, diff, (grind_qf i.0), refl, pick_word (get_elem? ts d) l.0),
+     (placed_at m pc (D.before wide xs p) q.0,
+      fetched m (D.enter_at wide xs p pc) (D.instr wide xs p) v.0, z.1), grind_qf j.0)

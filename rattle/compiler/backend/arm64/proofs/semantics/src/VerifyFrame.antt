@@ -1,0 +1,97 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌%◌, ◌<◌, ◌≤◌
+from native.Bool use ltb, leb
+from std.Bool use Bool, true, false, ◌&&◌
+from std.List use List
+from std.Logic use ◌⊎◌, inl, inr
+from std.Path use ◌≡◌
+from A64.Word use W, wrap
+from A64.Machine use State, Map
+from A64Lower.Homes use Kind, footprint
+from A64Lower.Registers use Rax
+from A64Lower.Spill use Fits, plan
+from A64Lower.Slots use Room
+from A64Semantics.Operands use next_pc
+from A64Lower.StoreFile use header
+
+from A64.Word use H
+from A64Lower.Homes use size, maximum
+use A64Lower.Prepare as Pre
+from A64Lower.FramePair use Header
+from A64Lower.StackFunction use BodyPC
+from A64Semantics.Argument use mov
+from A64Semantics.Arguments use cost, placed, enough
+from A64Semantics.Entry use Start
+from A64Semantics.VerifyCode use both, word_at, fetched, code_at, placed_at, fits, at_home
+use A64Lower.OpenFrame as Open
+
+-- Recover and validate the baseline argument moves rather than supplying
+-- an At proof per instruction. The index is the physical AAPCS64 lane.
+abbrev pub arguments : Map → ℕ → List Kind → ℕ → Bool
+arguments m pc xs zero = ltb pc W
+arguments m pc xs (suc i) =
+    let site = next_pc pc (cost xs i) in
+    arguments m pc xs i && (fits xs i && (word_at m site (mov i) &&
+        code_at m (wrap (site + 4)) (plan xs i 0 false Rax 8192)))
+
+pub room_for : (xs : List Kind) (i : ℕ) →
+    enough xs i → Fits xs i 0 8192 → enough xs (suc i)
+room_for xs i before last j bound =
+    let cases : (j < i) ⊎ (j ≡ i) = omega in
+    elim cases [
+        inl h ↦ before j h
+      | inr e ↦ rw e last
+    ]
+
+pub args : (m : Map) (pc : ℕ) (xs : List Kind) (i : ℕ) → arguments m pc xs i ≡ true →
+    enough xs i × placed m pc xs i
+args m pc xs zero h = ((λ j lt. grind_qf), grind_qf)
+args m pc xs (suc i) h =
+    let a = both h in
+    let b = both a.1 in
+    let c = both b.1 in
+    let rest = args m pc xs i a.0 in
+    let site = next_pc pc (cost xs i) in
+    (room_for xs i rest.0 (at_home xs i b.0),
+     (rest.1, (fetched m site (mov i) c.0,
+        placed_at m (wrap (site + 4)) (plan xs i 0 false Rax 8192) c.1)))
+
+abbrev pub check_frame : Map → ℕ → ℕ → List Kind → ℕ → Bool
+check_frame m pc n xs k =
+    let g = Open.after pc n 8192 in
+    word_at m pc 0xa9bf7bfd && (word_at m (wrap (pc + 4)) 0x910003fd &&
+    (code_at m (wrap (pc + 8)) (Pre.code n 8192) && (word_at m g 0xeb1b00df &&
+    (word_at m (wrap (g + 4)) 0x5400004a && (word_at m (wrap (g + 12)) 0x910000df &&
+    (leb k 6 && arguments m (BodyPC pc n 8192) xs k))))))
+
+pub entry : (m : Map) (s : State) (fp n : ℕ) (xs : List Kind) (k : ℕ) →
+    Header m fp → s.sp ≡ fp + 16 → Room m fp n xs → s.r 27 + n ≤ fp →
+    check_frame m s.pc n xs k ≡ true → Start m s fp n 8192 xs k
+entry m s fp n xs k header sp room guard checked =
+    let pc = s.pc in
+    let g = Open.after pc n 8192 in
+    let a = both checked in
+    let b = both a.1 in
+    let c = both b.1 in
+    let d = both c.1 in
+    let e = both d.1 in
+    let f = both e.1 in
+    let j = both f.1 in
+    let p = args m (BodyPC pc n 8192) xs k j.1 in
+    (header, sp, room, guard, (λ z. grind_qf),
+     (fetched m pc _ a.0, fetched m (wrap (pc + 4)) _ b.0,
+      placed_at m (wrap (pc + 8)) (Pre.code n 8192) c.0),
+     (fetched m g _ d.0, fetched m (wrap (g + 4)) _ e.0),
+     fetched m (wrap (g + 12)) _ f.0, (grind_qf j.0), p.0, p.1)
+
+-- The stack bound quantifies over the complete function, not a fixed
+-- number of locals. The two conditions on n are needed for immediate
+-- materialization and for disjoint header access.
+pub automatic : (m : Map) (s : State) (fp : ℕ) (xs : List Kind) (k : ℕ) →
+    let n = footprint xs in
+    s.sp ≡ fp + 16 → fp % 16 ≡ 0 → m.low + n ≤ fp → fp + 16 ≤ m.high →
+    fp + 16 < H → n ≤ maximum → s.r 27 + n ≤ fp →
+    check_frame m s.pc n xs k ≡ true → Start m s fp n 8192 xs k
+automatic m s fp xs k sp aligned lo hi low_addr size guard ok =
+    entry m s fp (footprint xs) xs k
+        (aligned, omega, hi, low_addr) sp (aligned, omega, omega, size, lo, hi, omega) guard ok

@@ -1,0 +1,68 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌%◌
+from native.Bool use eqb, ltb, leb
+from std.Bool use Bool, true, ◌&&◌
+from std.List use List
+from std.Path use refl, ◌≡◌
+from A64.Word use W, wrap
+from A64.Machine use Map
+from A64.MovePlan use At, Placed, count
+from A64Lower.Homes use Kind
+from A64Lower.Spill use Fits
+from A64Semantics.Operands use next_pc
+
+from A64.MovePlan use Code, Empty, More
+from A64Lower.Homes use width
+from A64Lower.CloseFrame use Tail
+from A64Semantics.Exit use ResultCode, EndAt
+
+-- Decidable predicates for a candidate's *actual* code and frame.
+-- Every true answer is reflected back to the propositions used by the
+-- instruction proofs. The invalid mask 8192 requests a non-mask plan.
+pub both : {a b : Bool} → (a && b) ≡ true → (a ≡ true) × (b ≡ true)
+both h = (grind_qf, grind_qf)
+
+abbrev pub word_at : Map → ℕ → ℕ → Bool
+word_at m pc w = eqb (pc % 4) 0 && leb m.base pc && leb (pc + 4) W && eqb (m.image (pc - m.base)) w
+
+pub fetched : (m : Map) (pc w : ℕ) → word_at m pc w ≡ true → At m pc w
+fetched m pc w h = (grind_qf, grind_qf, grind_qf, grind_qf)
+
+abbrev pub code_at : Map → ℕ → Code → Bool
+code_at m pc Empty = ltb pc W
+code_at m pc (More p w) = code_at m pc p && word_at m (next_pc pc (count p)) w
+
+pub placed_at : (m : Map) (pc : ℕ) (p : Code) → code_at m pc p ≡ true → Placed m pc p
+placed_at m pc Empty h = grind_qf
+placed_at m pc (More p w) h =
+    let a = both h in
+    (placed_at m pc p a.0, fetched m (next_pc pc (count p)) w a.1)
+
+abbrev pub fits : List Kind → ℕ → Bool
+fits xs i = leb 8 (width xs i)
+
+pub at_home : (xs : List Kind) (i : ℕ) → fits xs i ≡ true → Fits xs i 0 8192
+at_home xs i h = ((refl, grind_qf), λ z. grind_qf)
+
+abbrev pub finish : Map → ℕ → Bool
+finish m pc = word_at m pc 0x910003bf &&
+    (word_at m (wrap (pc + 4)) 0xa8c17bfd && word_at m (wrap (pc + 8)) 0xd65f03c0)
+
+pub tail : (m : Map) (pc : ℕ) → finish m pc ≡ true → Tail m pc
+tail m pc h =
+    let a = both h in
+    let b = both a.1 in
+    (fetched m pc _ a.0, fetched m (wrap (pc + 4)) _ b.0, fetched m (wrap (pc + 8)) _ b.1)
+
+abbrev pub check_return : Map → ℕ → List Kind → ℕ → Bool
+check_return m pc xs i =
+    let p = ResultCode xs i 8192 in
+    fits xs i && (code_at m pc p && finish m (next_pc pc (count p)))
+
+pub at_end : (m : Map) (pc : ℕ) (xs : List Kind) (i : ℕ) →
+    check_return m pc xs i ≡ true → Fits xs i 0 8192 × EndAt m pc xs i 8192
+at_end m pc xs i h =
+    let p = ResultCode xs i 8192 in
+    let a = both h in
+    let b = both a.1 in
+    (at_home xs i a.0, (placed_at m pc p b.0, tail m (next_pc pc (count p)) b.1))

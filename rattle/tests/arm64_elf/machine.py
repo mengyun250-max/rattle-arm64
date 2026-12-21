@@ -224,7 +224,7 @@ def words(elf, case):
             for i in range(0, n, 4):
                 result[a + i] = region[i:i + 4]
         return Image(len(elf), result)
-    if case.name in ("startup", "constants", "syscalls", "adapters") or case.name in SCALARS:
+    if case.name in ("startup", "constants", "syscalls", "adapters", "selector") or case.name in SCALARS:
         return Image(len(elf), result)
     # Extract every Elf64_Rela consumed by _start, including its type.
     count, data_at, span = {"contract": (1, 0x18000, 16), "minimum": (2, 0x18000, 32),
@@ -517,32 +517,47 @@ SCALARS = {
 }
 
 
-def verify_integer(name, elf_path, mir_path, work, report, negative):
+def verify_integer(name, elf_path, mir_path, work, report, negative, symbol=None, function_id=None):
     """Specialize the unbounded integer theorem to two independently read byte sequences."""
     from certificate import decode_mir, list_of
     if report and report.exists() and any(p.samefile(report) for p in (elf_path, mir_path)):
         raise ValueError("report must not overwrite either input")
-    spec = SCALARS[name]
-    label, size, entry = spec.label, spec.size, spec.entry
-    folder, encoded, scope = spec.folder, spec.encoded, spec.scope
     elf, mir = elf_path.read_bytes(), mir_path.read_bytes()
     _, main, crates = decode_mir(mir)
-    if len(crates) != 1 or crates[0][1] or len(crates[0][0]) != 2:
-        raise ValueError("expected precisely one scalar function and its main")
-    [(ident, payload)] = [(ident, raw) for ident, raw in crates[0][0] if ident != main]
-    named = [(addr, size) for symbol, addr, size in function_symbols(elf) if symbol == label]
-    if named != [(0xc000, size)] or len(payload) != encoded:
-        raise ValueError("unexpected scalar function shape")
+    spec = SCALARS.get(name)
+    if spec:
+        if len(crates) != 1 or crates[0][1] or len(crates[0][0]) != 2:
+            raise ValueError("expected precisely one scalar function and its main")
+        label, entry, folder, scope = spec.label, spec.entry, spec.folder, spec.scope
+    else:
+        if not symbol or len(elf) < 64:
+            raise ValueError("selector needs an ELF symbol and a valid ELF64 header")
+        entry, = struct.unpack_from("<Q", elf, 24)
+        label, folder = symbol, "selector"
+        scope = "automatic MIR and ELF correspondence under Stack, Arguments and live premises"
+    # Neither user-supplied strings nor symbol names enter the AnTT source.
+    candidates = [(i, body) for funcs, _ in crates for i, body in funcs
+                  if (i != main if function_id is None else i == function_id)]
+    if len(candidates) != 1:
+        raise ValueError("expected one MIR function; choose a unique --function-id")
+    ident, payload = candidates[0]
+    named = [(addr, size) for sym, addr, size in function_symbols(elf) if sym == label]
+    if len(named) != 1:
+        raise ValueError("expected exactly one defined ELF function with the selected name")
     start, span = named[0]
+    if start % 4 or span % 4 or not span or start + span > len(elf):
+        raise ValueError("invalid function extent")
+    if spec and (start != 0xc000 or span != spec.size or len(payload) != spec.encoded):
+        raise ValueError("unexpected scalar function shape")
     case = Case(name, label.split("::")[0], entry, ((start, start + span),), (), "")
     rx = words(elf, case).words
     data = [int.from_bytes(rx[pc], "little") for pc in range(start, start + span, 4)]
     if elf[start:start+span] != b"".join(rx[p] for p in range(start, start + span, 4)):
         raise ValueError("unexpected scalar function file mapping")
-    root = PROJECT / "validation"
+    root = PROJECT / "replay"
     cfg = json.loads((root / "antt-project.json").read_text(encoding="utf-8"))
     cfg["name"] = "A64Candidate"
-    cfg["mounts"].update(A64Check=".", A64Lower="../lowering", A64Semantics="../semantics")
+    cfg["mounts"].update(A64Replay=".", A64Lower="../lowering", A64Semantics="../semantics")
     cfg["mounts"] = {k: str((root / v).resolve()) for k, v in cfg["mounts"].items()}
     (work / "antt-project.json").write_text(json.dumps(cfg), encoding="utf-8")
     src = work / "src"
@@ -554,27 +569,36 @@ def verify_integer(name, elf_path, mir_path, work, report, negative):
         for i, op in reversed(list(enumerate(code))):
             expression = f"cond (eqb a {i * 4}) 0x{op:08x}\n    ({expression})"
         source = template.replace("@WORDS@", expression).replace("@MIR@", list_of(map(str, body)))
-        (src / "Lib.antt").write_text(source, encoding="utf-8")
+        (src / "Lib.antt").write_text(source.replace("@PC@", hex(start)), encoding="utf-8")
 
     bind(data, payload)
-    result = check_tree(src, {"A64Candidate": {"exact", "start", "place", "all_inputs"}},
-                        ("nat", "char", "string"))
+    needed = {"exact", "place", "all_inputs"}
+    if spec:
+        needed.add("start")
+    if name in ("branches", "distance"):
+        needed.update({"ready", "computed", "unconditionally"})
+    result = check_tree(src, {"A64Candidate": needed}, ("nat", "char", "string"))
     result["instance"] = {"symbol": label, "id": ident, "address": start, "words": data,
                           "elf_sha256": hashlib.sha256(elf).hexdigest(),
                           "mir_sha256": hashlib.sha256(mir).hexdigest()}
     if negative:
         changed = data.copy()
-        index, mask, word_label = spec.word
+        index, mask, word_label = spec.word if spec else (0, 1, "elf_wrong_frame")
         changed[index] ^= mask
         bind(changed, payload)
         bad = expect_mismatch(src, "A64Candidate")
         modified = bytearray(payload)
-        index, mask, byte_label = spec.byte
-        modified[index] ^= mask
+        if spec:
+            index, mask, byte_label = spec.byte
+            modified[index] ^= mask
+        else:
+            byte_label = "mir_trailing_byte"
+            modified.append(0)
         bind(data, modified)
         source = expect_mismatch(src, "A64Candidate")
-        if bad != ["place"] or source != ["exact"]:
-            raise ValueError("unexpected rejection in scalar function proof")
+        source_check = "place" if name in ("branches", "distance") else "exact"
+        if "place" not in bad or source_check not in source:
+            raise ValueError(f"unexpected rejection in scalar function proof: {bad} {source}")
         result["negative"] = {word_label: bad, byte_label: source}
     if report:
         publish(report, result)
@@ -609,6 +633,19 @@ SEMANTICS_REQUIRED = {
     "A64Semantics.Execute": {"copy_word", "check"},
     "A64Semantics.RegisterMath": {"exact", "run_pair", "realize"},
     "A64Semantics.Distance": {"arms", "realize"},
+    "A64Semantics.VerifyCode": {"fetched", "placed_at", "at_end"},
+    "A64Semantics.VerifyFrame": {"args", "automatic"},
+    "A64Semantics.Direct": {"located_at", "addressable", "disjoint"},
+    "A64Semantics.OperandsAt": {"loads", "binary"},
+    "A64Semantics.OneAt": {"copied_at", "one"},
+    "A64Semantics.TestAt": {"checked", "immediate_ok"},
+    "A64Semantics.RouteAt": {"direct", "forked", "forward_arm"},
+    "A64Semantics.Line": {"realize"},
+    "A64Semantics.Plan": {"verify", "Ready"},
+    "A64Semantics.PlanSound": {"realize"},
+    "A64Semantics.Select": {"select"},
+    "A64Semantics.SelectBody": {"choose"},
+    "A64Semantics.Selector": {"accepts", "accepted", "preserve"},
     "A64Semantics.Order": {"meaning", "flags"},
 }
 
@@ -1493,13 +1530,15 @@ def verify(inputs, work, report=None, negative=False, mir_dir=None, crate_dir=No
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--case", choices=[*CASES, "checked", *SCALARS, "semantics", "lowering", "startup", "boot", "literal", "selection", "constants", "syscalls", "adapters", "buffers", "contracts", "all"], default="contract",
+    parser.add_argument("--case", choices=[*CASES, "checked", "selector", *SCALARS, "semantics", "lowering", "startup", "boot", "literal", "selection", "constants", "syscalls", "adapters", "buffers", "contracts", "all"], default="contract",
                         help="replay checked builds, check allocation and stack lowering, an ELF, startup, entry to main, literal, selection, constant loads, syscall wrappers, compatibility adapters, buffer conversions, both contracts, or all three main examples")
     inputs_group = parser.add_mutually_exclusive_group()
     inputs_group.add_argument("--elf", type=Path, help="read this already built PIE, never execute it")
     inputs_group.add_argument("--elf-dir", type=Path, help="read PIEs named contract, minimum, wide")
     inputs_group.add_argument("--sdk", type=Path, help="build from the ARM64 SDK (bin/rattle and lib/)")
     parser.add_argument("--literal-mir", type=Path, help="verdict --mir file for --case literal --elf PIE")
+    parser.add_argument("--symbol", help="exact defined ELF function name for --case selector")
+    parser.add_argument("--function-id", type=lambda x: int(x, 0), help="verdict MIR item ID for --case selector")
     parser.add_argument("--checked-mir", type=Path, help="verdict --mir of this checked executable")
     parser.add_argument("--certificate", type=Path, help="also demand a byte-identical compiler certificate")
     parser.add_argument("--selection-mir", type=Path, help="verdict --mir file for --case selection --elf PIE")
@@ -1534,11 +1573,14 @@ def main():
         parser.error("--elf requires a single case")
     if args.selection_mir and args.case != "selection":
         parser.error("--selection-mir requires --case selection")
-    if args.case in SCALARS:
+    if (args.symbol is not None or args.function_id is not None) and args.case != "selector":
+        parser.error("--symbol and --function-id require --case selector")
+    if args.case in SCALARS or args.case == "selector":
         if not args.elf or not args.checked_mir or args.certificate or args.literal_mir:
             parser.error(f"--case {args.case} needs --elf and --checked-mir")
         with tempfile.TemporaryDirectory() as tmp:
-            verify_integer(args.case, args.elf, args.checked_mir, Path(tmp), args.report, args.negative)
+            verify_integer(args.case, args.elf, args.checked_mir, Path(tmp), args.report, args.negative,
+                           args.symbol, args.function_id)
         return
     if args.case == "checked":
         if not args.elf or not args.checked_mir or args.literal_mir:

@@ -1,0 +1,124 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌%◌, ◌<◌, ◌≤◌
+from native.List use get_elem?
+from std.Bool use Bool, true, false, ◌&&◌
+from std.List use List
+from std.Option use some, some-injective
+from std.Path use ◌≡◌
+use RattleLanguage.Syntax as S
+from RattleLanguage.Syntax use Body, local_types
+from RattleLanguage.Value use Value
+from RattleDenotation.Context use Context
+from RattleDenotation.Expressions use Locals
+from A64.Machine use State, Map
+from A64Lower.Homes use Kind, footprint
+from A64Lower.Spill use plan
+from A64Semantics.Binary use integer, typed
+from std.Option use none
+from A64Semantics.Representation use word
+
+from A64.Word use H
+from A64Lower.Homes use maximum
+from A64Semantics.Entry use Supplied, begins
+from A64Semantics.Whole use Returns, function
+from std.Option use Option
+use native.List as L
+from RattleDenotation.Context use have_types
+from A64Semantics.VerifyCode use both, check_return, at_end
+from A64Semantics.Direct use simple, homes
+use A64Semantics.VerifyFrame as Frame
+from A64Semantics.OperandsAt use is_word, pick_word
+from A64Semantics.OneAt use wide
+use A64Semantics.Line as N
+from A64Semantics.Plan use Plan, source_of, end, evaluate_plan, Ready, verify
+use A64Semantics.PlanSound as Sound
+from A64Semantics.SelectBody use Selected, choose
+
+-- All code-side evidence is computed from the original syntax, the
+-- entry address and the candidate's file image. No liveness or output
+-- assumptions are hidden in this static check.
+abbrev pub slots_of : S.Function → List Kind
+slots_of fn = homes (local_types fn)
+
+abbrev pub size_of : S.Function → ℕ
+size_of fn = footprint (slots_of fn)
+
+abbrev pub start_at : S.Function → ℕ → ℕ
+start_at fn pc = begins pc (size_of fn) 8192 (slots_of fn) (L.length fn.parameters)
+
+abbrev pub finish_at : S.Function → ℕ → Plan → ℕ
+finish_at fn pc p = end (slots_of fn) (start_at fn pc) p
+
+abbrev pub validate : (fn : S.Function) → Map → ℕ → Option (Selected fn.body) → Bool
+validate fn m pc none = false
+validate fn m pc (some a) =
+    let ts = local_types fn in
+    let xs = slots_of fn in
+    simple ts && (is_word (some fn.result) &&
+    (Frame.check_frame m pc (size_of fn) xs (L.length fn.parameters) &&
+    (verify xs m (start_at fn pc) ts a.0 &&
+    check_return m (finish_at fn pc a.0) xs a.1)))
+
+abbrev pub accepts : S.Function → Map → ℕ → Bool
+accepts fn m pc = validate fn m pc (choose fn.body)
+
+abbrev pub live : {b : Body} → Option (Selected b) → Locals → Type 0
+live none l = false ≡ true
+live (some a) l = Ready a.0 l × N.Word (evaluate_plan a.0 l) a.1
+
+abbrev pub output : {b : Body} → Option (Selected b) → Locals → ℕ
+output none l = 0
+output (some a) l = N.value (evaluate_plan a.0 l) a.1
+
+abbrev pub answer : S.Function → List Value → ℕ
+answer fn args = output (choose fn.body) (get_elem? args)
+
+abbrev pub Stack : S.Function → Map → State → ℕ → Type 0
+Stack fn m s fp =
+    let n = size_of fn in
+    (s.sp ≡ fp + 16) × (fp % 16 ≡ 0) × (m.low + n ≤ fp) × (fp + 16 ≤ m.high) ×
+    (fp + 16 < H) × (n ≤ maximum) × (s.r 27 + n ≤ fp)
+
+abbrev pub Arguments : Context → S.Function → List Value → State → Type 0
+Arguments ctx fn args s =
+    (L.length args ≡ L.length fn.parameters) × (have_types ctx args fn.parameters ≡ true) ×
+    Supplied s.r wide args
+
+pub accepted : (ctx : Context) (fn : S.Function) (args : List Value)
+    (m : Map) (s : State) (fp : ℕ) (a : Option (Selected fn.body)) →
+    let l = get_elem? args in
+    let x = output a l in
+    validate fn m s.pc a ≡ true → Stack fn m s fp → Arguments ctx fn args s →
+    live a l → Returns ctx fn args (integer true x) x m s
+accepted ctx fn args m s fp none ok stack given ready = grind_qf
+accepted ctx fn args m s fp (some plan) ok stack given ready =
+    let ts = local_types fn in
+    let xs = slots_of fn in
+    let n = size_of fn in
+    let p = plan.0 in
+    let i = plan.1 in
+    let start = start_at fn s.pc in
+    let last = finish_at fn s.pc p in
+    let a = both (both ok).1 in
+    let b = both a.1 in
+    let c = both b.1 in
+    let ret = at_end m last xs i c.1 in
+    let enter = Frame.automatic m s fp xs (L.length fn.parameters)
+        stack.0 stack.1 stack.2 stack.3 stack.4 stack.5 stack.6 b.0 in
+    let l = get_elem? args in
+    let r = evaluate_plan p l in
+    let x = N.value r i in
+    let process = Sound.realize ctx ts m fp n xs start p l c.0 ready.0 in
+    let ty = some-injective _ _ (pick_word (some fn.result) a.0) in
+    function ctx fn args m s wide xs fp n 8192 (source_of xs p) r last i 8192
+        (integer true x) x (rw given.0 enter) given.2 (rw given.0 process)
+        ret.0 ret.1 (given.1, plan.2 xs, ready.1.1, rw ty (typed ctx true x ready.1.0))
+        (word true x ready.1.0)
+
+pub preserve : (ctx : Context) (fn : S.Function) (args : List Value)
+    (m : Map) (s : State) (fp : ℕ) →
+    let x = answer fn args in
+    accepts fn m s.pc ≡ true → Stack fn m s fp → Arguments ctx fn args s →
+    live (choose fn.body) (get_elem? args) →
+    Returns ctx fn args (integer true x) x m s
+preserve ctx fn args m s fp = accepted ctx fn args m s fp (choose fn.body)

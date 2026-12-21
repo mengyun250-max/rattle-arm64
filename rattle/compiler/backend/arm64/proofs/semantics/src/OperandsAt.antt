@@ -1,0 +1,100 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ
+from native.List use get_elem?
+from std.Bool use Bool, true, false, ◌&&◌
+from std.List use List
+from std.Option use some
+from std.Path use refl, ◌≡◌
+use RattleLanguage.Syntax as S
+from RattleLanguage.Syntax use Ty
+from A64.Word use little
+from A64.Machine use Map
+from A64.MovePlan use Placed
+from A64Lower.Homes use Kind
+from A64Lower.Spill use Fits
+from A64Semantics.WordSlot use load_word, write_word
+from A64Semantics.Operands use Pair, next_pc, reads, slots
+use A64Semantics.Operands as P
+
+from A64Lower.RegisterOp use arith
+use A64Semantics.RegisterMath as R
+from std.Option use Option
+from A64Semantics.VerifyCode use both, word_at, fetched, code_at, placed_at, fits, at_home
+
+-- Selection and allocation for two-register operations in the baseline.
+-- The packed MIR chooses source homes. x6 holds the left operand and
+-- result, x17 the right. This discipline allows local destinations to
+-- overwrite either operand without changing the read order.
+abbrev pub pair : ℕ → ℕ → Pair
+pair a b = record { lhs = a; rhs = b; left_mask = 8192; right_mask = 8192 }
+
+abbrev pub two : List Kind → Map → ℕ → ℕ → ℕ → Bool
+two xs m pc a b =
+    let p = pair a b in
+    fits xs a && (fits xs b &&
+    (code_at m pc (load_word xs a 6 8192) &&
+     code_at m (next_pc pc (P.left xs p)) (load_word xs b 17 8192)))
+
+pub loads : (xs : List Kind) (m : Map) (pc a b : ℕ) →
+    let p = pair a b in
+    two xs m pc a b ≡ true → slots xs p × P.code xs p m pc
+loads xs m pc a b ok =
+    let i = both ok in
+    let j = both i.1 in
+    let k = both j.1 in
+    ((at_home xs a i.0, at_home xs b j.0),
+     (placed_at m pc (load_word xs a 6 8192) k.0,
+      placed_at m (next_pc pc (P.left xs (pair a b))) (load_word xs b 17 8192) k.1))
+
+abbrev pub is_word : Option Ty → Bool
+is_word (some (S.int S.u64)) = true
+is_word _ = false
+
+abbrev pub is_bool : Option Ty → Bool
+is_bool (some S.bool) = true
+is_bool _ = false
+
+pub pick_word : (o : Option Ty) → is_word o ≡ true → o ≡ some (S.int S.u64)
+pick_word (some (S.int S.u64)) h = refl
+pick_word _ h = grind_qf
+
+pub pick_bool : (o : Option Ty) → is_bool o ≡ true → o ≡ some S.bool
+pick_bool (some S.bool) h = refl
+pick_bool _ h = grind_qf
+
+abbrev pub save_at : List Kind → Map → ℕ → ℕ → Bool
+save_at xs m pc d = fits xs d && code_at m pc (write_word xs d 8192)
+
+pub saving : (xs : List Kind) (m : Map) (pc d : ℕ) → save_at xs m pc d ≡ true →
+    Fits xs d 0 8192 × Placed m pc (write_word xs d 8192)
+saving xs m pc d h =
+    let ok = both h in
+    (at_home xs d ok.0, placed_at m pc (write_word xs d 8192) ok.1)
+
+abbrev pub calculate : Bool → Bool → ℕ → ℕ → ℕ → R.Calc
+calculate strict sub d a b = record {
+    pair = pair a b; dest = d; mask = 8192; precise = strict; sub = sub; flags = true
+}
+
+abbrev pub binary_at : List Kind → Map → ℕ → List Ty → Bool → Bool → ℕ → ℕ → ℕ → Bool
+binary_at xs m pc ts strict sub d a b =
+    let p = calculate strict sub d a b in
+    two xs m pc a b && (is_word (get_elem? ts d) &&
+    (word_at m (next_pc pc (reads xs p.pair)) (little (arith sub true 6 6 17)) &&
+     save_at xs m (next_pc pc (R.before xs p)) d))
+
+pub binary : (xs : List Kind) (m : Map) (pc : ℕ) (ts : List Ty)
+    (strict sub : Bool) (d a b : ℕ) →
+    let p = calculate strict sub d a b in
+    binary_at xs m pc ts strict sub d a b ≡ true →
+    R.fits xs p × R.layout xs p m pc × (get_elem? ts d ≡ some (S.int S.u64))
+binary xs m pc ts strict sub d a b h =
+    let p = calculate strict sub d a b in
+    let i = both h in
+    let j = both i.1 in
+    let k = both j.1 in
+    let x = loads xs m pc a b i.0 in
+    let z = saving xs m (next_pc pc (R.before xs p)) d k.1 in
+    ((x.0, z.0),
+     (x.1, fetched m (next_pc pc (reads xs p.pair)) _ k.0, z.1),
+     pick_word (get_elem? ts d) j.0)

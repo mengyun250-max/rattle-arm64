@@ -1,0 +1,102 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌
+from native.Bool use ltb
+from native.List use get_elem?
+from std.Bool use Bool, true, ◌&&◌
+from std.List use List
+from std.Option use some
+from std.Path use ◌≡◌
+use RattleLanguage.Syntax as S
+from RattleLanguage.Syntax use Ty
+from A64.Word use wrap, little
+from A64.Machine use Map
+from A64Lower.Homes use Kind
+from A64Semantics.Order use Test, condition
+from A64Semantics.WordSlot use load_word
+from A64Semantics.Operands use next_pc, reads
+from A64Semantics.TestOperation use Check, valid_slots
+use A64Semantics.TestOperation as C
+
+from A64.CompareImmediate use compare as sub_imm
+use A64Lower.Boolean as BoolCode
+from A64Lower.RegisterOp use arith
+use A64Semantics.CompareImmediate as J
+from A64Semantics.VerifyCode use both, word_at, fetched, code_at, placed_at, fits, at_home
+from A64Lower.SetCondition use cset
+from A64Lower.LowByte use insert, extract
+from A64Semantics.OperandsAt use pair, two, loads, is_bool, pick_bool, save_at, saving
+
+abbrev pub normalize : Map → ℕ → ℕ → Bool
+normalize m pc c =
+    word_at m pc (cset 17 c) && (word_at m (wrap (pc + 4)) (insert 6 17) &&
+    word_at m (wrap (pc + 8)) (extract 6 6))
+
+pub canon : (m : Map) (pc c : ℕ) →
+    normalize m pc c ≡ true → BoolCode.code m pc c
+canon m pc c h =
+    let a = both h in
+    let b = both a.1 in
+    (fetched m pc _ a.0, fetched m (wrap (pc + 4)) _ b.0, fetched m (wrap (pc + 8)) _ b.1)
+
+abbrev pub comparing : Test → ℕ → ℕ → ℕ → Check
+comparing t d a b = record { inputs = pair a b; test = t; dest = d; mask = 8192 }
+
+abbrev pub test_at : List Kind → Map → ℕ → List Ty → Test → ℕ → ℕ → ℕ → Bool
+test_at xs m pc ts t d a b =
+    let p = comparing t d a b in
+    let mid = next_pc pc (reads xs p.inputs) in
+    two xs m pc a b && (is_bool (get_elem? ts d) &&
+    (word_at m mid (little (arith true true 31 6 17)) &&
+    (normalize m (wrap (mid + 4)) (condition t) &&
+    save_at xs m (next_pc pc (C.before xs p)) d)))
+
+pub checked : (xs : List Kind) (m : Map) (pc : ℕ) (ts : List Ty)
+    (t : Test) (d a b : ℕ) →
+    let p = comparing t d a b in
+    test_at xs m pc ts t d a b ≡ true →
+    valid_slots xs p × C.layout xs p m pc × (get_elem? ts d ≡ some S.bool)
+checked xs m pc ts t d a b h =
+    let p = comparing t d a b in
+    let mid = next_pc pc (reads xs p.inputs) in
+    let i = both h in
+    let j = both i.1 in
+    let k = both j.1 in
+    let l = both k.1 in
+    let x = loads xs m pc a b i.0 in
+    let z = saving xs m (next_pc pc (C.before xs p)) d l.1 in
+    ((x.0, z.0), (x.1, (fetched m mid _ k.0, canon m (wrap (mid + 4)) (condition t) l.0), z.1),
+     pick_bool (get_elem? ts d) j.0)
+
+abbrev pub test_i : Test → ℕ → ℕ → ℕ → J.TestI
+test_i t d a x = record {
+    src = a; dest = d; read_mask = 8192; write_mask = 8192; test = t; imm = x
+}
+
+abbrev pub immediate_at : List Kind → Map → ℕ → List Ty → Test → ℕ → ℕ → ℕ → Bool
+immediate_at xs m pc ts t d a x =
+    let p = test_i t d a x in
+    let mid = next_pc pc (J.first xs p) in
+    ltb x 4096 && (fits xs a && (is_bool (get_elem? ts d) &&
+    (code_at m pc (load_word xs a 6 8192) && (word_at m mid (little (sub_imm 6 x)) &&
+    (normalize m (wrap (mid + 4)) (condition t) &&
+    save_at xs m (next_pc pc (J.before xs p)) d)))))
+
+pub immediate_ok : (xs : List Kind) (m : Map) (pc : ℕ) (ts : List Ty)
+    (t : Test) (d a x : ℕ) →
+    let p = test_i t d a x in
+    immediate_at xs m pc ts t d a x ≡ true →
+    J.fits xs p × J.layout xs p m pc × (get_elem? ts d ≡ some S.bool)
+immediate_ok xs m pc ts t d a x h =
+    let p = test_i t d a x in
+    let mid = next_pc pc (J.first xs p) in
+    let i = both h in
+    let j = both i.1 in
+    let k = both j.1 in
+    let l = both k.1 in
+    let u = both l.1 in
+    let v = both u.1 in
+    let z = saving xs m (next_pc pc (J.before xs p)) d v.1 in
+    ((at_home xs a j.0, z.0, (grind_qf i.0)),
+     (placed_at m pc (load_word xs a 6 8192) l.0,
+      fetched m mid _ u.0, canon m (wrap (mid + 4)) (condition t) v.0, z.1),
+     pick_bool (get_elem? ts d) k.0)

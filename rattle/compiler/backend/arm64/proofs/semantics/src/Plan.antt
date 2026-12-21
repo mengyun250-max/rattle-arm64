@@ -1,0 +1,73 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.List use List
+from std.Option use some
+from std.Path use ◌≡◌
+from RattleLanguage.Syntax use Ty
+from RattleLanguage.Value use Value
+use RattleLanguage.Value as V
+from RattleDenotation.Expressions use Locals
+from A64.Machine use Map
+from A64Lower.Homes use Kind
+from A64Semantics.Order use op
+from A64Semantics.Operands use next_pc
+from A64Semantics.Composition use Fragment, seq, empty
+
+from std.Option use Option
+from A64Semantics.Line use Line
+use A64Semantics.Line as N
+from A64Semantics.Conditional use either
+from A64Semantics.RouteAt use fork, begin, check_at, jump_at
+
+-- Forward labels use the assembler's reserved two-word slot. The
+-- physical lengths of both arms are known even on a single input.
+pub data Plan : Type 0 where
+    stop : Plan
+    single : Line → Plan
+    append : Plan → Plan → Plan
+    split : (home : ℕ) (on off : Plan) → Plan
+
+abbrev pub flag : Option Value → Bool
+flag (some (V.bool b)) = b
+flag _ = false
+
+abbrev pub source_of : List Kind → Plan → Fragment
+source_of xs stop = empty
+source_of xs (single op) = N.fragment xs op
+source_of xs (append p q) = seq (source_of xs p) (source_of xs q)
+source_of xs (split i p q) = either (fork i 0) (source_of xs p) (source_of xs q)
+
+abbrev pub end : List Kind → ℕ → Plan → ℕ
+end xs pc stop = pc
+end xs pc (single op) = next_pc pc (N.length xs op)
+end xs pc (append p q) = end xs (end xs pc p) q
+end xs pc (split i p q) = end xs (next_pc (end xs (begin xs pc i) p) 1) q
+
+abbrev pub evaluate_plan : Plan → Locals → Locals
+evaluate_plan stop l = l
+evaluate_plan (single op) l = N.apply op l
+evaluate_plan (append p q) l = evaluate_plan q (evaluate_plan p l)
+evaluate_plan (split i p q) l = cond (flag (l i)) (evaluate_plan p l) (evaluate_plan q l)
+
+-- Only the chosen branch has to meet dynamic safety premises.
+abbrev pub Ready : Plan → Locals → Type 0
+Ready stop l = true ≡ true
+Ready (single op) l = N.ready op l
+Ready (append p q) l = Ready p l × Ready q (evaluate_plan p l)
+Ready (split i p q) l =
+    let b = flag (l i) in
+    (l i ≡ some (V.bool b)) × (b ≡ true → Ready p l) × (b ≡ false → Ready q l)
+
+-- Static validation, in contrast, checks both complete branches.
+abbrev pub verify : List Kind → Map → ℕ → List Ty → Plan → Bool
+verify xs m pc ts stop = true
+verify xs m pc ts (single op) = N.matches xs m pc ts op
+verify xs m pc ts (append p q) =
+    verify xs m pc ts p && verify xs m (end xs pc p) ts q
+verify xs m pc ts (split i p q) =
+    let yes = begin xs pc i in
+    let j = end xs yes p in
+    let no = next_pc j 1 in
+    check_at xs m pc i no && (verify xs m yes ts p &&
+        (jump_at m j (end xs no q) && verify xs m no ts q))

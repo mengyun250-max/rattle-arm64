@@ -1,0 +1,51 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ
+from std.List use List
+from std.Option use some
+from std.Path use refl, ap, ◌≡◌, ◌∙◌
+use RattleLanguage.Syntax as S
+from RattleLanguage.Syntax use Body, skip, ◌⨾◌, copy
+from A64Lower.Homes use Kind
+from std.Option use none
+
+from A64Semantics.Whole use full
+from std.Option use Option
+from A64Semantics.Plan use Plan, stop, append, split, source_of
+from A64Semantics.Select use select, Chosen
+
+abbrev pub Block : Body → Type 0
+Block body = (p : Plan) × ((xs : List Kind) → body ≡ source_of xs p skip)
+
+abbrev pub Cases : (i : ℕ) (p q : Body) → Option (Block p) → Option (Block q) →
+    Option (Chosen (S.cond (copy i) p q))
+Cases i p q (some a) (some b) =
+    some (split i a.0 b.0, λ xs tail. rw (a.1 xs, b.1 xs) refl)
+Cases i p q _ _ = none
+
+abbrev pub prepend : (s : S.Statement) (b : Body) →
+    Option (Chosen s) → Option (Block b) → Option (Block (s ⨾ b))
+prepend s b (some a) (some rest) =
+    some (append a.0 rest.0, λ xs. a.1 xs b ∙ ap (source_of xs a.0) (rest.1 xs))
+prepend s b _ _ = none
+
+abbrev pub collect : (b : Body) → Option (Block b)
+collect skip = some (stop, λ xs. refl)
+collect (S.seq (S.cond (copy i) p q) rest) =
+    prepend (S.cond (copy i) p q) rest (Cases i p q (collect p) (collect q)) (collect rest)
+collect (S.seq s rest) = prepend s rest (select s) (collect rest)
+
+abbrev pub Selected : Body → Type 0
+Selected body = (p : Plan) × (i : ℕ) × ((xs : List Kind) → body ≡ full (source_of xs p) i)
+
+abbrev pub continue_with : (s : S.Statement) (b : Body) →
+    Option (Chosen s) → Option (Selected b) → Option (Selected (s ⨾ b))
+continue_with s b (some a) (some rest) =
+    some (append a.0 rest.0, rest.1, λ xs. a.1 xs b ∙ ap (source_of xs a.0) (rest.2 xs))
+continue_with s b _ _ = none
+
+abbrev pub choose : (b : Body) → Option (Selected b)
+choose skip = none
+choose (S.seq (S.return (copy i)) skip) = some (stop, i, λ xs. refl)
+choose (S.seq (S.cond (copy i) p q) rest) =
+    continue_with (S.cond (copy i) p q) rest (Cases i p q (collect p) (collect q)) (choose rest)
+choose (S.seq s rest) = continue_with s rest (select s) (choose rest)

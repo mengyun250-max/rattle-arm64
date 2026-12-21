@@ -1,0 +1,74 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ
+from std.Bool use Bool, true, false, cond
+from std.List use List
+from std.Path use refl, ◌≡◌
+from RattleLanguage.Syntax use Ty
+from RattleDenotation.Context use Context
+from RattleDenotation.Expressions use Locals
+from A64.Machine use Map
+from A64Lower.Homes use Kind
+from A64Semantics.Order use op
+from A64Semantics.Operands use next_pc
+from A64Semantics.Trail use Link
+use A64Semantics.Split as B
+from A64Semantics.Composition use Realizes, sequence, empty, nothing, branch
+
+from A64Semantics.VerifyCode use both
+use A64Semantics.Line as N
+from A64Semantics.Conditional use conditional
+from A64Semantics.RouteAt use fork, forked, begin, direct, forward_arm
+from A64Semantics.Plan use Plan, stop, single, append, split, flag, source_of, end, evaluate_plan, Ready, verify
+
+mod _ (ctx : Context) (ts : List Ty) (m : Map) (fp n : ℕ) (xs : List Kind) where
+    abbrev pub Implements : ℕ → Plan → Locals → Type 0
+    Implements pc p l =
+        Realizes ctx ts (source_of xs p) l (evaluate_plan p l) m fp n xs pc (end xs pc p)
+
+    pub arm : (pc i : ℕ) (p q : Plan) (l : Locals) (b : Bool) →
+        let start = begin xs pc i in
+        let j = end xs start p in
+        let alt = next_pc j 1 in
+        (b ≡ true → Implements start p l) →
+        (b ≡ false → Implements alt q l) → Link m j (end xs alt q) →
+        Realizes ctx ts (cond b (source_of xs p) (source_of xs q)) l
+            (cond b (evaluate_plan p l) (evaluate_plan q l)) m fp n xs
+            (B.route xs (fork i alt) pc b) (end xs alt q)
+    arm pc i p q l true positive negative_case link =
+        let start = begin xs pc i in
+        let j = end xs start p in
+        let alt = next_pc j 1 in
+        let dest = end xs alt q in
+        let r = evaluate_plan p l in
+        let jump = branch ctx ts r m fp n xs j dest link in
+        let all = sequence ctx ts (source_of xs p) empty l r r m fp n xs start j dest (positive refl) jump in
+        rw (forward_arm xs pc i alt) all
+    arm pc i p q l false positive negative_case link = negative_case refl
+
+    pub realize : (pc : ℕ) (p : Plan) (l : Locals) →
+        verify xs m pc ts p ≡ true → Ready p l → Implements pc p l
+    realize pc stop l h ready = nothing ctx ts l m fp n xs pc
+    realize pc (single op) l h ready = N.realize ctx ts l m fp n xs pc op h ready
+    realize pc (append p q) l h ready =
+        let mid = end xs pc p in
+        let v = evaluate_plan p l in
+        let ok = both h in
+        let a = realize pc p l ok.0 ready.0 in
+        let b = realize mid q v ok.1 ready.1 in
+        sequence ctx ts (source_of xs p) (source_of xs q) l v (evaluate_plan q v)
+            m fp n xs pc mid (end xs mid q) a b
+    realize pc (split i p q) l h ready =
+        let start = begin xs pc i in
+        let j = end xs start p in
+        let alt = next_pc j 1 in
+        let dest = end xs alt q in
+        let a = both h in
+        let b = both a.1 in
+        let c = both b.1 in
+        let at = forked xs m pc i alt a.0 in
+        let value = flag (l i) in
+        let path = arm pc i p q l value
+            (λ positive. realize start p l b.0 (ready.1 positive))
+            (λ negative_case. realize alt q l c.1 (ready.2 negative_case)) (direct m j dest c.0) in
+        conditional ctx ts l (evaluate_plan (split i p q) l) (fork i alt)
+            (source_of xs p) (source_of xs q) value m fp n xs pc dest ready.0 at.0 at.1 path
