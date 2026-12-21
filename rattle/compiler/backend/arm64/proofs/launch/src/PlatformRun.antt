@@ -1,0 +1,81 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Machine use Bank, Brk, Fault, Map, Next, Result, State, Svc
+from A64.Script use Program, after_guard, memory
+from A64Check.Correct use byte
+from A64Check.Exit use Clean, program
+from A64Check.Finish use find
+from A64Check.Reserved use Safe
+from A64Replay.Packed use Calls, Crates, linked
+from A64Replay.Progress use Agrees
+from A64Replay.Sound use Allowed, Preserved, entry
+from A64Launch.Retag use result, state
+from A64Launch.RetagBoot use Requests, Segment, requests, segment
+from A64Launch.RetagTrace use length
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from RattleMachine.Machine use MayEnd, MayHaveTrace, returned
+from std.Bool use false, true
+from std.List use []
+from std.Path use refl, subst, ◌≡◌
+
+-- The original Clean, with the actual Android platform register.
+abbrev pub CleanAt : ℕ → State → Type 0
+CleanAt x t =
+    (t.r 8 ≡ 94) × (t.r 18 ≡ x) × (t.sp ≡ 0x3081d000) × (t.r 27 ≡ 0x3001d000) × (t.r 0 < 256)
+
+clean : (x : ℕ) (t : State) → Clean t → CleanAt x (state x t)
+clean x t h = (h.0, refl, h.2, h.3, h.4)
+
+mod _ (d id : ℕ) (crates : Crates) where
+  abbrev pub Matches : Calls → ℕ → Result → Type 0
+  Matches calls x (Next t) = MayHaveTrace (linked d calls crates) (entry id) []
+  Matches calls x (Svc k t) =
+      (k ≡ 0) × CleanAt x t × MayEnd (linked d calls crates) (entry id) (returned (byte (t.r 0))) []
+  Matches calls x (Brk k t) = false ≡ true
+  Matches calls x Fault = false ≡ true
+
+  lift : (calls : Calls) (x : ℕ) (r : Result)
+      → Agrees (linked d calls crates) (entry id) r
+      → Matches calls x (result x r)
+  lift calls x (Next t) h = h
+  lift calls x (Svc k t) h = (h.0, clean x t h.1, h.2)
+  lift calls x (Brk k t) h = h
+  lift calls x Fault h = h
+
+  mod _ (file : Bank) (size : ℕ) where
+    abbrev p : Program
+    p = program file size
+
+    abbrev m : Map
+    m = memory p 6
+
+    abbrev s : State
+    s = after_guard p
+
+    abbrev pub Launch : ℕ → ℕ → State → ℕ → Type 0
+    Launch x n t v =
+        Requests p x
+        × Segment m n x s (state x s) t
+        × CleanAt x (state x t)
+        × ((state x t).r 0 ≡ v)
+        × ((calls : Calls) (k : ℕ) → Matches calls x (find m k (Next (state x s))).1)
+
+    -- The exit state, duration and value are chosen before quantifying
+    -- over every initial x18. No further per-file obligations are needed.
+    abbrev pub Independent : ℕ → Type 0
+    Independent budget =
+        (v : ℕ) × (n : ℕ) × (t : State) × (n ≤ budget)
+        × Allowed d id crates v
+        × ((x : ℕ) → Launch x n t v)
+
+    pub all : (budget : ℕ) → Preserved d id crates file size budget → Independent budget
+    all budget h =
+        let path = h.4.1.1 in
+        let n = path.0 in
+        let t = path.1 in
+        let len = length m n budget (Next s) t path.2 path.3 in
+        let ok : Safe m n (Next s) (s.r 18) = subst (λ k. Safe m k (Next s) (s.r 18)) len h.2.6 in
+        (h.4.0, n, t, path.2, h.4.2,
+          λ x.
+            let a = segment m n x s t ok path.3 in
+            (requests p budget x h.4.1.0 h.2, a, clean x t path.4, path.5,
+              λ calls k. rw (a.2 k) (lift calls x (find m k (Next s)).1 (h.3 calls k))))

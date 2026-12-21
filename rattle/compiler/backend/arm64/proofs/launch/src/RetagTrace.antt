@@ -1,0 +1,85 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Machine use Brk, Fault, Map, Next, Result, State, Svc, fetch, iterate, run, sequence, step
+from A64.Platform use preserve
+from A64Check.Finish use exact, find
+from A64Check.Reserved use Safe
+from A64Launch.Retag use result, state
+from A64Launch.RetagStep use commute
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌≤◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+advance : (m : Map) (i : ℕ) (r : Result) (s : State)
+    → iterate m i r ≡ Next s
+    → iterate m (suc i) r ≡ step m s
+advance m i r s h =
+    let plus : suc i ≡ i + 1 = omega in
+    ap (λ j. iterate m j r) plus ∙ sequence m i 1 r ∙ ap (iterate m 1) h
+
+-- Works with the Safe premise exported by existing SDK certificates.
+pub trace : (m : Map) (s : State) (n x : ℕ)
+    → Safe m n (Next s) (s.r 18)
+    → (i : ℕ) → i ≤ n
+    → run m i (state x s) ≡ result x (run m i s)
+trace m s n x h zero ble = refl
+trace m s n x h (suc i) ble =
+    let a = h i (omega ble) in
+    let earlier = trace m s n x h i (omega ble) ∙ ap (result x) a.1 in
+    advance m i (Next (state x s)) (state x a.0) earlier
+    ∙ commute x m a.0 (fetch m a.0.pc) a.3
+    ∙ ap (result x) (sym (advance m i (Next s) a.0 a.1))
+
+pub safe :
+    (m : Map) (s : State) (n x : ℕ) → Safe m n (Next s) (s.r 18) → Safe m n (Next (state x s)) x
+safe m s n x h i bound =
+    let a = h i bound in
+    let u = state x a.0 in
+    (u, trace m s n x h i (omega bound) ∙ ap (result x) a.1, refl, a.3,
+      preserve m u (fetch m u.pc) a.3)
+
+-- If we know where the first trap is, find executes min(n, budget) instructions.
+abbrev cut : ℕ → ℕ → ℕ
+cut zero k = 0
+cut (suc n) zero = 0
+cut (suc n) (suc k) = suc (cut n k)
+
+small : (n k : ℕ) → cut n k ≤ n
+small zero k = omega
+small (suc n) zero = omega
+small (suc n) (suc k) = omega (small n k)
+
+enough : (n k : ℕ) → n ≤ k → cut n k ≡ n
+enough zero k h = refl
+enough (suc n) zero h = omega h
+enough (suc n) (suc k) h = ap suc (enough n k (omega h))
+
+hits : (m : Map) (n budget : ℕ) (r : Result) (t : State)
+    → iterate m n r ≡ Svc 0 t
+    → (find m budget r).0 ≡ cut n budget
+hits m zero zero r t ran = refl
+hits m zero (suc k) r t ran = rw ran refl
+hits m (suc n) zero r t ran = refl
+hits m (suc n) (suc k) (Next s) t ran = ap suc (hits m n k (step m s) t ran)
+hits m (suc n) (suc k) (Brk j s) t ran = grind_qf
+hits m (suc n) (suc k) (Svc j s) t ran = grind_qf
+hits m (suc n) (suc k) Fault t ran = grind_qf
+
+pub length : (m : Map) (n budget : ℕ) (r : Result) (t : State)
+    → n ≤ budget
+    → iterate m n r ≡ Svc 0 t
+    → (find m budget r).0 ≡ n
+length m n budget r t bound ran = hits m n budget r t ran ∙ enough n budget bound
+
+answer : (m : Map) (n k : ℕ) (r : Result) (t : State)
+    → iterate m n r ≡ Svc 0 t
+    → (find m k r).1 ≡ iterate m (cut n k) r
+answer m n k r t ran = sym (exact m k r).1 ∙ ap (λ i. iterate m i r) (hits m n k r t ran)
+
+pub at_budget : (m : Map) (s t : State) (n x : ℕ)
+    → Safe m n (Next s) (s.r 18)
+    → run m n s ≡ Svc 0 t
+    → (k : ℕ) → (find m k (Next (state x s))).1 ≡ result x (find m k (Next s)).1
+at_budget m s t n x h ran k =
+    let stop = trace m s n x h n omega ∙ ap (result x) ran in
+    answer m n k (Next (state x s)) (state x t) stop
+    ∙ trace m s n x h (cut n k) (small n k)
+    ∙ ap (result x) (sym (answer m n k (Next s) t ran))

@@ -1,0 +1,29 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Decode use decode
+from A64.Machine use Map, Next, Result, State, execute
+from A64.Platform use avoids
+from A64Launch.Retag use state
+from Prim.Native.Nat use ℕ
+from std.Bool use false
+from std.Path use refl, ◌≡◌
+
+-- Both instructions leave x18 intact. The value copied to the return
+-- register depends on the incoming platform value, so a write-only
+-- check could never establish the commutation theorem.
+abbrev returned : Result → ℕ
+returned (Next s) = s.r 0
+returned _ = 0
+
+pub x_read : (m : Map) (s : State)
+    → let i = decode 0xaa1203e0 in
+      (avoids i ≡ false)
+      × (returned (execute m (state 1 s) i) ≡ 1)
+      × (returned (execute m (state 4294967298 s) i) ≡ 4294967298)
+x_read m s = (refl, refl, refl)
+
+pub w_read : (m : Map) (s : State)
+    → let i = decode 0x2a1203e0 in
+      (avoids i ≡ false)
+      × (returned (execute m (state 1 s) i) ≡ 1)
+      × (returned (execute m (state 4294967298 s) i) ≡ 2)
+w_read m s = (refl, refl, refl)

@@ -870,6 +870,51 @@ SEMANTICS_REQUIRED = {
 }
 
 
+LAUNCH_REQUIRED = {
+    "A64Launch.Retag": {"state", "result", "set_reg", "put_reg"},
+    "A64Launch.RetagStep": {"commute"},
+    "A64Launch.RetagTrace": {"trace", "safe", "length", "at_budget"},
+    "A64Launch.RetagBoot": {"Segment", "segment", "respond", "Requests", "requests"},
+    "A64Launch.PlatformRun": {"CleanAt", "Matches", "Launch", "Independent", "all"},
+    "A64Launch.Boundary": {"x_read", "w_read"},
+    # --declared lists names in the root project. Require the imported modules too.
+    "A64Replay.Sound": set(),
+    "A64Check.Android": set(),
+    "A64Check.Reserved": set(),
+}
+
+
+def verify_launch(work, report, negative):
+    src = project_files(PROJECT / "launch", work / "launch")
+    result = check_tree(src, LAUNCH_REQUIRED, ("nat", "char", "string"))
+    modules = [m for m in result["modules"] if m["name"].startswith("A64Launch")]
+    count = sum(m["counts"]["admitted"] for m in modules)
+    if negative:
+        result["negative"] = {}
+        mutations = [
+            ("discard_x", "Boundary", "0xaa1203e0", "0xaa1203ff", "x_read"),
+            ("w_to_x", "Boundary", "0x2a1203e0", "0xaa1203e0", "w_read"),
+            ("guard_reply", "RetagBoot", "reply (state x (s6 p)) 0",
+             "reply (state x (s6 p)) 1", "requests"),
+            ("fixed_x18", "PlatformRun", "(t.r 18 ≡ x)", "(t.r 18 ≡ 0x12345678)", "clean"),
+        ]
+        for label, module, old, new, target in mutations:
+            path = src / f"{module}.antt"
+            text = path.read_text(encoding="utf-8")
+            if text.count(old) != 1:
+                raise ValueError(f"cannot locate the launch mutation {label}")
+            path.write_text(text.replace(old, new), encoding="utf-8")
+            failed = expect_mismatch(src, f"A64Launch.{module}")
+            path.write_text(text, encoding="utf-8")
+            if failed != [target]:
+                raise ValueError(f"wrong theorem failed for {label}: {failed}")
+            result["negative"][label] = failed
+    if report:
+        publish(report, result)
+    print(f"A64Launch: accepted {len(modules)} modules, {count} declarations, "
+          "no axioms, holes or cached proof")
+
+
 def verify_semantics(work, report, negative):
     src = project_files(PROJECT / "semantics", work / "semantics")
     result = check_tree(src, SEMANTICS_REQUIRED, ("nat", "char", "string"))
@@ -1750,8 +1795,8 @@ def verify(inputs, work, report=None, negative=False, mir_dir=None, crate_dir=No
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--case", choices=[*CASES, "checked", "process", *AUTOMATIC, *SCALARS, "semantics", "lowering", "startup", "boot", "literal", "selection", "constants", "syscalls", "adapters", "buffers", "contracts", "all"], default="contract",
-                        help="replay checked builds or construct process proofs, check allocation and stack lowering, an ELF, startup, entry to main, literal, selection, constant loads, syscall wrappers, compatibility adapters, buffer conversions, both contracts, or all three main examples")
+    parser.add_argument("--case", choices=[*CASES, "checked", "process", *AUTOMATIC, *SCALARS, "semantics", "lowering", "launch", "startup", "boot", "literal", "selection", "constants", "syscalls", "adapters", "buffers", "contracts", "all"], default="contract",
+                        help="replay checked builds or construct process proofs, check x18 independence, allocation and stack lowering, an ELF, startup, entry to main, literal, selection, constant loads, syscall wrappers, compatibility adapters, buffer conversions, both contracts, or all three main examples")
     inputs_group = parser.add_mutually_exclusive_group()
     inputs_group.add_argument("--elf", type=Path, help="read this already built PIE, never execute it")
     inputs_group.add_argument("--elf-dir", type=Path, help="read PIEs named contract, minimum, wide")
@@ -1819,11 +1864,12 @@ def main():
         return
     if args.checked_mir or args.certificate:
         parser.error("--checked-mir and --certificate require --case checked or process")
-    if args.case in ("lowering", "semantics"):
+    if args.case in ("lowering", "semantics", "launch"):
         if args.elf or args.sdk or args.elf_dir or args.literal_mir:
             parser.error("this proof uses no input executable")
         with tempfile.TemporaryDirectory() as tmp:
-            verify_case = verify_lowering if args.case == "lowering" else verify_semantics
+            verify_case = {"lowering": verify_lowering, "semantics": verify_semantics,
+                           "launch": verify_launch}[args.case]
             verify_case(Path(tmp), args.report, args.negative)
         return
     if args.case == "literal":

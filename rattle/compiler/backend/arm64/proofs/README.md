@@ -52,6 +52,28 @@ python3 tests/arm64_elf/machine.py --case checked --elf "$out/contract-exe" \
 改动证明库后从 `rattle/` 重新运行
 `bash bootstrap/arm64-proof-hashes.sh > compiler/cli/rattle/src/arm64/hashes.rt` 后再构建编译器。
 
+## Android 平台寄存器的任意初值
+
+[PlatformRun.all](launch/src/PlatformRun.antt) 把任一通过核验的
+`A64Replay.Sound.Preserved` 提升到 `Independent`。原证书在固定的 `x18 = 0x12345678` 上计算。
+新定理先给出同一个退出字节、执行长度和参考终态，再对任意初始 `x18` 给出完整的进程行为。
+两种构造的证书均适用，不需重新生成 ELF。其他启动条件仍按原模型固定。
+
+- [RetagStep](launch/src/RetagStep.antt) 逐项证明，执行一条避开 `x18` 和 `w18` 的指令，
+  与把状态中的 `x18` 改成任意值，这两个操作可交换。例外、访存、标志位与分支都在结果内。
+  [Boundary](launch/src/Boundary.antt) 给出反例，读 `X18` 和读 `W18` 均不写平台寄存器，
+  却足以让结果随初值变化，且后者截断高 32 位。
+- [RetagTrace](launch/src/RetagTrace.antt) 对每个已审计前缀作归纳，证明所有搜索预算下的结果
+  只有 `x18` 可能不同。[RetagBoot](launch/src/RetagBoot.antt) 把这条性质穿过六次内核回复。
+  到达 `exit_group` 时，寄存器仍为来值，退出字节对应原版 MIR 的无事件 `MayEnd`。
+
+在 `rattle/` 下独立复验该通用推论。它以原证书为前提，核验具体程序仍需同时检查
+`--case checked` 或 `--case process`。
+
+```sh
+python3 tests/arm64_elf/machine.py --case launch --negative --report "$out/launch.json"
+```
+
 ## 从 MIR 函数到返回指令
 
 [A64Semantics.Function.function](semantics/src/Function.antt) 把原版

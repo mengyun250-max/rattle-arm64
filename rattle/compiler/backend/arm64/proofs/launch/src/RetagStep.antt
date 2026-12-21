@@ -1,0 +1,80 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Decode use
+    AddScaled, ArithI, Bad, Breakpoint, BytePost, CarryOp, CmpImm, CmpWord, CompareZero, CondCmp,
+    Conditional, Direct, ExtendAdd, ExtractByte, FlipBit29, Increment, Indexed, Indirect,
+    InsertByte, Inst, Left3, LoadByte, MaskByte, MoveK, MoveN, MoveR, MoveZ, Mul, Narrow, NarrowReg,
+    Nop, Offset, OrImm, OrRight, Page, PairSP, ReadFlags, RegOffset, RegOp, Return, RoundMask,
+    SaveSP, Scaled, Select01, SelectX, StorePost, SubWord, SumFlags, Supervisor, TestBit, TestLow,
+    Unscaled, WideAdd, WriteFlags
+from A64.Machine use Map, State, execute, narrow, read
+from A64.Platform use avoids, free
+from A64Launch.Retag use assigned, link, result, state
+from Prim.Native.Nat use ℕ
+from std.Bool use true
+from std.Path use refl, ◌≡◌
+
+slice : (x : ℕ) (map : Map) (s : State) (sz op d n a b : ℕ)
+    → free d ≡ true
+    → a ≡ b
+    → narrow map (state x s) sz op d n a ≡ result x (narrow map s sz op d n b)
+slice x map s sz op d n a b ok h = rw h (grind_qf only ok)
+
+-- Relabeling x18 commutes with the full result of each audited operation.
+pub commute : (x : ℕ) (map : Map) (s : State) (op : Inst)
+    → avoids op ≡ true
+    → execute map (state x s) op ≡ result x (execute map s op)
+commute x map s Bad ok = refl
+commute x map s Nop ok = refl
+commute x map s (Direct b i) ok = link x s b _
+commute x map s (Conditional c i) ok = refl
+commute x map s (CompareZero wide nz d i) ok = grind_qf ok
+commute x map s (TestBit nz d bit i) ok = grind_qf ok
+commute x map s (Indirect b n) ok = grind_qf (ok, link x s b (read s.r n))
+commute x map s (Return n) ok = grind_qf ok
+commute x map s (Page d i) ok = assigned x s d _ _ (grind_qf ok) (grind_qf ok)
+commute x map s (MoveZ d i u) ok = assigned x s d _ _ (grind_qf ok) (grind_qf ok)
+commute x map s (MoveK d i u) ok = assigned x s d _ _ (grind_qf ok) (grind_qf ok)
+commute x map s (MoveR wide d m) ok = assigned x s d _ _ (grind_qf ok) (grind_qf ok)
+commute x map s (Offset sub d n i) ok = grind_qf ok
+commute x map s (ArithI wide sub flags d n i) ok = grind_qf ok
+commute x map s (RegOp sub f d n m) ok = grind_qf ok
+commute x map s (AddScaled d n m) ok = assigned x s d _ _ (grind_qf ok) (grind_qf ok)
+commute x map s (CarryOp sub f d n m) ok = grind_qf ok
+commute x map s (CondCmp n m k c) ok = grind_qf ok
+commute x map s (SelectX d n m c) ok = assigned x s d _ _ (grind_qf ok) (grind_qf ok)
+commute x map s (CmpImm n i) ok = grind_qf ok
+commute x map s (Select01 d c) ok = assigned x s d _ _ (grind_qf ok) (grind_qf ok)
+commute x map s (InsertByte d n) ok = assigned x s d _ _ (grind_qf ok) (grind_qf ok)
+commute x map s (ExtractByte d n) ok = assigned x s d _ _ (grind_qf ok) (grind_qf ok)
+commute x map s (MaskByte d n) ok = assigned x s d _ _ (grind_qf ok) (grind_qf ok)
+commute x map s (PairSP load d e i) ok = grind_qf ok
+commute x map s (SaveSP d e i) ok = grind_qf ok
+commute x map s (Unscaled load d n i) ok = grind_qf ok
+commute x map s (Scaled load d n i) ok = grind_qf ok
+commute x map s (ReadFlags d) ok = assigned x s d _ _ (grind_qf ok) (grind_qf ok)
+commute x map s (FlipBit29 d n) ok = assigned x s d _ _ (grind_qf ok) (grind_qf ok)
+commute x map s (WriteFlags d) ok = grind_qf ok
+commute x map s (MoveN d i u) ok = assigned x s d _ _ (grind_qf ok) (grind_qf ok)
+commute x map s (OrImm d n v) ok = assigned x s d _ _ (grind_qf ok) (grind_qf ok)
+commute x map s (OrRight d n m) ok = assigned x s d _ _ (grind_qf ok) (grind_qf ok)
+commute x map s (SumFlags n i) ok = grind_qf ok
+commute x map s (RegOffset load d n m) ok = grind_qf ok
+commute x map s (Indexed d n m) ok = grind_qf ok
+commute x map s (BytePost load d n) ok = grind_qf ok
+commute x map s (StorePost d n) ok = grind_qf ok
+commute x map s (Left3 d n) ok = assigned x s d _ _ (grind_qf ok) (grind_qf ok)
+commute x map s (Increment d n m c) ok = assigned x s d _ _ (grind_qf ok) (grind_qf ok)
+commute x map s (TestLow n) ok = grind_qf ok
+commute x map s (RoundMask d n) ok = assigned x s d _ _ (grind_qf ok) (grind_qf ok)
+commute x map s (LoadByte d n i) ok = grind_qf ok
+commute x map s (Narrow sz op d n scale i) ok =
+    slice x map s sz op d n _ _ (grind_qf ok) (grind_qf ok)
+commute x map s (NarrowReg sz op d n m how scale) ok =
+    slice x map s sz op d n _ _ (grind_qf ok) (grind_qf ok)
+commute x map s (CmpWord sub n i) ok = grind_qf ok
+commute x map s (SubWord d n i) ok = assigned x s d _ _ (grind_qf ok) (grind_qf ok)
+commute x map s (Mul d n m) ok = assigned x s d _ _ (grind_qf ok) (grind_qf ok)
+commute x map s (WideAdd d n m) ok = grind_qf ok
+commute x map s (ExtendAdd d n m) ok = assigned x s d _ _ (grind_qf ok) (grind_qf ok)
+commute x map s (Supervisor k) ok = refl
+commute x map s (Breakpoint k) ok = refl

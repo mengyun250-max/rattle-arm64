@@ -1,0 +1,38 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Machine use Bank, Brk, Fault, Next, Result, State, Svc, assign, jump, put, write
+from A64.Platform use free
+from Prim.Native.Nat use ℕ
+from std.Bool use Bool, false, true
+from std.Path use ap, fun_ext, refl, ◌≡◌
+
+-- Change only the platform register, including at trapping instructions.
+abbrev pub state : ℕ → State → State
+state x s = record s { r = put s.r 18 x }
+
+abbrev pub result : ℕ → Result → Result
+result x (Next s) = Next (state x s)
+result x (Svc k s) = Svc k (state x s)
+result x (Brk k s) = Brk k (state x s)
+result x Fault = Fault
+
+pub set_reg :
+    (x : ℕ) (r : Bank) (d v : ℕ) → free d ≡ true → write (put r 18 x) d v ≡ put (write r d v) 18 x
+set_reg x r d v ok = fun_ext λ i. grind_qf ok
+
+pub put_reg :
+    (x : ℕ) (r : Bank) (d v : ℕ) → free d ≡ true → put (put r 18 x) d v ≡ put (put r d v) 18 x
+put_reg x r d v ok = fun_ext λ i. grind_qf ok
+
+pub set :
+    (x : ℕ) (s : State) (d v : ℕ) → free d ≡ true → assign (state x s) d v ≡ state x (assign s d v)
+set x s d v ok = ap (λ r. record (assign s d v) { r = r }) (set_reg x s.r d v ok)
+
+pub link : (x : ℕ) (s : State) (b : Bool) (v : ℕ) → jump (state x s) b v ≡ result x (jump s b v)
+link x s false v = refl
+link x s true v = ap (λ r. Next (record s { pc = v; r = r })) (put_reg x s.r 30 _ refl)
+
+pub assigned : (x : ℕ) (s : State) (d a b : ℕ)
+    → free d ≡ true
+    → a ≡ b
+    → Next (assign (state x s) d a) ≡ result x (Next (assign s d b))
+assigned x s d a b ok same = rw same (ap Next (set x s d b ok))
