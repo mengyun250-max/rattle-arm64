@@ -1,0 +1,110 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Word use W
+from A64Semantics.Binary use integer, typed
+from A64Semantics.VerifyCode use both
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌
+from RattleDenotation.Context use Context, have_types
+from RattleDenotation.Denotation use
+    Flow, and_then, finish_with, or_fault, returned_value, run_body, run_function, run_statement
+from RattleDenotation.Expressions use Locals, read, update
+from RattleDenotation.Operations use Invocation, call
+from RattleLanguage.Options use traverse
+use RattleLanguage.Syntax as S
+from RattleLanguage.Syntax use Body, Function, Operand, Ty, copy, local_types, ◌⨾◌
+from RattleLanguage.Types use scalar
+from RattleLanguage.Value use Callee, Value
+from RattleMachine.Thread use Caller, Computation
+from RattleTrees.Proofs.Tree use node-bind, pure-bind, trigger-bind
+from RattleTrees.Tree use node, op, ◌>>=◌
+from native.Bool use eqb
+from native.List use get_elem?, length
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inr
+from std.Option use some
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+-- The supported wrapper forwards its parameters in order, exactly once.
+abbrev pub copies : ℕ → ℕ → List Operand
+copies i zero = []
+copies i (suc k) = copy i ∷ copies (suc i) k
+
+abbrev pub matches : List Operand → ℕ → ℕ → Bool
+matches [] i zero = true
+matches (copy j ∷ rest) i (suc k) = eqb i j && matches rest (suc i) k
+matches _ i k = false
+
+pub operands : (xs : List Operand) (i k : ℕ) → matches xs i k ≡ true → xs ≡ copies i k
+operands [] i zero h = refl
+operands (copy j ∷ rest) i (suc k) h =
+    let pair = both h in
+    let same : j ≡ i = grind_qf pair.0 in rw (same, operands rest (suc i) k pair.1) refl
+operands [] i (suc k) h = grind_qf
+operands (a ∷ rest) i zero h = grind_qf
+operands (S.constant t x ∷ rest) i (suc k) h = grind_qf
+
+pub reads : (ctx : Context) (l : Locals) (i : ℕ) (args : List Value)
+    → ((j : ℕ) → l (i + j) ≡ get_elem? args j)
+    → traverse (read ctx l) (copies i (length args)) ≡ some args
+reads ctx l i [] h = refl
+reads ctx l i (v ∷ rest) h =
+    let first : l i ≡ some v = ap l omega ∙ h 0 in
+    let later : (j : ℕ) → l (suc i + j) ≡ get_elem? rest j = λ j. ap l omega ∙ h (suc j) in
+    rw (first, reads ctx l (suc i) rest later) refl
+
+abbrev pub target : ℕ → Callee
+target id = record { id = id; generic_args = [] }
+
+abbrev pub request : ℕ → List Value → Invocation
+request id args = call (target id) args (scalar (S.int S.u64))
+
+abbrev pub head : ℕ → ℕ → ℕ → S.Statement
+head d id k = S.call d (S.function id []) (copies 0 k)
+
+abbrev pub finish : Context → Ty → Flow → Computation
+finish ctx ty f = or_fault (returned_value ctx ty f)
+
+abbrev pub rest : Context → Function → Body → Locals → Computation
+rest ctx fn b l = run_body ctx (local_types fn) b l >>= finish ctx fn.result
+
+abbrev pub resume : Context → Function → List Value → ℕ → Body → Caller
+resume ctx fn args d b v =
+    let ts = local_types fn in
+    (finish_with ctx ts (get_elem? args) d v >>= and_then (run_body ctx ts b))
+    >>= finish ctx fn.result
+
+pub statement : (ctx : Context) (ts : List Ty) (args : List Value) (id d : ℕ)
+    → get_elem? ts d ≡ some (S.int S.u64)
+    → run_statement ctx ts (head d id (length args)) (get_elem? args)
+      ≡ node (op (inr (request id args)) (finish_with ctx ts (get_elem? args) d))
+statement ctx ts args id d ty =
+    let input = reads ctx (get_elem? args) 0 args λ j. ap (get_elem? args) omega in
+    rw (input, ty) (simp (pure-bind, trigger-bind))
+
+pub ask : (ctx : Context) (fn : Function) (args : List Value) (id d : ℕ) (b : Body)
+    → have_types ctx args fn.parameters ≡ true
+    → fn.body ≡ (head d id (length args) ⨾ b)
+    → get_elem? (local_types fn) d ≡ some (S.int S.u64)
+    → run_function ctx fn args ≡ node (op (inr (request id args)) (resume ctx fn args d b))
+ask ctx fn args id d b ok code ty =
+    let t = local_types fn in
+    let l = get_elem? args in
+    let a = statement ctx t args id d ty in
+    let fg = and_then (run_body ctx t b) in
+    let h : run_body ctx t (head d id (length args) ⨾ b) l
+        ≡ node (op (inr (request id args)) λ v. finish_with ctx t l d v >>= fg) =
+      rw a (node-bind _ fg) in
+    let last = finish ctx fn.result in
+    let first : run_function ctx fn args ≡ (run_body ctx t fn.body l >>= last) =
+      rw ok (pure-bind l λ u. run_body ctx t fn.body u >>= last) in
+    let middle = ap (λ body. run_body ctx t body l) code ∙ h in
+    first
+    ∙ ap (λ y. y >>= last) middle
+    ∙ node-bind (op (inr (request id args)) λ v. finish_with ctx t l d v >>= fg) last
+
+pub receive : (ctx : Context) (fn : Function) (args : List Value) (d : ℕ) (b : Body) (x : ℕ)
+    → get_elem? (local_types fn) d ≡ some (S.int S.u64)
+    → x < W
+    → resume ctx fn args d b (integer true x)
+      ≡ rest ctx fn b (update (get_elem? args) d (integer true x))
+receive ctx fn args d b x ty small = rw (ty, typed ctx true x small) (simp pure-bind)

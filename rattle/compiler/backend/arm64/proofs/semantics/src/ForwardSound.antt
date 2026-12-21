@@ -1,0 +1,118 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Machine use Map, State
+from A64.Word use W
+from A64Execution.Complete use Completes
+from A64Execution.Enter use Ready, run
+from A64Lower.Branch use link_to
+from A64Semantics.Binary use integer
+from A64Semantics.CallStep use ReturnsTo, completes, continue
+from A64Semantics.Domain use store_word, supplied
+from A64Semantics.ForwardEnd use finish_call
+from A64Semantics.ForwardPlan use Plan, Space, accepts, after, continuation, reply, select, validate
+use A64Semantics.ForwardSource as Src
+from A64Semantics.ForwardStart use prepare, spill
+use A64Semantics.FramePath as Frame
+from A64Semantics.FramePath use Returned
+from A64Semantics.Invoke use Resumes, bl_at, resume
+from A64Semantics.OperandsAt use pick_word
+from A64Semantics.Selector use Arguments, Stack, size_of, slots_of
+from A64Semantics.Ticks use later
+from A64Semantics.VerifyCode use both
+from Prim.Native.Nat use ℕ, ◌<◌
+from RattleDenotation.Context use Context
+from RattleDenotation.Denotation use run_function
+from RattleDenotation.Expressions use update
+from RattleDenotation.Program use Program
+use RattleLanguage.Syntax as S
+from RattleLanguage.Syntax use Function, local_types
+from RattleLanguage.Types use scalar
+from RattleLanguage.Value use Value
+from RattleTrees.Tree use pure
+from native.List use get_elem?, length
+from std.Bool use true
+from std.List use List
+from std.Option use Option, none, some, some-injective
+from std.Path use subst, sym, ◌∙◌, ◌≡◌
+
+-- A callee can provide this contract via CallStep.direct or a further
+-- composition. The link address and both stacks are explicit.
+abbrev pub Serves :
+    Program → ℕ → Function → Context → List Value → Map → ℕ → ℕ → ℕ → ℕ → Value → Type 0
+Serves p id callee ctx args m site dest child limit v =
+    (u : State)
+    → u.pc ≡ site
+    → u.r 27 ≡ limit
+    → Stack callee m (link_to u dest) child
+    → Arguments ctx callee args (link_to u dest)
+    → ReturnsTo p (Src.request id args) m u v
+
+abbrev pub Agrees : Program → Context → Function → List Value → Map → State → Value → Type 0
+Agrees p ctx fn args m s v =
+    Completes p (run_function ctx fn args) v × ((y : ℕ) × (v ≡ integer true y) × Returned m s y)
+
+mod _ (p : Program) (ctx : Context) (fn callee : Function) (args : List Value) (m : Map) (s : State)
+    (fp site dest child id x k : ℕ) (v : Value) where
+  pub accepted : (a : Option (Plan id (length fn.parameters) fn.body))
+      → validate fn m s.pc site id a ≡ true
+      → fn.parameters ≡ callee.parameters
+      → Space fn callee m s fp child
+      → Arguments ctx fn args s
+      → x < W
+      → Serves p id callee ctx args m site dest child (s.r 27) (integer true x)
+      → continuation ctx fn args id a (integer true x) ≡ later k (pure v)
+      → Agrees p ctx fn args m s v
+  accepted none ok params space given small serve returns = grind_qf
+  accepted (some a) ok params space given small serve returns =
+      let xs = slots_of fn in
+      let n = size_of fn in
+      let ts = local_types fn in
+      let d = a.0 in
+      let l = get_elem? args in
+      let word = integer true x in
+      let h = both ok in
+      let f = both (both h.1).1 in
+      let g = both f.1 in
+      let end = both g.1 in
+      let result = some-injective _ _ (pick_word (some fn.result) f.0) in
+      let dst = pick_word (get_elem? ts d) g.0 in
+      let u = prepare ctx fn callee args m s fp child dest site h.0 params space given in
+      let answer = serve u.0 u.1.at u.1.limit u.2 u.3 in
+      let bits : x ≡ answer.1.0 = grind_qf answer.1.1 in
+      let call = subst (Resumes m u.0) (sym bits) answer.1.2 in
+      let back = Frame.resume m s fp n xs u.0 site l x u.1 call in
+      let saved = spill m s call.1 fp n xs site d l x back end.0 call.9 small in
+      let valid = store_word l d x (supplied args s.r given.2) small in
+      let post = sym (Src.receive ctx fn args d a.1 x dst small) ∙ returns in
+      let machine =
+        finish_call ctx fn m s saved.0 fp n xs (after xs site d) a.3.0 a.3.1 (update l d word) k v
+          end.1 result saved.1 valid (rw (sym (a.3.2 xs)) post) in
+      let request = Src.ask ctx fn args id d a.1 given.1 (rw given.0 a.2) dst in
+      let resume = Src.resume ctx fn args d a.1 in
+      let completes_rest : Completes p (resume word) v = rw returns (completes p k v) in
+      let path = continue p (Src.request id args) m u.0 word resume v answer completes_rest in
+      (rw request path, machine)
+
+  pub correct :
+      accepts fn m s.pc site id ≡ true
+      → fn.parameters ≡ callee.parameters
+      → Space fn callee m s fp child
+      → Arguments ctx fn args s
+      → x < W
+      → Serves p id callee ctx args m site dest child (s.r 27) (integer true x)
+      → reply ctx fn args id (integer true x) ≡ later k (pure v)
+      → Agrees p ctx fn args m s v
+  correct = accepted (select id (length fn.parameters) fn.body)
+
+-- Close the caller as a callable function. In particular the body
+-- need not be a silent tree, since its calls already have witnesses.
+pub callable :
+    (p : Program) (ctx : Context) (fn : Function) (args : List Value) (m : Map) (s : State)
+    (dest id : ℕ) (v : Value)
+    → Ready p fn (Src.target id) args (scalar (S.int S.u64)) ctx
+    → bl_at m s.pc dest ≡ true
+    → Agrees p ctx fn args m (link_to s dest) v
+    → ReturnsTo p (Src.request id args) m s v
+callable p ctx fn args m s dest id v ready bl a =
+    let ret = a.1.2 in
+    (run p fn (Src.target id) args (scalar (S.int S.u64)) ctx v ready a.0, (a.1.0, a.1.1,
+      resume m s dest a.1.0 ret.0 ret.1 bl ret.2 ret.3 ret.4))

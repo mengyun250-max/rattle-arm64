@@ -1,0 +1,75 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Machine use Bank, Map, State
+from A64.Word use W
+from A64Lower.Homes use Kind
+from A64Lower.Spill use In
+from A64Semantics.Arguments use enough
+from A64Semantics.Cycle use Goes
+from A64Semantics.Entry use Supplied
+from A64Semantics.OneAt use wide
+from A64Semantics.Operands use next_pc
+from A64Semantics.Representation use Matches, lookup, word
+from A64Semantics.Simulation use add_steps
+from A64Semantics.VerifyCode use both, code_at, placed_at
+from A64Semantics.WordSlot use delay, issue, load_word, slot
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from RattleLanguage.Value use Value
+from native.Bool use ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, true, ◌&&◌
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+-- The direct forwarding ABI reloads the parameter homes in order.
+-- A large offset may use X17, which is never an argument register.
+abbrev pub cost : List Kind → ℕ → ℕ
+cost xs zero = 0
+cost xs (suc i) = cost xs i + delay xs i i 8192
+
+abbrev pub check : Map → ℕ → List Kind → ℕ → Bool
+check m pc xs zero = ltb pc W
+check m pc xs (suc i) =
+    check m pc xs i && code_at m (next_pc pc (cost xs i)) (load_word xs i i 8192)
+
+abbrev pub Loaded : ℕ → List Kind → Bank → Bank → ℕ → Type 0
+Loaded fp xs mem regs k = (i : ℕ) → i < k → regs i ≡ mem (slot xs fp i)
+
+pub reload : (m : Map) (s : State) (fp n : ℕ) (xs : List Kind) (k : ℕ)
+    → In m s fp n xs
+    → k ≤ 6
+    → enough xs k
+    → check m s.pc xs k ≡ true
+    → (t : State) × Goes m s t fp n xs (cost xs k) × (t.mem ≡ s.mem) × Loaded fp xs s.mem t.r k
+reload m s fp n xs zero frame few fit at =
+    (s, (refl, grind_qf at, frame, (refl, refl, refl)), refl, λ _ h. omega h)
+reload m s fp n xs (suc i) frame few fit at =
+    let ok = both at in
+    let left = reload m s fp n xs i frame (omega few) (λ j h. fit j (omega h)) ok.0 in
+    let u = left.0 in
+    let code = placed_at m (next_pc s.pc (cost xs i)) (load_word xs i i 8192) ok.1 in
+    let right =
+      issue m u fp n xs i i 8192 left.1.2 (fit i omega) (omega, omega, omega, omega, omega)
+        (rw left.1.1 code) in
+    let t = right.0 in
+    let path = add_steps m s u t fp n xs (cost xs i) (delay xs i i 8192) left.1 right.1 in
+    let loaded : Loaded fp xs s.mem t.r (suc i) = λ j h.
+      let cases : (j ≡ i) ⊎ (j < i) = omega h in
+      elim cases [
+        | inl eq ↦ rw eq (right.3 ∙ ap (λ mem. mem (slot xs fp i)) left.2)
+        | inr prev ↦ right.4 j (omega prev) (omega (few, prev)) ∙ left.3 j prev
+      ] in
+    (t, path, right.2 ∙ left.2, loaded)
+
+pub supplied : (fp : ℕ) (xs : List Kind) (mem before after : Bank) (args : List Value)
+    → Matches fp xs (get_elem? args) mem
+    → enough xs (length args)
+    → Loaded fp xs mem after (length args)
+    → Supplied before wide args
+    → Supplied after wide args
+supplied fp xs mem before after args rel fit loaded given i v e =
+    let a = given i v e in
+    let value =
+      lookup fp xs (get_elem? args) mem i v (before i) rel (fit i a.0).0 e
+        (rw a.2 (word true (before i) a.1)) in
+    rw (loaded i a.0 ∙ value) a

@@ -1,0 +1,120 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Machine use Map, Next, State, chain, run
+from A64.MovePlan use count
+from A64.Word use wrap
+from A64Lower.FramePair use Header, Saved
+from A64Lower.Homes use Kind
+from A64Lower.OpenFrame use entry
+from A64Lower.Spill use Fits, In
+from A64Lower.StoreFile use header
+from A64Semantics.Arguments use cost
+from A64Semantics.Entry use Start, Supplied, begins, outside, prologue
+from A64Semantics.Exit use EndAt, Exit, ResultCode, finish
+from A64Semantics.Invoke use Resumes, intact
+from A64Semantics.OneAt use wide
+from A64Semantics.Representation use Matches, encode, initial, lookup
+from A64Semantics.Segment use Progress
+from A64Semantics.Whole use CallerMemory
+from Prim.Native.Nat use suc, ℕ, ◌+◌
+from RattleDenotation.Expressions use Locals
+from RattleLanguage.Value use Value
+use native.List as L
+from native.List use get_elem?
+from std.List use List
+from std.Option use some
+from std.Path use ap, ◌∙◌, ◌≡◌
+
+-- The saved header describes the incoming caller, even after
+-- a nested BL has overwritten the live X30.
+pub record Frame (m : Map) (s t : State) (fp n : ℕ) (xs : List Kind) (pc : ℕ) (l : Locals)
+    : Type 0 where
+  pub steps : ℕ
+  pub ran : run m steps s ≡ Next t
+  pub at : t.pc ≡ pc
+  pub frame : In m t fp n xs
+  pub kept : Saved s t fp
+  pub platform : t.r 18 ≡ s.r 18
+  pub limit : t.r 27 ≡ s.r 27
+  pub memory : CallerMemory s t
+  pub slots : Matches fp xs l t.mem
+  pub room : Header m fp
+  pub sp : s.sp ≡ fp + 16
+
+abbrev pub Returned : Map → State → ℕ → Type 0
+Returned m s x = (k : ℕ) × (t : State) × (run m k s ≡ Next t) × Exit s t x × CallerMemory s t
+
+mod _ (m : Map) (s : State) (fp n : ℕ) (xs : List Kind) where
+  pub open_frame : (args : List Value)
+      → Start m s fp n 8192 xs (L.length args)
+      → Supplied s.r wide args
+      → (t : State) × Frame m s t fp n xs (begins s.pc n 8192 xs (L.length args)) (get_elem? args)
+  open_frame args start given =
+      let a = prologue m s fp n 8192 xs wide args start given in
+      (a.0,
+        record {
+          steps = entry n 8192 + cost xs (L.length args);
+          ran = a.1;
+          at = a.2;
+          frame = a.3;
+          kept = a.4;
+          platform = a.5;
+          limit = a.6;
+          memory = outside m s a.0 fp n 8192 xs args start a.7;
+          slots = initial fp xs wide (get_elem? args) a.0.mem a.8;
+          room = start.0;
+          sp = start.1;
+        })
+
+  pub advance : (u t : State) (pc dest : ℕ) (l r : Locals)
+      → Frame m s u fp n xs pc l
+      → Progress m u t fp n xs dest r
+      → Frame m s t fp n xs dest r
+  advance u t pc dest l r a b = record {
+    steps = a.steps + b.0.0;
+    ran = chain m a.steps b.0.0 s u _ a.ran b.0.1;
+    at = b.0.2;
+    frame = b.0.3;
+    kept = header fp s u t a.kept b.2;
+    platform = b.0.4.0 ∙ a.platform;
+    limit = b.0.4.1 ∙ a.limit;
+    memory = λ addr high. b.2 addr (omega (high, a.sp)) ∙ a.memory addr high;
+    slots = b.1;
+    room = a.room;
+    sp = a.sp;
+  }
+
+  pub resume :
+      (u : State) (pc : ℕ) (l : Locals) (x : ℕ) (a : Frame m s u fp n xs pc l) (b : Resumes m u x)
+      → Frame m s b.1 fp n xs (wrap (pc + 4)) l
+  resume u pc l x a b =
+      let h = intact m s u fp n xs l x b a.frame a.slots a.kept in
+      record {
+        steps = a.steps + suc b.0;
+        ran = chain m a.steps (suc b.0) s u _ a.ran b.2;
+        at = b.3 ∙ ap (λ y. wrap (y + 4)) a.at;
+        frame = h.0;
+        kept = h.2;
+        platform = b.7 ∙ a.platform;
+        limit = b.8 ∙ a.limit;
+        memory = λ addr high. b.10 addr (omega (a.frame.2, high, a.sp)) ∙ a.memory addr high;
+        slots = h.1;
+        room = a.room;
+        sp = a.sp;
+      }
+
+  pub close : (u : State) (pc : ℕ) (l : Locals) (i : ℕ) (v : Value) (x : ℕ)
+      → Frame m s u fp n xs pc l
+      → Fits xs i 0 8192
+      → EndAt m pc xs i 8192
+      → l i ≡ some v
+      → encode v ≡ some x
+      → Returned m s x
+  close u pc l i v x a fit code read value =
+      let out = lookup fp xs l u.mem i v x a.slots fit.0 read value in
+      let b =
+        finish m s u fp n xs i 8192 a.room a.sp a.frame a.kept a.platform a.limit fit
+          (rw a.at code) in
+      let cost = count (ResultCode xs i 8192) + 3 in
+      (a.steps + cost, b.0, chain m a.steps cost s u _ a.ran b.1,
+        (b.2.0, b.2.1, b.2.2, b.2.3, b.2.4, b.2.5, b.2.6 ∙ out),
+        λ addr high. ap (λ mem. mem addr) b.3 ∙ a.memory addr high)

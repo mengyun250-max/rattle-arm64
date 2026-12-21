@@ -18,8 +18,15 @@ pub fn debit(mut balance: u64, mut rounds: u64, width: u64) -> u64
     balance
 }
 
+pub fn charged(balance: u64, rounds: u64, width: u64) -> u64
+    ensures { result ≡ balance - (balance - rounds * width) }
+{
+    let remaining = debit(balance, rounds, width);
+    balance - remaining
+}
+
 fn main() -> u8
     ensures { result ≡ 7 }
 {
-    if debit(5, 2, 3) == 0 { 7 } else { 1 }
+    if charged(11, 2, 3) == 6 { 7 } else { 1 }
 }

@@ -1,0 +1,87 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Machine use Map, State
+from A64Lower.Homes use Kind
+from A64Semantics.Binary use integer, typed
+from A64Semantics.Control use Code, checks, finish, sound, source
+from A64Semantics.Delay use excludes, follow, unique
+from A64Semantics.Domain use Other, Valid
+from A64Semantics.Failure use failure
+from A64Semantics.ForwardSource use finish as result, rest
+from A64Semantics.FramePath use Frame, Returned, advance, close
+from A64Semantics.Line use Word, value
+from A64Semantics.Representation use word
+from A64Semantics.Ticks use later, push
+from A64Semantics.VerifyCode use at_end, both, check_return
+from A64Semantics.Whole use full
+from Prim.Native.Nat use ℕ
+from RattleDenotation.Context use Context
+from RattleDenotation.Denotation use run_body
+from RattleDenotation.Expressions use Locals
+use RattleLanguage.Syntax as S
+from RattleLanguage.Syntax use Body, Function, copy, local_types, skip, ◌⨾◌
+from RattleLanguage.Value use Value
+from RattleTrees.Proofs.Tree use fault-bind, pure-bind
+from RattleTrees.Tree use pure, ◌>>=◌
+from std.Bool use Bool, true, ◌&&◌
+from std.List use List
+from std.Logic use inl, inr
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub suffix : (fn : Function) → Map → List Kind → ℕ → Code → ℕ → Bool
+suffix fn m xs pc p i = checks xs m pc (local_types fn) p && check_return m (finish xs pc p) xs i
+
+abbrev tail : ℕ → Body
+tail i = S.return (copy i) ⨾ skip
+
+pub read : (ctx : Context) (fn : Function) (l : Locals) (i : ℕ)
+    → fn.result ≡ S.int S.u64
+    → Word l i
+    → rest ctx fn (tail i) l ≡ pure (integer true (value l i))
+read ctx fn l i ty ok = rw (ty, ok.1) (simp (pure-bind, typed ctx true (value l i) ok.0))
+
+pub bad : (ctx : Context) (fn : Function) (l : Locals) (i : ℕ)
+    → fn.result ≡ S.int S.u64
+    → Other l i
+    → rest ctx fn (tail i) l ≡ failure
+bad ctx fn l i ty (inl absent) = rw absent (simp fault-bind)
+bad ctx fn l i ty (inr flag) = rw (ty, flag.1) (simp pure-bind)
+
+-- Handle arbitrary selected control flow after the return-value spill.
+pub finish_call :
+    (ctx : Context) (fn : Function) (m : Map) (s t : State) (fp n : ℕ) (xs : List Kind) (pc : ℕ)
+    (p : Code) (i : ℕ) (l : Locals) (k : ℕ) (v : Value)
+    → suffix fn m xs pc p i ≡ true
+    → fn.result ≡ S.int S.u64
+    → Frame m s t fp n xs pc l
+    → Valid l
+    → rest ctx fn (full (source xs p) i) l ≡ later k (pure v)
+    → (x : ℕ) × (v ≡ integer true x) × Returned m s x
+finish_call ctx fn m s t fp n xs pc p i l k v ok ty frame valid normal =
+    let ts = local_types fn in
+    let last = finish xs pc p in
+    let h = both ok in
+    let ret = at_end m last xs i h.1 in
+    let f = result ctx fn.result in
+    let path = sound ctx ts m fp n xs pc p h.0 k l valid (t, frame.at, frame.frame, frame.slots) in
+    elim path [
+      | inl blocked ↦ absurd (
+          excludes k _ v (follow k (run_body ctx ts (full (source xs p) i) l) f (blocked (tail i)))
+            normal)
+      | inr a ↦
+          let b = a.3 t frame.at frame.frame frame.slots in
+          let end = advance m s fp n xs t b.1.0 pc last l a.0 frame b.1.1 in
+          let prefix =
+            ap (λ z. z >>= f) (b.0 (tail i)) ∙ push a.2 (run_body ctx ts (tail i) a.0) f in
+          elim (a.1 i) [
+            | inr absent ↦
+                let fail = prefix ∙ ap (later a.2) (bad ctx fn a.0 i ty absent) in
+                absurd (excludes k _ v (a.2, failure, fail, inl refl) normal)
+            | inl live ↦
+                let x = value a.0 i in
+                let hit = prefix ∙ ap (later a.2) (read ctx fn a.0 i ty live) in
+                let eq = unique k a.2 v (integer true x) (sym normal ∙ hit) in
+                (x, eq.1,
+                  close m s fp n xs b.1.0 last a.0 i (integer true x) x end ret.0 ret.1 live.1
+                    (word true x live.0))
+          ]
+    ]

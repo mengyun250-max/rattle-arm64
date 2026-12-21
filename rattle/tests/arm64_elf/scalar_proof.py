@@ -8,7 +8,11 @@ from pathlib import Path
 from certificate import list_of, raw
 
 
-AUTOMATIC = {"selector": "Selector", "control": "ControlCorrect", "invoke": "ControlCorrect"}
+AUTOMATIC = {"selector": "Selector", "control": "ControlCorrect",
+             "invoke": "ControlCorrect", "forward": "ControlCorrect"}
+FORWARD = ("forward", "charged")
+TOTAL = ("debit", "charged")
+LINKED = ("invoke", "debit", *FORWARD)
 BASE = Path(__file__).parent
 
 
@@ -16,6 +20,15 @@ BASE = Path(__file__).parent
 class Site:
     pc: int
     caller: str
+    start: int
+    size: int
+
+
+@dataclass(frozen=True)
+class Wrapper:
+    ident: int
+    payload: bytes
+    words: tuple[int, ...]
 
 
 def direct_site(elf, symbols, dest, span, requested):
@@ -34,7 +47,7 @@ def direct_site(elf, symbols, dest, span, requested):
                 continue
             delta = (word & 0x1ffffff) - (word & 0x2000000)
             if pc + 4 * delta == dest:
-                found.add(Site(pc, caller))
+                found.add(Site(pc, caller, start, size))
     if not found:
         raise ValueError("no external BL to the selected function at the requested site")
     if len(found) != 1:
@@ -52,27 +65,37 @@ def instance_template(src, name, folder):
     mode = "selector" if name == "selector" else "control"
     template = template.replace("@CHECKER@", AUTOMATIC[mode])
     template = read(f"{mode}/Result.antt.in").replace("@INSTANCE@", template)
-    if name in ("invoke", "debit"):
+    if name in LINKED:
         template = read("control/Invocation.antt.in").replace("@CONTROL@", template)
-    if name == "debit":
+    if name in TOTAL:
         shutil.copyfile(BASE / "control/Debit.antt", src / "Debit.antt")
         template = read("control/Total.antt.in").replace("@CONTROL@", template)
         template = read("control/InvokeDebit.antt.in").replace("@TOTAL@", template)
+    if name in FORWARD:
+        template = read("control/Forward.antt.in").replace("@INVOCATION@", template)
+    if name == "charged":
+        template = read("control/Charged.antt.in").replace("@FORWARD@", template)
     for key in ("Grammar", "Shapes"):
         template = template.replace(f"@{key.upper()}@", read(f"selector/{key}.antt.in").strip())
     return template
 
 
-def bind_input(template, start, code, body, depth, crates, ident, site, call_word):
-    base = min(start, site.pc) if site else start
-    expression = "0"
+def bind_input(template, start, code, body, depth, crates, ident, site, call_word, caller=None):
+    image = {start + 4 * i: word for i, word in enumerate(code)}
     if site:
         units = list_of(f"({raw(fs)}, {raw(ds)})" for fs, ds in crates)
         template = (template.replace("@CRATES@", units).replace("@DEPTH@", str(depth))
                     .replace("@ID@", str(ident)).replace("@SITE@", hex(site.pc)))
-        expression = f"cond (eqb a {site.pc - base}) 0x{call_word:08x} 0"
-    for i in reversed(range(len(code))):
-        offset = start - base + 4 * i
-        expression = f"cond (eqb a {offset}) 0x{code[i]:08x}\n    ({expression})"
+        if caller:
+            template = (template.replace("@CALLER_MIR@", list_of(map(str, caller.payload)))
+                        .replace("@CALLER_ID@", str(caller.ident))
+                        .replace("@CALLER_PC@", hex(site.start)))
+            image.update({site.start + 4 * i: word for i, word in enumerate(caller.words)})
+        # Represent the BL once, also when mutating this word for a negative test.
+        image[site.pc] = call_word
+    base = min(image)
+    expression = "0"
+    for pc, word in sorted(image.items(), reverse=True):
+        expression = f"cond (eqb a {pc - base}) 0x{word:08x}\n    ({expression})"
     return (template.replace("@WORDS@", expression).replace("@MIR@", list_of(map(str, body)))
             .replace("@PC@", hex(start)).replace("@BASE@", hex(base)))

@@ -1,0 +1,97 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Machine use Map, State
+from A64.MovePlan use count
+from A64.Word use W, wrap
+from A64Lower.Branch use link_to
+from A64Lower.Homes use Kind
+from A64Semantics.Binary use integer
+from A64Semantics.Entry use Start, begins
+use A64Semantics.ForwardArgs as F
+from A64Semantics.ForwardPlan use Space, after, before, site_at
+from A64Semantics.FramePath use Frame, advance, open_frame
+use A64Semantics.Invoke as I
+from A64Semantics.Operands use next_pc
+from A64Semantics.OperandsAt use save_at, saving
+from A64Semantics.Representation use word
+from A64Semantics.Segment use Progress, written
+from A64Semantics.Selector use Arguments, Stack, size_of, slots_of, start_at
+from A64Semantics.Trail use linear
+from A64Semantics.VerifyCode use both
+from A64Semantics.VerifyFrame use automatic
+from A64Semantics.WordSlot use commit, write_word
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌
+from RattleDenotation.Context use Context
+from RattleDenotation.Expressions use Locals, update
+from RattleLanguage.Syntax use Function
+from RattleLanguage.Value use Value
+from native.Bool use eqb
+from native.List use get_elem?, length
+from std.Bool use true
+from std.List use List
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub prepare :
+    (ctx : Context) (fn callee : Function) (args : List Value) (m : Map) (s : State)
+    (fp child dest site : ℕ)
+    → before fn m s.pc site ≡ true
+    → fn.parameters ≡ callee.parameters
+    → Space fn callee m s fp child
+    → Arguments ctx fn args s
+    → (u : State) × Frame m s u fp (size_of fn) (slots_of fn) site (get_elem? args)
+      × Stack callee m (link_to u dest) child
+      × Arguments ctx callee args (link_to u dest)
+prepare ctx fn callee args m s fp child dest site ok params room given =
+    let xs = slots_of fn in
+    let n = size_of fn in
+    let k = length args in
+    let l = get_elem? args in
+    let stack = room.0 in
+    let h = both ok in
+    let at =
+      both {a = F.check m (start_at fn s.pc) xs (length fn.parameters)}
+        {b = eqb (site_at fn s.pc) site} h.1 in
+    let pos : site_at fn s.pc ≡ site = grind_qf at.1 in
+    let entry =
+      automatic m s fp xs (length fn.parameters) stack.0 stack.1 stack.2 stack.3 stack.4 stack.5
+        stack.6 h.0 in
+    let start : Start m s fp n 8192 xs k = rw given.0 entry in
+    let a = open_frame m s fp n xs args start given.2 in
+    let pc = begins s.pc n 8192 xs k in
+    let code : F.check m a.0.pc xs k ≡ true = rw (a.1.at, given.0) at.0 in
+    let b = F.reload m a.0 fp n xs k a.1.frame start.8 start.9 code in
+    let u = b.0 in
+    let location : u.pc ≡ site =
+      b.1.1
+      ∙ ap (λ j. next_pc j (F.cost xs k)) a.1.at
+      ∙ ap (λ j. next_pc (begins s.pc n 8192 xs j) (F.cost xs j)) given.0
+      ∙ pos in
+    let path : Progress m a.0 u fp n xs site l = ((F.cost xs k, b.1.0, location, b.1.2, b.1.3,
+        refl),
+      rw b.2 a.1.slots, λ j _. ap (λ mem. mem j) b.2) in
+    let frame = advance m s fp n xs a.0 u pc site l l a.1 path in
+    let loaded = F.supplied fp xs a.0.mem s.r u.r args a.1.slots start.9 b.3 given.2 in
+    let arg = I.supplied u dest args start.8 loaded in
+    let c = room.1 in
+    let stack_ok : Stack callee m (link_to u dest) child =
+      (frame.frame.2 ∙ c.0, c.1, c.2, c.3, c.4, c.5, rw frame.limit c.6) in
+    (u, frame, stack_ok, (given.0 ∙ ap length params, rw (sym params) given.1, arg))
+
+-- After a call X6 holds the result. The caller stores it into its
+-- own slot before the ordinary control-flow simulation can resume.
+pub spill : (m : Map) (s u : State) (fp n : ℕ) (xs : List Kind) (site d : ℕ) (l : Locals) (x : ℕ)
+    → Frame m s u fp n xs (wrap (site + 4)) l
+    → save_at xs m (wrap (site + 4)) d ≡ true
+    → u.r 6 ≡ x
+    → x < W
+    → (t : State) × Frame m s t fp n xs (after xs site d) (update l d (integer true x))
+spill m s u fp n xs site d l x frame ok bits small =
+    let pc = wrap (site + 4) in
+    let at = saving xs m pc d ok in
+    let h = commit m u fp n xs d 8192 frame.frame at.0 (rw frame.at at.1) in
+    let k = count (write_word xs d 8192) in
+    let end = after xs site d in
+    let path = linear m u h.0 fp n xs k _ h.1 h.2 in
+    let effect =
+      written m u h.0 fp n xs end l d (integer true x) x frame.frame frame.slots at.0.0
+        (word true x small) (rw (sym frame.at, sym bits) path) in
+    (h.0, advance m s fp n xs u h.0 pc end l _ frame effect)

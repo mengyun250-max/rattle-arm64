@@ -1,0 +1,96 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Machine use Map, State
+from A64.MovePlan use count
+from A64.Word use wrap
+from A64Lower.Homes use Kind
+from A64Semantics.Direct use simple
+from A64Semantics.Failure use failure
+from A64Semantics.ForwardArgs use check, cost
+from A64Semantics.ForwardEnd use suffix
+from A64Semantics.ForwardSource use head, matches, operands, resume
+from A64Semantics.Operands use next_pc
+from A64Semantics.OperandsAt use is_word, save_at
+from A64Semantics.Select use prove
+from A64Semantics.SelectControl use Selected, choose
+from A64Semantics.Selector use Stack, size_of, slots_of, start_at
+from A64Semantics.VerifyFrame use check_frame
+from A64Semantics.WordSlot use write_word
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
+from RattleDenotation.Context use Context
+use RattleLanguage.Syntax as S
+from RattleLanguage.Syntax use Body, Function, Operand, local_types, ◌⨾◌
+from RattleLanguage.Value use Value
+from RattleMachine.Thread use Caller
+from native.Bool use eqb
+from native.List use get_elem?, length
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List, []
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+abbrev pub Plan : ℕ → ℕ → Body → Type 0
+Plan id k b = (d : ℕ) × (rest : Body) × (b ≡ (head d id k ⨾ rest)) × Selected rest
+
+abbrev select_call : (id k d found : ℕ) (xs : List Operand) (b : Body)
+    → Option (eqb id found ≡ true)
+    → Option (matches xs 0 k ≡ true)
+    → Option (Selected b)
+    → Option (Plan id k (S.call d (S.function found []) xs ⨾ b))
+select_call id k d found xs b (some ok) (some copies) (some post) =
+    let same : found ≡ id = grind_qf ok in some (d, b, rw (same, operands xs 0 k copies) refl, post)
+select_call id k d found xs b _ _ _ = none
+
+abbrev pub select : (id k : ℕ) (b : Body) → Option (Plan id k b)
+select id k (S.seq (S.call d (S.function found []) xs) b) =
+    select_call id k d found xs b (prove (eqb id found)) (prove (matches xs 0 k)) (choose b)
+select id k _ = none
+
+abbrev pub site_at : Function → ℕ → ℕ
+site_at fn pc = next_pc (start_at fn pc) (cost (slots_of fn) (length fn.parameters))
+
+abbrev pub after : List Kind → ℕ → ℕ → ℕ
+after xs site d = next_pc (wrap (site + 4)) (count (write_word xs d 8192))
+
+abbrev pub before : Function → Map → ℕ → ℕ → Bool
+before fn m pc site =
+    let xs = slots_of fn in
+    let k = length fn.parameters in
+    check_frame m pc (size_of fn) xs k
+    && (check m (start_at fn pc) xs k && eqb (site_at fn pc) site)
+
+-- Validate the caller independently of the callee. The actual BL
+-- word and the callee's code are checked by Invoke and ControlCorrect.
+abbrev pub validate : (fn : Function)
+    → Map
+    → ℕ
+    → ℕ
+    → (id : ℕ) → Option (Plan id (length fn.parameters) fn.body)
+    → Bool
+validate fn m pc site id none = false
+validate fn m pc site id (some a) =
+    let xs = slots_of fn in
+    let ts = local_types fn in
+    before fn m pc site
+    && (simple ts
+        && (is_word (some fn.result)
+            && (is_word (get_elem? ts a.0)
+                && (save_at xs m (wrap (site + 4)) a.0
+                    && suffix fn m xs (after xs site a.0) a.3.0 a.3.1))))
+
+abbrev pub accepts : Function → Map → ℕ → ℕ → ℕ → Bool
+accepts fn m pc site id = validate fn m pc site id (select id (length fn.parameters) fn.body)
+
+abbrev pub continuation :
+    Context
+    → (fn : Function) → List Value
+    → (id : ℕ) → Option (Plan id (length fn.parameters) fn.body)
+    → Caller
+continuation ctx fn args id none _ = failure
+continuation ctx fn args id (some a) v = resume ctx fn args a.0 a.1 v
+
+abbrev pub reply : Context → Function → List Value → ℕ → Caller
+reply ctx fn args id = continuation ctx fn args id (select id (length fn.parameters) fn.body)
+
+abbrev pub Space : Function → Function → Map → State → ℕ → ℕ → Type 0
+Space fn callee m s fp child =
+    Stack fn m s fp × Stack callee m (record s { sp = fp - size_of fn }) child

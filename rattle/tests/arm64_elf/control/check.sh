@@ -28,7 +28,9 @@ RATTLE_ARM64_EMIT_CERTIFICATE=1 "$driver" build "${opts[@]}" --output "$elf" \
 grep -Fx "returned 7" "$out/status"
 
 check=(python3 tests/arm64_elf/machine.py --elf "$elf" --checked-mir "$elf.mir" --negative)
-"${check[@]}" --case control --symbol arm64_debit::debit --report "$out/control.json"
+# The item ids in the checked three-function fixture disambiguate the records.
+target=(--symbol arm64_debit::debit --function-id 2752669733290446812)
+"${check[@]}" --case control "${target[@]}" --report "$out/control.json"
 python3 - "$out/control.json" <<'PY'
 import json
 import sys
@@ -39,7 +41,10 @@ edges = [v for k, v in negative.items() if k.startswith("elf_back_edge_")]
 if edges != [["place"], ["place"]]:
     raise SystemExit("expected independent rejections of both loop back edges")
 PY
-"${check[@]}" --case debit --report "$out/total.json"
+python3 tests/arm64_elf/machine.py --case forward "${target[@]}" --caller-id 14080107602950755806 \
+    --elf "$elf" --checked-mir "$elf.mir" --report "$out/forward.json"
+# Includes the entire --case debit proof and all of its negative tests.
+"${check[@]}" --case charged --report "$out/total.json"
 "${check[@]}" --case checked --certificate "$elf.certificate.antt" --report "$out/checked.json"
 if [[ $(uname -m) == aarch64 && $(uname -s) == Linux ]]; then
     status=0

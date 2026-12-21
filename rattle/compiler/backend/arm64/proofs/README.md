@@ -201,7 +201,8 @@ python3 tests/arm64_elf/machine.py --case selector --symbol arm64_clamp::clamp \
 ```sh
 bash tests/arm64_elf/control/check.sh "$out/debit-test"
 python3 tests/arm64_elf/machine.py --case control --symbol arm64_debit::debit \
-    --elf "$out/debit-test/debit" --checked-mir "$out/debit-test/debit.mir" --negative
+    --function-id 2752669733290446812 --elf "$out/debit-test/debit" \
+    --checked-mir "$out/debit-test/debit.mir" --negative
 ```
 
 ### 双层循环的全输入结论
@@ -217,7 +218,7 @@ python3 tests/arm64_elf/machine.py --case control --symbol arm64_debit::debit \
 
 用上面脚本生成的文件可以单独复查。负例将余额更新的 `SUBS #1` 改为 `SUBS #0`，
 并独立篡改 MIR 中对应的常数。后者必须同时破坏 `place` 和 `matches`。
-整程序的进程定理只针对 `main` 调用 `debit(5, 2, 3)` 的具体执行。
+整程序的进程定理只针对 `main` 调用 `charged(11, 2, 3)` 并验证扣款为 6 的具体执行。
 
 ```sh
 python3 tests/arm64_elf/machine.py --case debit --elf "$out/debit-test/debit" \
@@ -232,7 +233,8 @@ python3 tests/arm64_elf/machine.py --case debit --elf "$out/debit-test/debit" \
 
 ```sh
 python3 tests/arm64_elf/machine.py --case invoke --symbol arm64_debit::debit \
-    --elf "$out/debit-test/debit" --checked-mir "$out/debit-test/debit.mir" --negative
+    --function-id 2752669733290446812 --elf "$out/debit-test/debit" \
+    --checked-mir "$out/debit-test/debit.mir" --negative
 ```
 
 * [Invoke](semantics/src/Invoke.antt) 检查实际指令字、对齐、距离和跳转地址。
@@ -250,6 +252,37 @@ python3 tests/arm64_elf/machine.py --case invoke --symbol arm64_debit::debit \
   `--case debit` 额外验证 [all_calls](../../../../tests/arm64_elf/control/InvokeDebit.antt.in)，
   消除正常返回前提，证明任意三元组在已链接程序中的 `MayEnd` 和相同值的 ARM64 返回。
   负例把 `BL` 改为目标相同的 `B`，并单独用未链接的 MIR 编号替换函数编号。
+
+### 从调用者入口到返回
+
+`--case forward` 在同一个指令映射和链接程序中检查两个函数。从调用者的入口开始，
+检查建帧、保存参数、按原顺序重载参数、直接调用、保存 X6、调用后的控制流及返回。
+用 `--symbol` 与 `--function-id` 指定被调用函数，调用者的 ELF 范围由包含该
+`BL` 的符号给出。可用 `--caller-id` 选定 MIR 调用者，有多个调用点时还需 `--call-site`。
+
+```sh
+elf="$out/debit-test/debit"
+python3 tests/arm64_elf/machine.py --case forward --symbol arm64_debit::debit \
+    --function-id 2752669733290446812 --caller-id 14080107602950755806 \
+    --elf "$elf" --checked-mir "$elf.mir" --negative
+python3 tests/arm64_elf/machine.py --case charged --elf "$elf" --checked-mir "$elf.mir" --negative
+```
+
+* [ForwardPlan](semantics/src/ForwardPlan.antt) 要求首条语句直接调用一个无泛型参数的函数，
+  两者形参类型一致，实参是逐个按序复制的形参，调用结果存入一个 u64 槽。
+  被调用函数和调用者的余下语句都使用 `control` 支持的子集。检查器同时核对调用目标的 MIR 编号和 ELF 地址。
+* [ForwardSound.correct](semantics/src/ForwardSound.antt) 假设两层栈都有空间、入口参数满足约定、
+  被调用函数及调用后的计算都在有限次内部步骤后正常返回。
+  [ForwardSource](semantics/src/ForwardSource.antt) 用原版 MIR 的调用和回复组合线程执行，
+  [FramePath](semantics/src/FramePath.antt) 将两层机器执行接起来，恢复调用者保存的返回地址。
+  结论包含原版 `Completes`、机器运行、返回值一致和调用者上方栈内存保持。
+  给定初始内存布局，[linked_caller](../../../../tests/arm64_elf/control/Forward.antt.in)
+  得到以调用者为入口的原版 `MayEnd`。
+* `--case charged` 包含 `debit` 的全部检查，并为这两个真实函数证明
+  [all_charged](../../../../tests/arm64_elf/control/Charged.antt.in)。调用者读取跨调用保存的原余额，
+  减去返回的余额。对任意 u64 三元组，使用 SP 为 `0x40000`、X27 为 `0x30000` 的入口，
+  证明调用者在两台机器上都返回 `x − max(x − y × z, 0)`，无须假设两次计算正常结束。
+  负例另行替换调用者编号、重复第二个参数、改坏重载和结果保存指令，并将最后的减法改为加法。
 
 ## 带度量的循环
 

@@ -1,0 +1,68 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ◌<◌
+from A64.Word use W
+from A64Execution.Enter use run
+from A64Execution.Complete use may_end as end_of
+from A64Semantics.ForwardPlan use Space, reply
+use A64Semantics.ForwardPlan as F
+use A64Semantics.ForwardSource as Src
+from A64Semantics.ForwardSound use Agrees, correct
+@INVOCATION@
+
+-- The complete caller and callee share one linked MIR and one ARM map.
+abbrev caller_bytes : List ℕ
+caller_bytes = @CALLER_MIR@
+
+abbrev caller : S.Function
+caller = body caller_bytes
+
+pub exact_caller : ((G.function.run caller_bytes).1 ≡ []) ×
+    (Shape.accepts K.function caller_bytes ≡ true)
+unfolding @GRAMMAR@ @SHAPES@
+exact_caller = (refl, refl)
+
+pub selected_caller : (calls : Calls) → (mir calls).functions @CALLER_ID@ ≡ some caller
+unfolding @GRAMMAR@
+selected_caller calls = refl
+
+pub plain_caller : (calls : Calls) →
+    (caller.generics.parameter_count ≡ 0) × (caller.generics.terms ≡ []) ×
+    (caller.result ≡ S.int S.u64) × (can_start (ctx calls) caller ≡ true)
+unfolding @GRAMMAR@
+plain_caller calls = (refl, refl, refl, refl)
+
+pub ready_caller : (calls : Calls) (args : List Value) →
+    Ready (mir calls) caller (main @CALLER_ID@) args (scalar (S.int S.u64)) (ctx calls)
+ready_caller calls args =
+    let h = plain_caller calls in
+    (selected_caller calls, rw (h.0, h.1) refl, rw h.3 refl, rw h.2 refl)
+
+pub layout : F.accepts caller m @CALLER_PC@ @SITE@ @ID@ ≡ true
+unfolding @GRAMMAR@
+layout = refl
+
+pub parameters : caller.parameters ≡ fn.parameters
+unfolding @GRAMMAR@
+parameters = refl
+
+pub through : (calls : Calls) (s : State) (args : List Value) (fp child x d k : ℕ) (v : Value) →
+    s.pc ≡ @CALLER_PC@ → Space caller fn m s fp child →
+    Arguments (ctx calls) caller args s → x < W →
+    run_function (ctx calls) fn args ≡ later d (pure (integer true x)) →
+    reply (ctx calls) caller args @ID@ (integer true x) ≡ later k (pure v) →
+    Agrees (mir calls) (ctx calls) caller args m s v
+through calls s args fp child x d k v pc space given small done_fn =
+    correct (mir calls) (ctx calls) caller fn args m s fp @SITE@ @PC@ child @ID@ x k v
+        (rw pc layout) parameters space given small
+        (λ u here _ stack input.
+            at_call calls u args child d (integer true x) here stack input done_fn)
+
+pub linked_caller : (calls : Calls) (s : State) (args : List Value) (v : Value)
+    (mem : Memory) (where_at : Placement (mir calls).declarations.target) →
+    initial_memory (mir calls) where_at ≡ done mem →
+    Agrees (mir calls) (ctx calls) caller args m s v →
+    MayEnd (mir calls) (Src.request @CALLER_ID@ args) (returned v) []
+linked_caller calls s args v mem where_at init a =
+    end_of (mir calls) (Src.request @CALLER_ID@ args) v mem where_at init
+        (run (mir calls) caller (main @CALLER_ID@) args (scalar (S.int S.u64))
+            (ctx calls) v (ready_caller calls args) a.0)

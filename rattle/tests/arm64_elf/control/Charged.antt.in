@@ -1,0 +1,70 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ◌-◌, ◌≤◌
+from native.List use get_elem?
+from std.Path use ◌∙◌
+from RattleLanguage.Syntax use copy, local_types, skip, ◌⨾◌
+from RattleDenotation.Expressions use update
+from RattleTrees.Proofs.Tree use pure-bind
+from A64Semantics.Statement use action, source
+from A64Semantics.Binary use result, typed
+from A64Semantics.FramePath use Returned
+@FORWARD@
+
+-- This caller subtracts the reply from its *original* first argument.
+-- The repeated use of slot 0 exercises preservation of the outer frame.
+abbrev difference : S.Body
+difference = source true true true 3 0 (copy 4) ⨾ S.return (copy 3) ⨾ skip
+
+pub continuation : (c : Context) (args : List Value) (v : Value) →
+    reply c caller args @ID@ v ≡ Src.resume c caller args 4 difference v
+unfolding @GRAMMAR@
+continuation c args v = refl
+
+pub slots : (caller.result ≡ S.int S.u64) ×
+    (get_elem? (local_types caller) 3 ≡ some (S.int S.u64)) ×
+    (get_elem? (local_types caller) 4 ≡ some (S.int S.u64))
+unfolding @GRAMMAR@
+slots = (refl, refl, refl)
+
+pub remainder : (c : Context) (x y z t : ℕ) → x < W → t ≤ x →
+    reply c caller (D.args x y z) @ID@ (integer true t) ≡ pure (integer true (x - t))
+remainder c x y z t small fits =
+    let args = D.args x y z in
+    let v = integer true t in
+    let l = update (get_elem? args) 4 v in
+    let a : t < W = omega in
+    let b : result true true x t ≡ x - t = omega in
+    let sub = action c (local_types caller) l true true true 3 0 (copy 4) x t
+        small a slots.1 refl refl fits in
+    let post : Src.rest c caller difference l ≡ pure (integer true (x - t)) =
+        rw (sub, b, slots.0) (simp (pure-bind, typed c true (x - t) (omega))) in
+    continuation c args v ∙ Src.receive c caller args 4 difference t slots.2 a ∙ post
+
+abbrev outer : State → ℕ → ℕ → ℕ → State
+outer before x y z = record (initial before x y z) { pc = @CALLER_PC@ }
+
+pub two_frames : (before : State) (x y z : ℕ) →
+    Space caller fn m (outer before x y z) 0x3fff0 0x3ff70
+unfolding @GRAMMAR@
+two_frames before x y z =
+    ((refl, omega, omega, omega, omega, omega, omega),
+     (refl, omega, omega, omega, omega, omega, omega))
+
+pub all_charged : (calls : Calls) (before : State) (x y z : ℕ) →
+    x < W → y < W → z < W →
+    let t = x - D.answer x y z in
+    MayEnd (mir calls) (Src.request @CALLER_ID@ (D.args x y z)) (returned (integer true t)) [] ×
+        Returned m (outer before x y z) t
+all_charged calls before x y z a b c =
+    let s = outer before x y z in
+    let args = D.args x y z in
+    let r = D.answer x y z in
+    let v = integer true (x - r) in
+    let input : Arguments (ctx calls) caller args s =
+        rw (parameters, matches) (refl, D.given (ctx calls) x y z a b c, supplied before x y z a b c) in
+    let h = through calls s args 0x3fff0 0x3ff70 r (D.delay y z) 0 v refl
+        (two_frames before x y z) input (omega)
+        (rw matches (D.total (ctx calls) x y z a b c))
+        (remainder (ctx calls) x y z r a (omega)) in
+    let bits : x - r ≡ h.1.0 = grind_qf h.1.1 in
+    (linked_caller calls s args v [] blank refl h, subst (Returned m s) (sym bits) h.1.2)
