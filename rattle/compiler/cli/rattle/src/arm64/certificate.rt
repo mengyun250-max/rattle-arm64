@@ -14,6 +14,7 @@ from A64.Script use Program, Started
 from A64.Machine use Bank
 from A64Replay.Packed use AllRead, Crates
 from A64Replay.Sound use checked, Preserved, Matches
+from A64Check.Android use Audited
 from A64Check.Exit use valid, program, status, Observed
 use Rattle.mir.specs.Internal.Parser as P
 use Rattle.mir.specs.Internal.Grammar as G
@@ -44,6 +45,9 @@ startup = (
 pub stop : Observed p fuel
 stop = (refl, (refl, refl, refl, refl, omega))
 
+pub platform : Audited p fuel
+platform = (refl, refl, refl, refl, refl, refl, refl)
+
 pub parsed : AllRead crates
 unfolding body_of nested G.int_ty G.format G.ty G.term G.mode G.rounding G.unary_op
     G.binary_op G.wide_op G.bulk_op G.ordering G.intrinsic G.operand G.projection G.place
@@ -71,12 +75,12 @@ unfolding body_of nested G.int_ty G.format G.ty G.term G.mode G.rounding G.unary
 meaning calls = refl
 
 pub result : Preserved depth main_id crates file size fuel
-result = checked depth main_id crates file size fuel parsed image startup stop meaning
+result = checked depth main_id crates file size fuel parsed image startup stop platform meaning
 ";
 
-/// Every word used by the model is little endian. The header and data
-/// segments are complete. Text beyond this invocation's code window is
-/// inaccessible: zero decodes to Bad, so a fetch there refuses the build.
+/// Bind the complete loadable image, including every word of RX, up
+/// through the end of the file-backed RW segment. Debug sections after
+/// that point are not mapped into the process.
 fn word(input: &[u8], at: usize) -> Option<u32> {
     let &[a, b, c, d] = input.get(at..at.checked_add(4)?)? else {
         return None;
@@ -117,11 +121,10 @@ fn image(out: &mut String, elf: &[u8]) -> Option<()> {
     if code > entry || entry >= data || end > elf.len() || end % 4 != 0 {
         return None;
     }
-    let cutoff = entry.checked_add(0x600)?;
     let mut runs: Vec<(usize, u32)> = Vec::new();
     let mut at = 0usize;
     while at < end {
-        let value = if at >= cutoff && at < data { 0 } else { word(elf, at)? };
+        let value = word(elf, at)?;
         if !matches!(runs.last(), Some(pair) if pair.1 == value) {
             runs.push((at, value));
         }

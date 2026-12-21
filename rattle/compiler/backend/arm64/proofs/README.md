@@ -21,6 +21,10 @@
   [A64Execution](execution/src/Closed.antt) 另有不依赖调度搜索的纯函数证明。
 - [Exit](validation/src/Exit.antt) 检查装载布局、相对重定位和六次启动请求，从实际机器状态取出
   `exit_group` 的参数。要求 x18、栈顶、栈界限和退出状态满足约束。验证时没有传入预期退出码。
+  [Reserved](validation/src/Reserved.antt) 逐步证明已执行指令的显式操作数均避开 x18 和 W18，
+  并对每个执行前缀证明该寄存器不变。[Android](validation/src/Android.antt) 覆盖从进程入口到
+  六次系统调用以及最后一次回复到退出之间的所有取指，内核回复沿用 `Started` 的假设。
+  例如把 `drain` 在真分支执行的 NOP 改为 `MOV X18, X18`，退出码相同，但 `platform` 必须失败。
   [Finish](validation/src/Finish.antt) 证明搜索命中的结果可以按确切步数重新执行。
 - `RATTLE_ARM64_EMIT_CERTIFICATE=1` 可保留 `输出文件.certificate.antt`，含有程序内容。
   单独的核对命令在下面。它只从本仓库固定模板和两个二进制文件构造证明，逐字节比对证书，
@@ -36,7 +40,7 @@ python3 tests/arm64_elf/machine.py --case checked --elf "$out/contract-exe" \
 **范围**　`Preserved` 对通过检查的输入成立。它给出固定 `/app`、装载基址、初始寄存器、
 8 MiB 栈和六次成功的内核回复下的一次返回行为，MIR 端没有外部事件。
 搜索上限为启动后 16384 条指令，MIR 调度器使用上游的 2000 步预算及其循环展开限制。
-未知指令、未建模的内存访问、搜索耗尽或缺少证明会拒绝构建。未编码的后段文本取指会失败。
+未知指令、未建模的内存访问、搜索耗尽或缺少证明会拒绝构建。证书包含整个可执行段和直到文件支持的 RW 段末尾的全部字节，以小端 32 位字为单位读取。
 核验信任原版 AnTT 内核和原生字面量扩展、固定的证书模板、驱动对输入和文件字节的提取、
 手写的 A64 语义与装载模型。跨所有输入、操作系统行为、并发和无限执行的通用编译器定理仍待完成。
 改动证明库后从 `rattle/` 重新运行

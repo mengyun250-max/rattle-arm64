@@ -16,6 +16,7 @@ from RattleMachineTests.Run use by_running, first_memory, ending_from
 from A64.Machine use Bank
 from A64.Script use Started
 from A64Check.Correct use byte
+from A64Check.Android use Audited, Protected, protect
 from A64Check.Exit use valid, program, Exits, status, Observed, sound
 from A64Execution.Closed use main
 from A64Replay.Packed use linked, Crates, Calls, AllRead
@@ -43,12 +44,13 @@ refine depth id crates x proof calls =
 abbrev pub Preserved : ℕ → ℕ → Crates → Bank → ℕ → ℕ → Type 0
 Preserved depth id crates file size fuel =
     AllRead crates × (valid file size ≡ true) ×
+    Protected (program file size) fuel ×
     ((x : ℕ) × Exits (program file size) fuel x × Allowed depth id crates x)
 
 pub checked : (depth id : ℕ) (crates : Crates) (file : Bank) (size fuel : ℕ) →
     let p = program file size in
-    AllRead crates → valid file size ≡ true → Started p → Observed p fuel →
+    AllRead crates → valid file size ≡ true → Started p → Observed p fuel → Audited p fuel →
     Matches depth id crates (status p fuel) → Preserved depth id crates file size fuel
-checked depth id crates file size fuel read elf boot stop result =
+checked depth id crates file size fuel read elf boot stop audit result =
     let p = program file size in
-    (read, elf, (status p fuel, sound p fuel boot stop, refine depth id crates _ result))
+    (read, elf, protect (program file size) fuel audit, (status p fuel, sound p fuel boot stop, refine depth id crates _ result))

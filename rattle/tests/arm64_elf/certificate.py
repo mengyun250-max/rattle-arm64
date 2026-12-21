@@ -15,11 +15,13 @@ PROOFS = Path("compiler/backend/arm64/proofs")
 TEMPLATE = Path("compiler/cli/rattle/src/arm64/certificate.rt")
 NEEDED = {
     "A64Candidate": {"crates", "file", "depth", "main_id", "parsed", "image", "startup",
-                     "stop", "meaning", "result"},
+                     "stop", "platform", "meaning", "result"},
     "A64Replay.Sound": {"Allowed", "Matches", "Preserved", "refine", "checked"},
     "A64Replay.Packed": {"code_of", "linked", "AllRead"},
     "RattleMachineTests.Run": {"by_running"},
     "RattleMachine.Machine": {"MayEnd"},
+    "A64Check.Android": {"Audited", "Protected", "protect"},
+    "A64Check.Reserved": {"audit", "held", "sound", "Safe"},
     "A64Check.Exit": {"sound", "Exits"},
 }
 
@@ -97,7 +99,7 @@ def elftree(elf):
         raise ValueError("invalid segment boundaries")
     runs = []
     for at in range(0, end, 4):
-        value = 0 if entry + 0x600 <= at < data else struct.unpack_from("<I", elf, at)[0]
+        value = struct.unpack_from("<I", elf, at)[0]
         if not runs or runs[-1][1] != value:
             runs.append((at, value))
     runs.append((end, 0))
@@ -178,11 +180,18 @@ def replay(elf_path, mir_path, transcript, work, report, negative, check_tree, e
         wrong = bytearray(elf)
         wrong[entry:entry + 4] = bytes(4)
         bad("missing-first-instruction", render(wrong, depth, main, crates), "startup")
+        # A self-move preserves the final x18 value but reads/writes
+        # Android's reserved register. Replace the executed NOP in drain.
+        code = struct.unpack_from("<Q", elf, 192)[0]
+        drain_arm = (0xF10000DF, 0x540000C0, 0xD503201F, 0xF85E83A6, 0xF10004C6, 0xF81E83A6)
+        if entry == code + 0x100 and elf[code + 64:code + 88] == struct.pack("<6I", *drain_arm):
+            wrong = bytearray(elf)
+            struct.pack_into("<I", wrong, code + 72, 0xaa1203f2)
+            bad("reserved-x18", render(wrong, depth, main, crates), "platform")
         broken = [([(i, b + b"\0" if i == main else b) for i, b in fs], ds) for fs, ds in crates]
         bad("extra-main-byte", render(elf, depth, main, broken), "parsed")
         # Same MIR and valid startup. Change only the return immediate
         # of the direct literal example, keeping a clean exit_group.
-        code = struct.unpack_from("<Q", elf, 192)[0]
         if entry == code + 64 and elf[code + 28:code + 32] == bytes.fromhex("e60080d2"):
             wrong = bytearray(elf)
             struct.pack_into("<I", wrong, code + 28, 0xd2800106)
