@@ -44,9 +44,7 @@ if [[ ! -s build/compiler/proving/logic-hashes/src/lib.rt || ! -e build/call-tab
 fi
 # The first 37 libraries are fixed by the compiler. Four more provide the
 # proof checker. Include the upstream Linux host statements for the verdict.
-sed -En '/name = "(compiler_logic|stated_logic|logic)"/,/^\)/ s|.*"//(.*)": "(.*)",|\1 \2|p' bazel/BUILD.bazel |
-    sed 's|^antt:std|antt/lib|; s|^antt:native|antt/lib/native|; s|^antt:reals|antt/lib/reals|; s|^antt:text|antt/lib/native-text|; s|^antt:|antt/port/|; s|^logic/linux/table|build/call-table|' > "$out/inputs"
-echo 'logic/linux/host RattleLinuxHost' >> "$out/inputs"
+bash bootstrap/arm64-proof-sdk.sh --list > "$out/inputs"
 args=(--threads 1 --target aarch64-android --logic-hashes "$out/hashes")
 while read -r dir name; do
     mapfile -t files < <(find -L "$dir/src" -name '*.antt' -printf '%P\n' | sort)

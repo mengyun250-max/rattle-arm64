@@ -21,7 +21,7 @@ pub fn root() -> Option<String> {
 }
 
 #[unconfined]
-fn with_sdk(words: &[String]) -> Result<Vec<String>, String> {
+pub fn with_sdk(words: &[String], load_checked: bool) -> Result<Vec<String>, String> {
     let root = root().ok_or_else(|| String::from("error: set RATTLE_ARM64_SDK to the proof SDK"))?;
     let hashes = format!("{root}/hashes");
     if std::fs::metadata(&hashes).is_err() {
@@ -37,7 +37,7 @@ fn with_sdk(words: &[String]) -> Result<Vec<String>, String> {
     expanded.push(String::from("--logic-hashes"));
     expanded.push(hashes);
     let checked = format!("{root}/checked");
-    if std::fs::metadata(&checked).is_ok() {
+    if load_checked && std::fs::metadata(&checked).is_ok() {
         expanded.push(String::from("--checked-logic"));
         expanded.push(checked);
     }
@@ -45,11 +45,9 @@ fn with_sdk(words: &[String]) -> Result<Vec<String>, String> {
 }
 
 #[unconfined]
-pub fn checked(words: &[String], needs_sdk: bool) -> Result<(), String>
+pub fn checked(words: &[String], request: &Arguments<'_>) -> Result<(), String>
     panics_only_if { AnttMayPanic }
 {
-    let expanded = if needs_sdk { with_sdk(words)? } else { words.to_vec() };
-    let request = Arguments::parse(&expanded)?;
     let output = request.output;
     if !request.unproved_modules.is_empty() || request.is_sliced || !request.only.is_empty()
         || request.is_trial || !request.if_io_tests.is_empty()
@@ -57,13 +55,13 @@ pub fn checked(words: &[String], needs_sdk: bool) -> Result<(), String>
         return Err(String::from("error: an ARM64 executable needs a complete proof"));
     }
     if !request.checks_source {
-        return proofs::verdict(&request, &Pool::new(request.threads.unwrap_or(1)));
+        return proofs::verdict(request, &Pool::new(request.threads.unwrap_or(1)));
     }
     // Keep intermediate names distinct from every source input. Each
     // phase has its own AnTT project, just like the three commands.
     let theorem = format!("{output}.theorem");
     let typed = format!("{output}.typed");
-    let mut args = Arguments::parse(&expanded)?;
+    let mut args = Arguments::parse(words)?;
     let threads = args.threads.unwrap_or(1);
     args.step = Step::Theorem;
     args.output = &theorem;

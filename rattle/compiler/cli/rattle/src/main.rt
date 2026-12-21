@@ -67,13 +67,25 @@ fn run() -> Result<(), String>
         return print_usage();
     }
 
-    let arguments = Arguments::parse(&words)?;
-    if arguments.target.is_arm64_elf() && matches!(arguments.step, Step::Verdict)
-        && arguments.image.is_none() && !arguments.writes_mir
-    {
-        return arm64::checked(&words, arguments.logic.is_empty() && arguments.logic_hashes.is_none());
-    }
+    let first_parse = Arguments::parse(&words)?;
+    let arm = first_parse.target.is_arm64_elf();
+    let default_proofs = arm && first_parse.logic.is_empty() && first_parse.logic_hashes.is_none()
+        && first_parse.image.is_none()
+        && matches!(first_parse.step, Step::Logic | Step::Contracts | Step::Theorem | Step::Typing | Step::Verdict);
+    let expanded;
+    let (options, arguments) = if default_proofs {
+        let load = !matches!(first_parse.step, Step::Logic) && first_parse.checked_logic.is_none();
+        expanded = arm64::with_sdk(&words, load)?;
+        (expanded.as_slice(), Arguments::parse(&expanded)?)
+    } else {
+        (words.as_slice(), first_parse)
+    };
     disk::remove_old_output(arguments.output)?;
+    if arm && matches!(arguments.step, Step::Verdict) && arguments.image.is_none()
+        && (arguments.checks_source || !arguments.writes_mir)
+    {
+        return arm64::checked(options, &arguments);
+    }
     if !arguments.if_io_tests.is_empty() && !testing::has_io_test(&arguments.if_io_tests)? {
         return disk::write(arguments.output, &[]);
     }

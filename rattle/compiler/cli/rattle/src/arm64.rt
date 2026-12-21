@@ -8,7 +8,7 @@ mod certificate;
 mod dispatch;
 mod hashes;
 
-pub use dispatch::checked;
+pub use dispatch::{checked, with_sdk};
 mod libraries;
 
 use crate::ids::Ids;
@@ -75,10 +75,10 @@ pub fn write(
     ) else {
         return Err(String::from("error: unsupported ARM64 ELF or packed MIR format"));
     };
+    validate(arguments, &source)?;
     if let Ok(mode) = std::env::var("RATTLE_ARM64_EMIT_CERTIFICATE") && mode == "1" {
         disk::write(&format!("{}.certificate.antt", arguments.output), source.as_bytes())?;
     }
-    validate(arguments, &source)?;
     disk::note("ARM64 translation checked against linked MIR MayEnd for /app and the six startup replies")?;
     disk::write_executable(arguments.output, &bytes)
 }

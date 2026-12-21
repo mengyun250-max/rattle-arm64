@@ -14,6 +14,36 @@ A64 指令编码、汇编器和构建调度参考了 [punnerud/rattle 的 arm64-
 `minimum` 对所有 u64 输入对的函数级验证，可用 `--case branches` 复查。
 下文关于拒绝 `verdict` 写可执行文件的记录仅适用于早期版本。
 
+### 独立证明 SDK
+
+在 `rattle/` 完成 `prepare`、完整编译器和宿主链接后，下面的命令给新的 SDK 安装验证依赖。
+编译器放在 `$sdk/bin/rattle`。脚本只复制清单内的 AnTT 文件，解引用源码树里的链接，
+检查原版内置库、ARM64 额外库及驱动列举的导入顺序。可以省略 `logic`，首次构建会在本地检查所需逻辑库。
+
+```sh
+sdk=$(mktemp -d)
+mkdir -p "$sdk/bin"
+install -m 755 "$RATTLE_WORK/rattle-musl" "$sdk/bin/rattle"
+bash bootstrap/arm64-proof-sdk.sh "$sdk"
+export RATTLE_ARM64_SDK="$sdk/share/verify"
+"$sdk/bin/rattle" logic --crate-name logic --target aarch64-android --threads 4 \
+    --output "$RATTLE_ARM64_SDK/checked"
+out=$(mktemp -d)
+fixture=tests/arm64_elf/minimum
+RATTLE_ARM64_EMIT_CERTIFICATE=1 "$sdk/bin/rattle" build \
+    --crate-name arm64_min --target aarch64-android --output "$out/min" \
+    --antt "Lib.antt=$fixture/proofs/Lib.antt" "arm64_min=$fixture/src/main.rt"
+"$sdk/bin/rattle" verdict --mir --crate-name arm64_min --target aarch64-android \
+    --output "$out/min.mir" "$out/min.typed"
+python3 tests/arm64_elf/machine.py --case branches --elf "$out/min" --checked-mir "$out/min.mir"
+```
+
+直接运行驱动时能从可执行文件的位置找到 `share/verify`。若通过显式动态加载器或模拟器启动，
+可设置 `RATTLE_ARM64_SDK` 指向该目录。`checked` 是 `logic` 生成的缓存，只使用与完整驱动匹配的版本。
+显式 `--logic` 与 `--logic-hashes` 保持优先。编译器对机器证明另起隔离的检查项目。
+源程序编译通过后，`--output` 指定的才是可执行文件。同名 `.theorem`、`.typed` 是中间结果。
+开发环境下的 Bionic 编译器用 AOSP 加载器运行，未安装到手机。
+
 ## 直接使用
 
 两个发行包的目标均为 `aarch64-android`，包含同一个 Rattle 编译器入口、匹配的 7 个标准库模块、
