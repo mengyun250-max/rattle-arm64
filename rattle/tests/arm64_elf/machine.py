@@ -986,6 +986,47 @@ def verify_initial(work, report, negative):
           "no axioms, holes or cached proof")
 
 
+def verify_behavior(work, report, negative):
+    from certificate import BEHAVIOR_NEEDED
+    src = project_files(PROJECT / "behavior", work / "behavior")
+    required = {
+        **BEHAVIOR_NEEDED,
+        "A64Behavior.Boundary": {"invisible", "readable", "writable", "store", "invalid",
+                                 "thread_exit", "exit_group", "svc", "before", "at_exit"},
+    }
+    result = check_tree(src, required, ("nat", "char", "string"))
+    modules = [m for m in result["modules"] if m["name"].startswith("A64Behavior")]
+    count = sum(m["counts"]["admitted"] for m in modules)
+    if negative:
+        result["negative"] = {}
+        changes = [
+            ("unmapped", "Boundary", "known 0 ≡ 99", "known 0 ≡ 17", "invisible"),
+            ("read_only", "Boundary", "known 8 ≡ 17", "known 8 ≡ 99", "readable"),
+            ("write_permission", "Boundary", "false 0 1 8", "false 0 1 16", "store"),
+            ("thread_exit", "Boundary", "(cpu 93)) ≡ crashed", "(cpu 93)) ≡ exited 93", "thread_exit"),
+            ("exit_tick", "Boundary", "3 9 2 ≡ 0", "3 9 3 ≡ 0", "before"),
+            ("wrong_exit_group", "Boundary", "Svc 0 (cpu 94)", "Svc 0 (cpu 93)", "exit_group"),
+            ("wrong_status", "Observe", "(exited (s.r 0 % 256))", "(exited (suc (s.r 0 % 256)))", "timeline"),
+            ("wrong_clock", "Agreement", "why.clock t,", "0,", "correct"),
+            ("guard_length", "Protocol", "0x30000000 0x4000", "0x30000000 0x1000", "checked"),
+        ]
+        for label, module, old, new, target in changes:
+            path = src / f"{module}.antt"
+            text = path.read_text(encoding="utf-8")
+            if text.count(old) != 1:
+                raise ValueError(f"cannot locate the behavior mutation {label}")
+            path.write_text(text.replace(old, new), encoding="utf-8")
+            failed = expect_mismatch(src, f"A64Behavior.{module}")
+            path.write_text(text, encoding="utf-8")
+            if failed != [target]:
+                raise ValueError(f"wrong theorem failed for {label}: {failed}")
+            result["negative"][label] = failed
+    if report:
+        publish(report, result)
+    print(f"A64Behavior: accepted {len(modules)} modules, {count} declarations, "
+          "no axioms, holes or cached proof")
+
+
 def verify_semantics(work, report, negative):
     src = project_files(PROJECT / "semantics", work / "semantics")
     result = check_tree(src, SEMANTICS_REQUIRED, ("nat", "char", "string"))
@@ -1866,7 +1907,7 @@ def verify(inputs, work, report=None, negative=False, mir_dir=None, crate_dir=No
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--case", choices=[*CASES, "checked", "process", "chain", "layout", *AUTOMATIC, *SCALARS, "semantics", "lowering", "launch", "initial", "startup", "boot", "literal", "selection", "constants", "syscalls", "adapters", "buffers", "contracts", "all"], default="contract",
+    parser.add_argument("--case", choices=[*CASES, "checked", "process", "chain", "layout", *AUTOMATIC, *SCALARS, "semantics", "lowering", "launch", "initial", "behavior", "startup", "boot", "literal", "selection", "constants", "syscalls", "adapters", "buffers", "contracts", "all"], default="contract",
                         help="replay checked builds or construct process or all-input call chain proofs, check ELF page isolation, x18 independence, Linux inputs, allocation and stack lowering, an ELF, startup, entry to main, literal, selection, constant loads, syscall wrappers, compatibility adapters, buffer conversions, both contracts, or all three main examples")
     inputs_group = parser.add_mutually_exclusive_group()
     inputs_group.add_argument("--elf", type=Path, help="read this already built PIE, never execute it")
@@ -1947,12 +1988,13 @@ def main():
         return
     if args.checked_mir or args.certificate:
         parser.error("--checked-mir and --certificate require --case checked, process or chain")
-    if args.case in ("lowering", "semantics", "launch", "initial"):
+    if args.case in ("lowering", "semantics", "launch", "initial", "behavior"):
         if args.elf or args.sdk or args.elf_dir or args.literal_mir:
             parser.error("this proof uses no input executable")
         with tempfile.TemporaryDirectory() as tmp:
             verify_case = {"lowering": verify_lowering, "semantics": verify_semantics,
-                           "launch": verify_launch, "initial": verify_initial}[args.case]
+                           "launch": verify_launch, "initial": verify_initial,
+                           "behavior": verify_behavior}[args.case]
             verify_case(Path(tmp), args.report, args.negative)
         return
     if args.case == "literal":

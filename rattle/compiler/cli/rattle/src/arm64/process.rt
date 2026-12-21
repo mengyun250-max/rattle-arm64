@@ -4,6 +4,7 @@
 
 pub const IMPORTS: &str = "\
 use A64Launch.Layout as Layout
+use A64Behavior.Preservation as Behavior
 use A64Initial.Environment as E
 use A64Initial.Body as B
 use A64Initial.Closed as F
@@ -181,6 +182,9 @@ linux_inputs calls = (refl, refl, λ u. refl)
 
 pub linux_run : (calls : Calls) → Linux.Standard depth main_id crates file size uniform.0 calls
 linux_run = Linux.standard depth main_id crates file size uniform.0 extra_statics uniform.2 linux_inputs
+
+pub behavior : (calls : Calls) → Behavior.Standard depth main_id crates file size uniform.0 calls
+behavior calls = Behavior.standard depth main_id crates file size uniform.0 calls pages startup (linux_run calls)
 ";
 
 // Optional additional theorem. It starts at the BL in main, not

@@ -1,0 +1,91 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Machine use
+    Bank, Fault, Map, Next, State, Svc, allowed, fetch, iterate, run, sequence, step
+from A64.Platform use avoids, observed
+from A64.Script use mapped
+from A64Behavior.History use prefix
+from A64Behavior.Isolation use Keeps, Local, change, data_at, hide
+from A64Check.Exit use program
+from A64Check.Reserved use Safe
+from A64Launch.Layout use SafeImage
+from A64Launch.Pages use Separate
+from A64Launch.Permissions use Instruction, executable, legal
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from std.Bool use false, true
+from std.Logic use ◌≢◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+stuck : (m : Map) (n : ℕ) → iterate m n Fault ≡ Fault
+stuck m zero = refl
+stuck m (suc i) = refl
+
+-- Success of the whole segment rules out a failing access, unsupported
+-- instruction or failed fetch anywhere in the segment, including its last step.
+pub continued : (m : Map) (n i : ℕ) (s t z : State)
+    → run m n s ≡ Svc 0 z
+    → i < n
+    → run m i s ≡ Next t
+    → step m t ≢ Fault
+continued m n i s t z end before hit stopped =
+    let k = n - (i + 1) in
+    let split : n ≡ i + suc k = omega before in
+    let h : Svc 0 z ≡ Fault =
+      sym end
+      ∙ ap (λ j. run m j s) split
+      ∙ sequence m i (suc k) (Next s)
+      ∙ ap (iterate m (suc k)) hit
+      ∙ ap (iterate m k) stopped
+      ∙ stuck m k in
+    grind_qf only h
+
+mod _ (file : Bank) (size : ℕ) where
+  abbrev map : ℕ → ℕ → Map
+  map = mapped (program file size)
+
+  mod _ (high phase : ℕ) where
+    abbrev m : Map
+    m = map high phase
+
+    pub record At (x : ℕ) (t : State) : Type 0 where
+      pub held : t.r 18 ≡ x
+      pub avoids_x18 : avoids (fetch m t.pc) ≡ true
+      pub preserved : observed t (step m t) ≡ x
+      pub supported : step m t ≢ Fault
+      pub fetched : Instruction file size t.pc
+      pub protected : (ceiling later a : ℕ)
+          → allowed (map ceiling later) false a ≡ true
+          → (t.pc + 4 ≤ a) × Separate (t.pc + 3) a
+
+    pub record Segment (s : State) (x n : ℕ) (z : State) : Type 0 where
+      pub stopped : run m n s ≡ Svc 0 z
+      pub safe : (i : ℕ) → i < n → (t : State) × (run m i s ≡ Next t) × At x t
+      pub frozen : Keeps m s.mem z.mem
+      pub independent : (bank : Bank) → run m n (change m bank s) ≡ Svc 0 (change m bank z)
+      pub every : (bank : Bank) (i : ℕ) → Local m bank s (run m i s) (run m i (change m bank s))
+
+    pub verified :
+        SafeImage file size
+        → (s : State) (x n : ℕ) (z : State) → run m n s ≡ Svc 0 z
+        → Safe m n (Next s) x
+        → Segment s x n z
+    verified cert s x n z end ok = record {
+      stopped = end;
+      safe = λ i before.
+          let h = ok i before in
+          let t = h.0 in
+          let good = continued m n i s t z end before h.1 in
+          (t, h.1,
+            record {
+              held = h.2;
+              avoids_x18 = h.3;
+              preserved = h.4;
+              supported = good;
+              fetched = executable file size high phase t.pc cert.layout (legal m t good);
+              protected = λ ceiling later a permitted.
+                  let proof = cert.runtime high phase ceiling later t a good permitted in
+                  (proof.1, proof.2);
+            });
+      frozen = subst (λ r. Keeps m s.mem (data_at s.mem r)) end (prefix m s.mem n s).1;
+      independent = λ bank. (prefix m bank n s).0 ∙ ap (hide m bank) end;
+      every = λ bank i. prefix m bank i s;
+    }

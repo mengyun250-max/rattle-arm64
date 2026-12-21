@@ -554,7 +554,9 @@ python3 tests/arm64_elf/machine.py --case chain --elf "$out/chain" \
 
 ```sh
 python3 tests/arm64_elf/machine.py --case initial --negative --report "$out/initial.json"
-python3 tests/arm64_elf/machine.py --case chain --elf "$out/chain"     --checked-mir "$out/chain.mir" --certificate "$out/chain.certificate.antt"     --invocation tests/arm64_elf/chain/invocation.json --report "$out/ticket.json" --negative
+python3 tests/arm64_elf/machine.py --case chain --elf "$out/chain" \
+    --checked-mir "$out/chain.mir" --certificate "$out/chain.certificate.antt" \
+    --invocation tests/arm64_elf/chain/invocation.json --report "$out/ticket.json" --negative
 ```
 
 [示例配置](../../../../tests/arm64_elf/chain/invocation.json) 采用 16 MiB 软栈限制。
@@ -592,6 +594,44 @@ python3 tests/arm64_elf/machine.py --case chain --elf "$out/chain"     --checked
   或使实际的栈设置失效。每项都须在对应声明处被拒绝。
 - 结论针对接受的具体配置及前述不读取输入数据的整数程序。参数和环境的组合需要逐份复验。
   模型尚未包括任意装载基址上的执行、内核调用失败、任意带外部 I/O 的 MIR 或整个编译器。
+
+### 进程行为与内存权限
+
+两个结构化模式生成的证书都要求 [Process](behavior/src/Preservation.antt)。
+默认的 `behavior` 对应 `/app`。提供启动配置后，外部复验器还检查 `profile_behavior`。
+证明针对一次具体编译，检查的是证书中同一份 ELF 和已链接 MIR。提供给启动的参数、
+环境和软栈限制固定后，初始寄存器、标志和未占用的初始栈内容仍全称量化。
+
+1. [Startup.Trace](behavior/src/Startup.antt) 从 ELF 入口开始，用实际的系统调用状态
+   串起六段执行。每次成功回复给出下一段的起始状态。[Protocol.Calls](behavior/src/Protocol.antt)
+   逐项约束 PC、系统调用号、六个参数、`x18` 和忽略 SIGPIPE 的数据。
+   顺序为 `prlimit64`、两次匿名映射、`rt_sigaction`、栈映射和保护区的 `mprotect`。
+2. [Trace.Segment](behavior/src/Trace.antt) 覆盖这六段和主程序。每条执行过的指令都能
+   从文件的 RX 段取出，能在模型中执行，不使用 `x18`，取指页与所有阶段的可写页分离。
+   [History.prefix](behavior/src/History.antt) 对任意长度前缀证明，不能写入的单元保持原值。
+   在同一映射阶段任意改动既不可读又不可写的单元，得到的结果只会相应改变这些隐藏单元。
+   [逐指令证明](behavior/src/Instructions.antt) 覆盖模型的 53 种指令构造，包括窄存取、成对存取、
+   异常和错误解码。映射改变后按新权限重新应用结论。
+3. [Observe.watch](behavior/src/Observe.antt) 从第六次成功回复开始，按指令步数给出
+   上游 [Behavior](../../refinement/behavior/src/Behavior.antt) 的快照。普通前缀显示运行中，
+   实际 `SVC 0` 且 `x8 = 94` 才显示退出。其他系统调用、断点和故障显示崩溃。
+   `Process.body` 的长度正好是快照首次显示退出的时刻。六次启动请求单独记录，
+   这段程序执行期间没有用户事件、额外分配或拒绝记录。
+4. [Agreement.explanation](behavior/src/Agreement.antt) 从已装载的 MIR 内存出发，
+   将终止的 `Steps` 接上停机后的暂停，构造一条满足上游线程与写入公平性定义的无限运行。
+   同一条运行解释全部快照。时钟单调不减且无上界，允许 MIR 与机器的指令步数不同。
+   对每一种调用挂起条件都构造上游 `Explanation`，并推出 `Allows`。
+
+执行模型仍只包含这里的单线程 ARM64 子集、固定地址和成功的内核回复。上述行为观察
+从启动完成开始，未建模任意内核、信号、线程或用户 I/O。上游 x86-64 专用的
+`IsCompiledFrom` 还要求对所有允许的宿主和启动进行证明。
+
+```sh
+python3 tests/arm64_elf/machine.py --case behavior --negative --report "$out/behavior.json"
+```
+
+反例包括错误的读写权限、混用 `exit` 和 `exit_group`、错开退出时刻、
+把 MIR 时钟固定为零和缩小保护区。检查要求在指定定理上出现类型错误。
 
 ## 带度量的循环
 

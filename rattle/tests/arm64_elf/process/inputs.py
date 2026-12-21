@@ -51,6 +51,8 @@ def rejected_fields(out):
 
 def ticket(out):
     data = json.loads((out / "chain.json").read_text(encoding="utf-8"))["arm64"]
+    if "Allows" not in data["behavior"] or "A64Behavior.Trace.Segment" not in data["memory"]:
+        raise ValueError("missing process coverage in the machine report")
     saved = data["invocation"]
     if (saved["argc"], saved["envc"], saved["argument_bytes"], saved["stack_limit_bytes"],
             saved["usable_stack_bytes"], saved["stack_mmap_bytes"]) != (

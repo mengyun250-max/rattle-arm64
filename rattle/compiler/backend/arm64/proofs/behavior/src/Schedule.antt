@@ -1,0 +1,67 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Adapted from RattleMachine.Proofs.Fairness (Copyright 2026 Anthropic PBC).
+-- A finite prefix followed by a halted state supplies a fair infinite
+-- schedule. Preserve the exact initial state of the checked placement.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌≤◌
+from RattleDenotation.Program use Program
+from RattleLanguage.Options use all
+from RattleMachine.Fairness use IsFair, MayHang, Run, access_count, is_runnable, missed_writes
+from RattleMachine.History use Message
+from RattleMachine.Machine use Outcome, State, Step, Steps, first_step, halted, no_steps, pauses
+from native.Bool use leb
+from std.Bool use false, false≢true
+from std.List use []
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ (p : Program) where
+  pub record Finished (first : State) (out : Outcome) : Type 0 where
+    pub run : Run p
+    pub starts : first ≡ run.state 0
+    pub length : ℕ
+    pub final :
+        (t : ℕ) → length ≤ t → (run.state t ≡ halted out []) × (missed_writes (run.step t) ≡ [])
+
+  mod _ (s : State) (r : Run p) (h : Step p s (r.state 0)) where
+    abbrev states : ℕ → State
+    states zero = s
+    states (suc i) = r.state i
+
+    abbrev prepend : Run p
+    prepend = record { state = states; step = elim [ zero ↦ h | suc i ↦ r.step i ] }
+
+  from_path :
+      {first last : State} (v : Outcome) → Steps p first last → Finished last v → Finished first v
+  from_path v (no_steps _) done = done
+  from_path {first} v (first_step h rest) done =
+      let tail = from_path v rest done in
+      let next = prepend first tail.run (subst (Step p first) tail.starts h) in
+      record {
+        run = next;
+        starts = refl;
+        length = suc tail.length;
+        final = elim [
+          | zero ↦ λ bad. absurd (omega only bad)
+          | suc i ↦ λ enough. tail.final i (omega only enough)
+        ];
+      }
+
+  pub finish : (s : State) (v : Outcome) → Steps p s (halted v []) → Finished s v
+  finish s v steps = from_path v steps (record {
+    run = record { state = λ _. halted v []; step = λ _. pauses _ };
+    starts = refl;
+    length = 0;
+    final = λ _ _. (refl, refl);
+  })
+
+  pub fair : (s : State) (v : Outcome) (path : Finished s v) (hang : MayHang) → IsFair hang path.run
+  fair s v path hang = record {
+    to_threads = λ id now.
+        let later = now + path.length in
+        let no : is_runnable hang (path.run.state later) id ≡ false =
+          rw (path.final later omega).0 refl in
+        (later, omega, λ h. absurd (false≢true (sym no ∙ h)));
+    to_writes = λ now. (path.length,
+        λ t h.
+          ap (all λ (w : Message). leb (access_count (path.run.state now)) w.access)
+            (path.final t h).1);
+  }

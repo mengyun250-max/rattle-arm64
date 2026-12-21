@@ -1,0 +1,114 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Elf use read64
+from A64.Machine use Result, State, put
+from A64.Script use Mmap, Program, Started, bias, captured, reply, s1, s2, s3, s4, s5, s6, sp
+from A64.Word use W
+use A64Initial.Environment as Env
+from A64Initial.Environment use Same
+from A64Initial.Linux use reference
+from A64Initial.StackPlan use allocation
+from A64Initial.Vectors use Command, needed
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
+from std.Path use ◌∙◌, ◌≡◌
+
+-- The successful response to prlimit64 writes the two rlimit words.
+abbrev pub limits : Command → State → State
+limits c s = record (reply s 0) { mem = put (put s.mem (sp - 112) c.soft) (sp - 104) (W - 1) }
+
+abbrev pub Signal : State → Type 0
+Signal z =
+    (z.mem (sp - 144) ≡ 1)
+    × (z.mem (sp - 136) ≡ 0)
+    × (z.mem (sp - 128) ≡ 0)
+    × (z.mem (sp - 120) ≡ 0)
+
+mod _ (p : Program) (x : ℕ) where
+  abbrev entry : ℕ
+  entry = read64 p.file 24
+
+  abbrev pub Request : State → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+  Request z delta nr a b c d e f =
+      (z.pc ≡ bias + (entry + delta))
+      × (z.r 8 ≡ nr)
+      × (z.r 0 ≡ a)
+      × (z.r 1 ≡ b)
+      × (z.r 2 ≡ c)
+      × (z.r 3 ≡ d)
+      × (z.r 4 ≡ e)
+      × (z.r 5 ≡ f)
+      × (z.r 18 ≡ x)
+
+  abbrev pub MapRW : State → ℕ → ℕ → Type 0
+  MapRW z delta n = Request z delta 222 0 n 3 0x22 (W - 1) 0
+
+  -- The syscall interface is stated directly in terms of the real
+  -- registers at each SVC. No reference run occurs in the conclusion.
+  pub record Calls (c : Command) (one two three four five six : State) : Type 0 where
+    pub prlimit64 : Request one 0x15c 261 0 3 0 (sp - 112) 0 0
+    pub page : MapRW two 0x194 16384
+    pub vectors : MapRW three 0x384 (needed c)
+    pub rt_sigaction : Request four 0x430 134 13 (sp - 144) 0 8 0 0
+    pub ignore_pipe : Signal four
+    pub stack : MapRW five 0x464 (allocation c)
+    pub mprotect : Request six 0x490 226 0x30000000 0x4000 0 0 0 0
+
+  -- The length of an anonymous mapping is the only argument which
+  -- varies with the command. All other arguments come from Started.
+  abbrev pub resize : State → ℕ → State
+  resize s n = record s { r = put s.r 1 n }
+
+  mapped : (r t : Result) (delta base n : ℕ)
+      → Mmap t (entry + delta) base
+      → Same x r (resize (captured t) n)
+      → MapRW (captured r) delta n
+  mapped r t delta base n h k =
+      (k.1 ∙ h.1, k.3 ∙ h.2, k.4 ∙ h.3, k.5, k.6 ∙ h.5, k.7 ∙ h.6, k.8 ∙ h.7, k.9 ∙ h.8, k.10)
+
+  pub checked : (c : Command) (a b d e f g : Result)
+      → Started p
+      → Same x a (s1 p)
+      → Same x b (s2 p)
+      → Same x d (resize (s3 p) (needed c))
+      → Same x e (s4 p)
+      → Signal (captured e)
+      → Same x f (resize (s5 p) (allocation c))
+      → Same x g (s6 p)
+      → Calls c (captured a) (captured b) (captured d) (captured e) (captured f) (captured g)
+  checked c a b d e f g h i j k l signal m n = record {
+    prlimit64 = (i.1 ∙ (omega h.0.1), i.3 ∙ h.0.2, i.4 ∙ h.0.3, i.5 ∙ h.0.4, i.6 ∙ h.0.5,
+        i.7 ∙ h.0.6, i.8 ∙ h.0.7, i.9 ∙ h.0.8, i.10);
+    page = (j.1 ∙ h.1.1, j.3 ∙ h.1.2, j.4 ∙ h.1.3, j.5 ∙ h.1.4, j.6 ∙ h.1.5, j.7 ∙ h.1.6,
+        j.8 ∙ h.1.7, j.9 ∙ h.1.8, j.10);
+    vectors = mapped d _ 0x384 30 (needed c) h.2 k;
+    rt_sigaction = (l.1 ∙ (omega h.3.1), l.3 ∙ h.3.2, l.4 ∙ h.3.3, l.5 ∙ h.3.4, l.6 ∙ h.3.5,
+        l.7 ∙ h.3.6, l.8 ∙ h.3.7, l.9 ∙ h.3.8, l.10);
+    ignore_pipe = signal;
+    stack = mapped f _ 0x464 0x81d000 (allocation c) h.4 m;
+    mprotect = (n.1 ∙ (omega h.5.1), n.3 ∙ h.5.2, n.4 ∙ h.5.3, n.5 ∙ h.5.4, n.6 ∙ h.5.5,
+        n.7 ∙ h.5.6, n.8 ∙ h.5.7, n.9 ∙ h.5.8, n.10);
+  }
+
+  resized : (r : Result) (t : State) (n : ℕ) → Same x r t → t.r 1 ≡ n → Same x r (resize t n)
+  resized r t n h k = (h.0, h.1, h.2, h.3, h.4, h.5 ∙ k, h.6, h.7, h.8, h.9, h.10)
+
+  pub fixed : (a b d e f g : Result)
+      → Started p
+      → Same x a (s1 p)
+      → Same x b (s2 p)
+      → Same x d (s3 p)
+      → Same x e (s4 p)
+      → Env.Signal (captured e) (s4 p)
+      → Same x f (s5 p)
+      → Same x g (s6 p)
+      → Calls reference
+          (captured a)
+          (captured b)
+          (captured d)
+          (captured e)
+          (captured f)
+          (captured g)
+  fixed a b d e f g h i j k l sig m n =
+      let signal : Signal (captured e) =
+        (sig.0 ∙ h.3.10, sig.1 ∙ h.3.11, sig.2 ∙ h.3.12, sig.3 ∙ h.3.13) in
+      checked reference a b d e f g h i j (resized d (s3 p) 30 k h.2.4) l signal
+        (resized f (s5 p) 0x81d000 m h.4.4) n

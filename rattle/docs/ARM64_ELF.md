@@ -32,6 +32,9 @@ A64 指令编码、汇编器和构建调度参考了 [punnerud/rattle 的 arm64-
 该结论从 `main` 的实际调用点开始，覆盖所有符合参数个数的 u64 向量，并给出同时在栈上的帧所需字节数。
 [`--case layout`](../compiler/backend/arm64/proofs/README.md#elf-页权限与重定位)
 可独立检查本移植布局的 ELF，覆盖 4 KiB / 16 KiB 页隔离及相对重定位的写入范围。
+两个模式都包含[进程行为与内存权限](../compiler/backend/arm64/proofs/README.md#进程行为与内存权限)证明。
+它检查从入口到退出每段执行的取指、数据访问和六次启动请求，并在启动完成后用上游
+`RattleBehavior.Explanation` 和 `Allows` 证明整条无用户事件的退出行为。
 使用 `RATTLE="$sdk/bin/rattle" bash tests/arm64_elf/process/check.sh` 复查三个模式。
 下文关于拒绝 `verdict` 写可执行文件的记录仅适用于早期版本。
 

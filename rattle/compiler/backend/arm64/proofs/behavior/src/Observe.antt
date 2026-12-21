@@ -1,0 +1,68 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Machine use Brk, Fault, Map, Next, Result, State, Svc, iterate, run, step
+from A64Check.Finish use find
+from A64Check.Reserved use Safe
+from A64Launch.PlatformRun use CleanOn
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌<◌, ◌≤◌
+from RattleBehavior.Behavior use Behavior, Snapshot, Status, crashed, exited, running
+from native.Bool use eqb
+from std.Bool use cond
+from std.List use []
+from std.Path use refl, ◌≡◌
+
+-- Observations start at the return from the sixth startup request.
+-- Only a silent prefix and exit_group are admitted. Every other trap,
+-- including any other system call, is classified as a crash.
+abbrev pub quiet : Status → Snapshot
+quiet status = record {
+  status = status;
+  trace = [];
+  ledger = record { asked = λ _. 0; refused_maps = λ _. 0; refused_threads = 0 };
+}
+
+abbrev pub status : Result → Status
+status (Next _) = running
+status (Svc zero s) = cond (eqb (s.r 8) 94) (exited (s.r 0 % 256)) crashed
+status _ = crashed
+
+abbrev pub watch : Map → State → Behavior
+watch m s i = quiet (status (find m i (Next s)).1)
+
+pub record Timeline (b : Behavior) (v : ℕ) : Type 0 where
+  pub duration : ℕ
+  pub before : (k : ℕ) → k < duration → b k ≡ quiet running
+  pub after : (k : ℕ) → duration ≤ k → b k ≡ quiet (exited v)
+
+pub walking :
+    (m : Map) (r : Result) (n : ℕ) (u : State) → iterate m n r ≡ Next u → (find m n r).1 ≡ Next u
+walking m r zero u h = h
+walking m (Next s) (suc n) u h = walking m (step m s) n u h
+walking m (Svc j s) (suc n) u h = grind_qf only h
+walking m (Brk j s) (suc n) u h = grind_qf only h
+walking m Fault (suc n) u h = grind_qf only h
+
+pub complete : (m : Map) (r : Result) (n k : ℕ) (t : State)
+    → iterate m n r ≡ Svc 0 t
+    → n ≤ k
+    → (find m k r).1 ≡ Svc 0 t
+complete m r zero zero t h later = h
+complete m r zero (suc k) t h later = rw h refl
+complete m r (suc n) zero t h later = grind_qf only later
+complete m (Next s) (suc n) (suc k) t h later = complete m (step m s) n k t h (omega later)
+complete m (Svc j s) (suc n) (suc k) t h later = grind_qf only h
+complete m (Brk j s) (suc n) (suc k) t h later = grind_qf only h
+complete m Fault (suc n) (suc k) t h later = grind_qf only h
+
+abbrev pub timeline : (m : Map) (s : State) (n : ℕ) (t : State) (top x v : ℕ)
+    → run m n s ≡ Svc 0 t
+    → CleanOn top x t
+    → t.r 0 ≡ v
+    → Safe m n (Next s) x
+    → Timeline (watch m s) v
+timeline m s n t top x v h clean bits safe =
+    let low : t.r 0 % 256 ≡ v = omega (clean.4, bits) in
+    record {
+      duration = n;
+      before = λ k earlier. let a = safe k earlier in rw (walking m (Next s) k a.0 a.1) refl;
+      after = λ k later. rw (complete m (Next s) n k t h later, clean.0, low) refl;
+    }

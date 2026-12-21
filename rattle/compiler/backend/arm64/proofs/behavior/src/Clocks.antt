@@ -1,0 +1,56 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64Behavior.Observe use Timeline, quiet
+from A64Behavior.Schedule use Finished
+from A64Check.Correct use byte
+from A64Execution.Solo use single
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from RattleBehavior.Behavior use
+    Behavior, Explains, Source, exited, has_returned, is_running, running
+from RattleMachine.Fairness use Run
+from RattleMachine.Machine use halted, returned
+from RattleMachine.Thread use new_thread
+from RattleMemory.Memory use Memory
+from native.Bool use ltb
+from std.Bool use cond
+from std.List use []
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use sym, ◌≡◌
+
+-- Hold the first MIR state while the program executes silently. At
+-- exit use the last state, then continue advancing through its pauses.
+abbrev pub clock : ℕ → ℕ → ℕ → ℕ
+clock n d t = cond (ltb t n) 0 (d + t)
+
+pub ordered : (n d t : ℕ) → clock n d t ≤ clock n d (suc t)
+ordered n d t = grind_qf
+
+pub unbounded : (n d goal : ℕ) → (t : ℕ) × goal ≤ clock n d t
+unbounded n d goal = (n + goal, grind_qf)
+
+mod _ (source : Source) (r : Run source.program) where
+  pub begin : (mem : Memory)
+      → single mem (new_thread source.main) ≡ r.state 0
+      → Explains source r 0 (quiet running)
+  begin mem first = rw (sym first) (is_running, λ resource. omega, λ _. omega, λ _. omega)
+
+  pub end :
+      (v t : ℕ) → r.state t ≡ halted (returned (byte v)) [] → Explains source r t (quiet (exited v))
+  end v t last = rw last (has_returned, tt, λ _. omega, λ _. omega)
+
+mod _ (source : Source) (mem : Memory) (b : Behavior) (v : ℕ) where
+  pub at_time :
+      (times : Timeline b v)
+      (path : Finished source.program (single mem (new_thread source.main)) (returned (byte v)))
+      (t : ℕ)
+      → Explains source path.run (clock times.duration path.length t) (b t)
+  at_time times path t =
+      let split : (t < times.duration) ⊎ (times.duration ≤ t) = omega in
+      elim split [
+        | inl lt ↦
+            let a : clock times.duration path.length t ≡ 0 = grind_qf lt in
+            rw (a, times.before t lt) (begin source path.run mem path.starts)
+        | inr ge ↦
+            let a : path.length ≤ clock times.duration path.length t = grind_qf ge in
+            let k = clock times.duration path.length t in
+            rw (times.after t ge) (end source path.run v k (path.final k a).0)
+      ]

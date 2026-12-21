@@ -1,0 +1,60 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Regression points for both edges of a silent execution and for
+-- cells with the three permissions used by the startup mappings.
+from A64.Machine use Bank, Fault, Map, State, Svc, transfer
+from A64Behavior.Clocks use clock
+from A64Behavior.Isolation use mask
+from A64Behavior.Observe use status
+from Prim.Native.Nat use ℕ
+from RattleBehavior.Behavior use crashed, exited
+from native.Bool use eqb
+from std.Bool use false, true, ◌&&◌
+from std.Path use refl, ◌≡◌
+
+abbrev map : Map
+map = record { base = 0; image = λ _. 0; low = 16; high = 24; extra = λ load a. load && eqb a 8 }
+
+abbrev known : Bank
+known = λ _. 17
+
+abbrev hidden : Bank
+hidden = λ _. 99
+
+pub invisible : mask map hidden known 0 ≡ 99
+invisible = refl
+
+pub readable : mask map hidden known 8 ≡ 17
+readable = refl
+
+pub writable : mask map hidden known 16 ≡ 17
+writable = refl
+
+pub store : (s : State) → transfer map s false 0 1 8 ≡ Fault
+store s = refl
+
+pub invalid : (s : State) → transfer map s true 0 1 1 ≡ Fault
+invalid s = refl
+
+abbrev cpu : ℕ → State
+cpu nr = record {
+  r = λ _. nr;
+  pc = 0;
+  sp = 0;
+  mem = hidden;
+  nzcv = record { n = false; z = false; c = false; v = false };
+}
+
+pub exit_group : status (Svc 0 (cpu 94)) ≡ exited 94
+exit_group = refl
+
+pub thread_exit : status (Svc 0 (cpu 93)) ≡ crashed
+thread_exit = refl
+
+pub svc : status (Svc 1 (cpu 94)) ≡ crashed
+svc = refl
+
+pub before : clock 3 9 2 ≡ 0
+before = refl
+
+pub at_exit : clock 3 9 3 ≡ 12
+at_exit = refl

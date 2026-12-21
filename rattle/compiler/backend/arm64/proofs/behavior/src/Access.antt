@@ -1,0 +1,67 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Machine use
+    Bank, Map, State, aligned_sp, allowed, deposit, insert8, move_pair, narrow, post_byte, put,
+    read, transfer, unit8
+from A64.Word use wrap
+from A64Behavior.Isolation use Keeps, Local, change, disjoint, guard, mask, update, visible
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌^◌
+from native.Bool use eqb
+from std.Bool use Bool, false, not, true, ◌&&◌
+from std.Path use refl, ◌∙◌, ◌≡◌
+
+pub single : (m : Map) (u : Bank) (s : State) (l : Bool) (d n a : ℕ)
+    → Local m u s (transfer m s l d n a) (transfer m (change m u s) l d n a)
+single m u s true d n a =
+    guard m u s (aligned_sp s n && allowed m true a) _ _
+      λ h. (rw (visible m u s.mem a true (grind_qf h)) refl, λ i blocked. refl)
+single m u s false d n a = guard m u s (aligned_sp s n && allowed m false a) _ _ λ h.
+    let ok : allowed m false a ≡ true = grind_qf h in
+    (rw (update m u s.mem a (read s.r d) ok) refl, disjoint m s.mem a (read s.r d) ok)
+
+pub store_two : (m : Map) (u mem : Bank) (a b x y : ℕ)
+    → allowed m false a ≡ true
+    → allowed m false b ≡ true
+    → (put (put (mask m u mem) a x) b y ≡ mask m u (put (put mem a x) b y))
+      × Keeps m mem (put (put mem a x) b y)
+store_two m u mem a b x y h k = (rw (update m u mem a x h) (update m u (put mem a x) b y k),
+    λ i blocked. disjoint m (put mem a x) b y k i blocked ∙ disjoint m mem a x h i blocked)
+
+pub pair : (m : Map) (u : Bank) (s : State) (l : Bool) (d e t : ℕ)
+    → Local m u s (move_pair m s l d e t) (move_pair m (change m u s) l d e t)
+pair m u s true d e t =
+    let a = s.sp in
+    let b = wrap (a + 8) in
+    guard m u s (aligned_sp s 31 && allowed m true a && allowed m true b) _ _ λ h.
+      (rw (visible m u s.mem a true (grind_qf h), visible m u s.mem b true (grind_qf h)) refl,
+        λ i blocked. refl)
+pair m u s false d e t =
+    let b = wrap (t + 8) in
+    guard m u s (aligned_sp s 31 && allowed m false t && allowed m false b) _ _ λ h.
+      let proof = store_two m u s.mem t b (read s.r d) (read s.r e) (grind_qf h) (grind_qf h) in
+      (rw proof.0 refl, proof.1)
+
+pub post : (m : Map) (u : Bank) (s : State) (l : Bool) (d n : ℕ)
+    → Local m u s (post_byte m s l d n) (post_byte m (change m u s) l d n)
+post m u s true d n =
+    let base = read s.r n / 8 * 8 in
+    guard m u s (allowed m true base) _ _
+      λ h. (rw (visible m u s.mem base true h) refl, λ i blocked. refl)
+post m u s false d n =
+    let a = read s.r n in
+    let base = a / 8 * 8 in
+    let value = insert8 (s.mem base) (read s.r d) (unit8 a) in
+    guard m u s (allowed m false base) _ _ λ h.
+      (rw (visible m u s.mem base false h, update m u s.mem base value h) refl,
+        disjoint m s.mem base value h)
+
+pub lane : (m : Map) (u : Bank) (s : State) (sz op d n a : ℕ)
+    → Local m u s (narrow m s sz op d n a) (narrow m (change m u s) sz op d n a)
+lane m u s sz op d n a =
+    let base = a / 8 * 8 in
+    let load = not (eqb op 0) in
+    let value = deposit (s.mem base) (read s.r d) (unit8 a) (256 ^ (2 ^ sz)) in
+    guard m u s (aligned_sp s n && eqb (a % (2 ^ sz)) 0 && allowed m load base) _ _ λ h.
+      let ok : allowed m load base ≡ true = grind_qf h in
+      let view = visible m u s.mem base load ok in
+      let written = λ (k : allowed m false base ≡ true). update m u s.mem base value k in
+      (grind_qf (ok, view, written), λ i blocked. grind_qf (blocked, ok))

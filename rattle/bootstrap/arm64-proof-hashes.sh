@@ -41,4 +41,6 @@ emit_binding A64Lower "$proofs/lowering/src"
 emit_binding A64Semantics "$proofs/semantics/src"
 emit_binding A64Launch "$proofs/launch/src"
 emit_binding A64Initial "$proofs/initial/src"
+emit_binding RattleBehavior compiler/backend/refinement/behavior/src
+emit_binding A64Behavior "$proofs/behavior/src"
 if (( ! list )); then echo '";'; fi

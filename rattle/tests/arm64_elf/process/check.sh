@@ -87,10 +87,16 @@ grep -Fq 'expected type `false ≡ true`' "$out/partial.log"
 
 proof_root=${RATTLE_ARM64_SDK:-"$(dirname "$(dirname "$(realpath "$(command -v "$driver")")")")/share/verify"}
 cp -R "${RATTLE_ARM64_PROOFS:-$proof_root/machine}" "$out/modified"
-chmod u+w "$out/modified/A64Semantics/Screen.antt"
-printf '\n-- mutation\n' >>"$out/modified/A64Semantics/Screen.antt"
-RATTLE_ARM64_PROOFS="$out/modified" refuse changed process "$out/debit.typed" \
-    'missing or changed ARM64 proof library A64Semantics'
+# Integrity checks must cover the raw semantics as well as both bridge libraries.
+for library in A64Semantics/Screen RattleBehavior/Behavior A64Behavior/Startup; do
+    path="$out/modified/$library.antt"
+    cp "$path" "$out/original.antt"
+    chmod u+w "$path"
+    printf '\n-- mutation\n' >>"$path"
+    RATTLE_ARM64_PROOFS="$out/modified" refuse "changed-${library%%/*}" process "$out/debit.typed" \
+        "missing or changed ARM64 proof library ${library%%/*}"
+    mv -f "$out/original.antt" "$path"
+done
 
 # Change only the invocation. Re-run all contracts and type checks.
 sed 's/charged(11, 2, 3) == 6/charged(11, 4294967296, 4294967295) == 11/' \

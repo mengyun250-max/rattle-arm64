@@ -1,0 +1,94 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Machine use Bank, State
+from A64.Script use Program, Started, reply
+from A64Behavior.Protocol use Calls, checked, fixed, limits
+from A64Behavior.Trace use Segment, verified
+from A64Check.Exit use program
+use A64Initial.Boot as B
+use A64Initial.Environment as E
+from A64Initial.Environment use Input
+from A64Initial.Linux use reference
+from A64Initial.StackPlan use bounds
+from A64Initial.Vectors use Command, region, seed
+from A64Launch.Layout use SafeImage
+from A64Semantics.StackView use ceiling
+from Prim.Native.Nat use ℕ
+from std.Path use refl, ◌≡◌
+
+-- Each segment starts in the result of the preceding successful reply.
+-- The final equality supplies exactly the state observed by the body.
+mod _ (file : Bank) (size : ℕ) where
+  abbrev p : Program
+  p = program file size
+
+  mod _ (c : Command) (x : ℕ) where
+    abbrev high : ℕ
+    high = ceiling (bounds c)
+
+    abbrev Part : ℕ → State → State → Type 0
+    Part phase from_state to_state = (n : ℕ) × Segment file size high phase from_state x n to_state
+
+    pub record Trace (start finish : State) : Type 0 where
+      pub limit : State
+      pub page : State
+      pub vectors : State
+      pub signal : State
+      pub stack : State
+      pub guard : State
+      pub requests : Calls p x c limit page vectors signal stack guard
+      pub first : Part 0 start limit
+      pub second : Part 1 (limits c limit) page
+      pub third : Part 2 (reply page 0x20000000) vectors
+      pub fourth : Part 3 (reply vectors region) signal
+      pub fifth : Part 4 (reply signal 0) stack
+      pub sixth : Part 5 (reply stack 0x30000000) guard
+      pub ready : reply guard 0 ≡ finish
+
+  pub standard :
+      SafeImage file size
+      → Started p
+      → (u : Input) → E.Requests p u
+      → E.Protected p u
+      → Trace reference (u.registers 18) (E.seed p u) (E.after p u)
+  standard cert boot u h safe = record {
+    limit = _;
+    page = _;
+    vectors = _;
+    signal = _;
+    stack = _;
+    guard = _;
+    requests = fixed p (u.registers 18) _ _ _ _ _ _ boot h.0 h.1 h.2 h.3 h.4 h.5 h.6;
+    first = (50, verified file size _ 0 cert _ _ 50 _ h.0.0 safe.0);
+    second = (14, verified file size _ 1 cert _ _ 14 _ h.1.0 safe.1);
+    third = (52, verified file size _ 2 cert _ _ 52 _ h.2.0 safe.2);
+    fourth = (67, verified file size _ 3 cert _ _ 67 _ h.3.0 safe.3);
+    fifth = (13, verified file size _ 4 cert _ _ 13 _ h.5.0 safe.4);
+    sixth = (11, verified file size _ 5 cert _ _ 11 _ h.6.0 safe.5);
+    ready = refl;
+  }
+
+  pub invocation :
+      SafeImage file size
+      → Started p
+      → (c : Command) (u : Input) → B.Requests p c u
+      → B.Contents p c u
+      → B.Trace p c u
+      → Trace c (u.registers 18) (seed c p u) (B.after p c u)
+  invocation cert boot c u h contents safe = record {
+    limit = _;
+    page = _;
+    vectors = _;
+    signal = _;
+    stack = _;
+    guard = _;
+    requests =
+        checked p (u.registers 18) c _ _ _ _ _ _ boot h.0 h.1 h.2 h.3
+          (contents.4, contents.5, contents.6, contents.7) h.4 h.5;
+    first = (_, verified file size _ 0 cert _ _ _ _ safe.0.0 safe.0.1);
+    second = (_, verified file size _ 1 cert _ _ _ _ safe.1.0 safe.1.1);
+    third = (_, verified file size _ 2 cert _ _ _ _ safe.2.0 safe.2.1);
+    fourth = (_, verified file size _ 3 cert _ _ _ _ safe.3.0 safe.3.1);
+    fifth = (_, verified file size _ 4 cert _ _ _ _ safe.4.0 safe.4.1);
+    sixth = (_, verified file size _ 5 cert _ _ _ _ safe.5.0 safe.5.1);
+    ready = refl;
+  }

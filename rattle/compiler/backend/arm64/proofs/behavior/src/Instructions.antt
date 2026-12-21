@@ -1,0 +1,85 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Decode use
+    AddScaled, ArithI, Bad, Breakpoint, BytePost, CarryOp, CmpImm, CmpWord, CompareZero, CondCmp,
+    Conditional, Direct, ExtendAdd, ExtractByte, FlipBit29, Increment, Indexed, Indirect,
+    InsertByte, Inst, Left3, LoadByte, MaskByte, MoveK, MoveN, MoveR, MoveZ, Mul, Narrow, NarrowReg,
+    Nop, Offset, OrImm, OrRight, Page, PairSP, ReadFlags, RegOffset, RegOp, Return, RoundMask,
+    SaveSP, Scaled, Select01, SelectX, StorePost, SubWord, SumFlags, Supervisor, TestBit, TestLow,
+    Unscaled, WideAdd, WriteFlags
+from A64.Machine use Bank, Map, State, aligned_sp, allowed, base_reg, execute, read
+from A64.Word use signed_add, wrap
+from A64Behavior.Access use lane, pair, post, single, store_two
+from A64Behavior.Isolation use Local, change, disjoint, guard, update, visible
+from Prim.Native.Nat use ◌*◌, ◌+◌, ◌/◌
+from std.Bool use false, true, ◌&&◌
+from std.Path use refl
+
+-- Cover even a failed access. Illegal reads and writes fault before
+-- they can make a result depend on hidden cells.
+pub local : (map : Map) (bank : Bank) (s : State) (op : Inst)
+    → Local map bank s (execute map s op) (execute map (change map bank s) op)
+local map bank s Bad = (refl, λ j blocked. refl)
+local map bank s Nop = (refl, λ j blocked. refl)
+local map bank s (Direct b i) = (refl, λ j blocked. refl)
+local map bank s (Conditional c i) = (refl, λ j blocked. refl)
+local map bank s (CompareZero wide nz d i) = (refl, λ j blocked. refl)
+local map bank s (TestBit nz d bit i) = (refl, λ j blocked. refl)
+local map bank s (Indirect b n) = (refl, λ j blocked. refl)
+local map bank s (Return n) = (refl, λ j blocked. refl)
+local map bank s (Page d i) = (refl, λ j blocked. refl)
+local map bank s (MoveZ d i u) = (refl, λ j blocked. refl)
+local map bank s (MoveK d i u) = (refl, λ j blocked. refl)
+local map bank s (MoveR wide d m) = (refl, λ j blocked. refl)
+local map bank s (Offset sub d n i) = (grind_qf, λ j blocked. grind_qf)
+local map bank s (ArithI wide sub flags d n i) = (grind_qf, λ j blocked. grind_qf)
+local map bank s (RegOp sub f d n m) = (refl, λ j blocked. refl)
+local map bank s (AddScaled d n m) = (refl, λ j blocked. refl)
+local map bank s (CarryOp sub f d n m) = (refl, λ j blocked. refl)
+local map bank s (CondCmp n m k c) = (refl, λ j blocked. refl)
+local map bank s (SelectX d n m c) = (refl, λ j blocked. refl)
+local map bank s (CmpImm n i) = (refl, λ j blocked. refl)
+local map bank s (Select01 d c) = (refl, λ j blocked. refl)
+local map bank s (InsertByte d n) = (refl, λ j blocked. refl)
+local map bank s (ExtractByte d n) = (refl, λ j blocked. refl)
+local map bank s (MaskByte d n) = (refl, λ j blocked. refl)
+local map bank s (PairSP load d e i) = pair map bank s load d e _
+local map bank s (SaveSP d e i) =
+    let a = signed_add s.sp i 64 8 in
+    let b = wrap (a + 8) in
+    guard map bank s (aligned_sp s 31 && allowed map false a && allowed map false b) _ _ λ h.
+      let proof =
+        store_two map bank s.mem a b (read s.r d) (read s.r e) (grind_qf h) (grind_qf h) in
+      (rw proof.0 refl, proof.1)
+local map bank s (Unscaled load d n i) = single map bank s load d n _
+local map bank s (Scaled load d n i) = single map bank s load d n _
+local map bank s (ReadFlags d) = (refl, λ j blocked. refl)
+local map bank s (FlipBit29 d n) = (refl, λ j blocked. refl)
+local map bank s (WriteFlags d) = (refl, λ j blocked. refl)
+local map bank s (MoveN d i u) = (refl, λ j blocked. refl)
+local map bank s (OrImm d n v) = (refl, λ j blocked. refl)
+local map bank s (OrRight d n m) = (refl, λ j blocked. refl)
+local map bank s (SumFlags n i) = (refl, λ j blocked. refl)
+local map bank s (RegOffset load d n m) = single map bank s load d n _
+local map bank s (Indexed d n m) = single map bank s true d n _
+local map bank s (BytePost load d n) = post map bank s load d n
+local map bank s (StorePost d n) =
+    let a = read s.r n in
+    guard map bank s (allowed map false a) _ _
+      λ h. (rw (update map bank s.mem a (read s.r d) h) refl, disjoint map s.mem a (read s.r d) h)
+local map bank s (Left3 d n) = (refl, λ j blocked. refl)
+local map bank s (Increment d n m c) = (refl, λ j blocked. refl)
+local map bank s (TestLow n) = (refl, λ j blocked. refl)
+local map bank s (RoundMask d n) = (refl, λ j blocked. refl)
+local map bank s (LoadByte d n i) =
+    let base = wrap (base_reg s n + i) / 8 * 8 in
+    guard map bank s (aligned_sp s n && allowed map true base) _ _
+      λ h. (rw (visible map bank s.mem base true (grind_qf h)) refl, λ j blocked. refl)
+local map bank s (Narrow sz op d n scale i) = lane map bank s sz op d n _
+local map bank s (NarrowReg sz op d n m how scale) = lane map bank s sz op d n _
+local map bank s (CmpWord sub n i) = (refl, λ j blocked. refl)
+local map bank s (SubWord d n i) = (refl, λ j blocked. refl)
+local map bank s (Mul d n m) = (refl, λ j blocked. refl)
+local map bank s (WideAdd d n m) = (grind_qf, λ j blocked. grind_qf)
+local map bank s (ExtendAdd d n m) = (refl, λ j blocked. refl)
+local map bank s (Supervisor k) = (refl, λ j blocked. refl)
+local map bank s (Breakpoint k) = (refl, λ j blocked. refl)

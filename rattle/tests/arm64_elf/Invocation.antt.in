@@ -50,3 +50,8 @@ inputs_agree calls = (refl, refl, λ u. refl)
 
 pub loaded_run : (calls : Calls) → Linux.Run depth main_id crates file size command uniform.0 calls
 loaded_run = Linux.sound depth main_id crates file size command uniform.0 extra_statics invocation inputs_agree
+
+pub profile_behavior : (calls : Calls)
+    → Behavior.Invocation depth main_id crates file size command uniform.0 calls
+profile_behavior calls =
+    Behavior.invocation depth main_id crates file size command uniform.0 calls pages startup (loaded_run calls)

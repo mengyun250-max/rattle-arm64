@@ -32,13 +32,33 @@ NEEDED = {
 }
 
 
+BEHAVIOR_NEEDED = {
+    "A64Behavior.Preservation": {"Preserved", "Process", "prove", "standard", "invocation"},
+    "A64Behavior.Agreement": {"explanation", "correct", "Correct"},
+    "A64Behavior.Observe": {"watch", "timeline"},
+    "A64Behavior.Schedule": {"finish", "fair"},
+    "A64Behavior.Clocks": {"ordered", "unbounded", "at_time"},
+    # --declared includes only the root library. These imports are checked in the closure.
+    "RattleBehavior.Behavior": set(),
+    "RattleBehavior.Proofs.Statics": set(),
+    "A64Behavior.Protocol": {"Request", "Calls", "checked", "fixed"},
+    "A64Behavior.Startup": {"Trace", "standard", "invocation"},
+    "A64Behavior.Trace": {"At", "Segment", "continued", "verified"},
+    "A64Behavior.History": {"one", "each", "frame", "prefix"},
+    "A64Behavior.Instructions": {"local"},
+    "A64Behavior.Access": {"single", "pair", "post", "lane", "store_two"},
+    "A64Behavior.Isolation": {"mask", "Keeps", "Local", "visible", "update", "disjoint"},
+}
+
+
 PROCESS_NEEDED = {
     "A64Candidate": {"crates", "file", "depth", "main_id", "parsed", "image", "pages", "startup", "boot",
                      "entered", "reached", "linked", "route", "inputs", "main_body", "comparison",
                      "taken", "other", "result", "requests", "audit", "start", "same",
                      "open_route", "open_inputs", "open_comparison", "open_taken", "open_other",
-                     "free", "extend", "uniform", "extra_statics", "linux_inputs", "linux_run"},
+                     "free", "extend", "uniform", "extra_statics", "linux_inputs", "linux_run", "behavior"},
     "RattleLinuxInputs.Inputs": {"input_bytes", "linux_loader"},
+    **BEHAVIOR_NEEDED,
     "A64Initial.Loaded": {"Stable", "stable"},
     "A64Initial.Linux": {"where_at", "mir", "Check", "Prefixes", "Run", "sound", "Basis",
                          "Standard", "standard", "Certificate", "validate"},
@@ -241,7 +261,8 @@ def replay(elf_path, mir_path, transcript, work, report, negative, check_tree, e
                 "bytes", "required", "code", "install", "relocate", "exact"}
         config["mounts"].update(A64Lower="../lowering", A64Semantics="../semantics",
                                 A64Launch="../launch", A64Initial="../initial",
-                                RattleLinuxInputs="../../../../../logic/linux/inputs")
+                                RattleLinuxInputs="../../../../../logic/linux/inputs",
+                                RattleBehavior="../../../refinement/behavior", A64Behavior="../behavior")
     combined = source
     if invocation:
         if not structural:
@@ -349,6 +370,13 @@ def replay(elf_path, mir_path, transcript, work, report, negative, check_tree, e
     }
     if structural:
         result["arm64"]["layout"] = "A64Launch.Layout.SafeImage"
+        result["arm64"]["memory"] = (
+            "A64Behavior.Trace.Segment for all six startup segments and the body: "
+            "only executable fetches, x18 preserved, non-writable cells unchanged, "
+            "inaccessible data irrelevant within each mapping phase")
+        result["arm64"]["behavior"] = (
+            "RattleBehavior.Explanation and Allows from the last startup reply through exit_group, "
+            "for every hanging-call predicate, with no user events")
         result["arm64"]["loaded_mir"] = (
             "A64Initial.Linux.Standard: linux_loader /app, exact initial memory, "
             "byte comparison at the call in main, Steps, MayEnd and every prefix")

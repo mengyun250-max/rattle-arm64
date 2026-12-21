@@ -11,7 +11,7 @@ from certificate import list_of
 IMPORTS = ("use A64Initial.Boot as Boot\nuse A64Initial.StackPlan as Stack\n"
            "from A64Initial.Vectors use Command, needed\n")
 REQUIRED = {"command", "sizes", "arrival", "actual_requests", "contents", "startup_audit",
-            "execution", "invocation", "inputs_agree", "loaded_run"}
+            "execution", "invocation", "inputs_agree", "loaded_run", "profile_behavior"}
 
 
 def strings(items):

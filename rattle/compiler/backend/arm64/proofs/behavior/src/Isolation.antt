@@ -1,0 +1,52 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Machine use Bank, Brk, Fault, Map, Next, Result, State, Svc, allowed, put
+from Prim.Native.Nat use ℕ
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.Path use fun_ext, refl, ◌≡◌
+
+-- Substitute arbitrary values in every cell outside the accessible
+-- part of the address space. Read-only cells remain visible.
+abbrev pub mask : Map → Bank → Bank → Bank
+mask m unknown mem a = cond (allowed m true a || allowed m false a) (mem a) (unknown a)
+
+abbrev pub change : Map → Bank → State → State
+change m unknown s = record s { mem = mask m unknown s.mem }
+
+abbrev pub hide : Map → Bank → Result → Result
+hide m unknown (Next s) = Next (change m unknown s)
+hide m unknown (Svc n s) = Svc n (change m unknown s)
+hide m unknown (Brk n s) = Brk n (change m unknown s)
+hide m unknown Fault = Fault
+
+abbrev pub data_at : Bank → Result → Bank
+data_at start (Next s) = s.mem
+data_at start (Svc n s) = s.mem
+data_at start (Brk n s) = s.mem
+data_at start Fault = start
+
+abbrev pub Keeps : Map → Bank → Bank → Type 0
+Keeps m before after = (i : ℕ) → allowed m false i ≡ false → after i ≡ before i
+
+abbrev pub Local : Map → Bank → State → Result → Result → Type 0
+Local m unknown s r varied = (varied ≡ hide m unknown r) × Keeps m s.mem (data_at s.mem r)
+
+pub visible : (m : Map) (unknown mem : Bank) (a : ℕ) (load : Bool)
+    → allowed m load a ≡ true
+    → mask m unknown mem a ≡ mem a
+visible m u mem a true h = grind_qf h
+visible m u mem a false h = grind_qf h
+
+pub update : (m : Map) (unknown mem : Bank) (a v : ℕ)
+    → allowed m false a ≡ true
+    → put (mask m unknown mem) a v ≡ mask m unknown (put mem a v)
+update m u mem a v h = fun_ext λ i. grind_qf h
+
+pub disjoint :
+    (m : Map) (mem : Bank) (a v : ℕ) → allowed m false a ≡ true → Keeps m mem (put mem a v)
+disjoint m mem a v h i blocked = grind_qf (h, blocked)
+
+pub guard : (m : Map) (u : Bank) (s : State) (b : Bool) (r varied : Result)
+    → (b ≡ true → Local m u s r varied)
+    → Local m u s (cond b r Fault) (cond b varied Fault)
+guard m u s true r varied checked = checked refl
+guard m u s false r varied checked = (refl, λ i blocked. refl)

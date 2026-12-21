@@ -1,0 +1,42 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Machine use Bank, Brk, Fault, Map, Next, Result, State, Svc, fetch, iterate, run, step
+from A64Behavior.Instructions use local
+from A64Behavior.Isolation use Keeps, Local, change, data_at, hide
+from Prim.Native.Nat use suc, zero, ℕ
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+mod _ (m : Map) (u : Bank) where
+  pub one : (s : State) → Local m u s (step m s) (step m (change m u s))
+  one s = local m u s (fetch m s.pc)
+
+  -- Changing any inaccessible cells commutes with every prefix, including
+  -- a final fault or trap. No completion or x18 assumption is needed.
+  pub each : (n : ℕ) (r : Result) → iterate m n (hide m u r) ≡ hide m u (iterate m n r)
+  each zero r = refl
+  each (suc k) (Next s) = ap (iterate m k) (one s).0 ∙ each k (step m s)
+  each (suc k) (Brk i s) = refl
+  each (suc k) (Svc i s) = refl
+  each (suc k) Fault = refl
+
+mod _ (m : Map) where
+  append : (before after : Bank) (r : Result)
+      → Keeps m before after
+      → Keeps m after (data_at after r)
+      → Keeps m before (data_at before r)
+  append b a (Next s) h k i p = k i p ∙ h i p
+  append b a (Svc j s) h k i p = k i p ∙ h i p
+  append b a (Brk j s) h k i p = k i p ∙ h i p
+  append b a Fault h k i p = refl
+
+  pub frame : (n : ℕ) (r : Result) (before : Bank)
+      → Keeps m before (data_at before r)
+      → Keeps m before (data_at before (iterate m n r))
+  frame zero r before h = h
+  frame (suc k) (Next s) before h =
+      append before s.mem (iterate m k (step m s)) h (frame k (step m s) s.mem (one m s.mem s).1)
+  frame (suc k) (Svc j s) before h = λ i p. refl
+  frame (suc k) (Brk j s) before h = λ i p. refl
+  frame (suc k) Fault before h = λ i p. refl
+
+  pub prefix : (u : Bank) (n : ℕ) (s : State) → Local m u s (run m n s) (run m n (change m u s))
+  prefix u n s = (each m u n (Next s), frame n (Next s) s.mem λ i p. refl)

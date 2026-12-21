@@ -5,7 +5,8 @@
 本开发分支包含[ARM64 机器码证明](rattle/compiler/backend/arm64/proofs/README.md)的新工作。
 原有回放保持默认。使用同版源码和驱动，可另外选择无须展开长循环的 `process`，
 或增加调用点全输入证明的 `chain`。这些选项和独立的 ELF 布局检查见[复验说明](rattle/docs/ARM64_ELF.md#当前分支的已验证构建)。
-两个新模式都验证上游 Linux 装载器的输入内存。独立复验还可提供一份含参数、环境变量与栈限制的
+两个新模式都验证上游 Linux 装载器的输入内存、每段执行的内存权限，以及启动后上游
+[行为模型允许的退出过程](rattle/compiler/backend/arm64/proofs/README.md#进程行为与内存权限)。独立复验还可提供一份含参数、环境变量与栈限制的
 [启动配置](rattle/compiler/backend/arm64/proofs/README.md#linux-参数与装载后的-mir)。
 下方 0.20.0 下载仍对应已发布版本。
 

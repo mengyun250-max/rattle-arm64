@@ -1,0 +1,125 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Machine use Bank, Map, State
+from A64.Script use Program, Started, mapped
+from A64Behavior.Agreement use Correct, correct, explanation
+from A64Behavior.Observe use Timeline, timeline, watch
+use A64Behavior.Startup as Startup
+from A64Behavior.Trace use Segment, verified
+from A64Check.Correct use byte
+from A64Check.Exit use program
+from A64Execution.Solo use single
+use A64Initial.Boot as Boot
+use A64Initial.Environment as Env
+from A64Initial.Environment use Input
+use A64Initial.Linux as L
+from A64Initial.Outcome use Finishes
+from A64Initial.StackPlan use bounds, fallback
+from A64Initial.Vectors use Command, inputs, seed
+from A64Launch.Layout use SafeImage
+from A64Launch.PlatformRun use CleanOn
+from A64Replay.Packed use Calls, Crates, linked
+from A64Replay.Sound use entry
+from A64Semantics.StackView use ceiling
+from Prim.Native.Nat use ℕ
+from RattleBehavior.Behavior use Behavior, Explanation, HangingCalls, Source, StartsIn, as_loaded
+from RattleBehavior.Budget use RuntimeConfig
+from RattleMachine.Machine use Steps, halted, returned
+from RattleMachine.Thread use new_thread
+from RattleMemory.Memory use Memory
+from std.Bool use false
+from std.List use []
+from std.Option use some
+from std.Path use ◌≡◌
+
+-- The two remaining resource limits are immaterial to silent integer
+-- code. The proof works for every runtime configuration with these inputs
+-- and the stack default recorded by the launch.
+abbrev pub source : ℕ → ℕ → Crates → Calls → Command → RuntimeConfig → Source
+source d id crates calls c config = record {
+  program = linked d calls crates;
+  main = entry id;
+  config = record config { inputs = some (inputs c); stack_size = fallback c; uses_avx512 = false };
+}
+
+pub record Preserved (src : Source) (b : Behavior) (v : ℕ) : Type 0 where
+  pub status : Timeline b v
+  pub witness : (hang : HangingCalls) → Explanation src hang b
+  pub allowed : Correct src b
+
+mod _ (d id : ℕ) (crates : Crates) (file : Bank) (size : ℕ) where
+  abbrev p : Program
+  p = program file size
+
+  abbrev m : Command → Map
+  m c = mapped p (ceiling (bounds c)) 6
+
+  -- There are no unproved transitions between the initial state, the
+  -- six startup segments and the body. Its final SVC occurs at exactly
+  -- the tick on which the behavior begins reporting the exit status.
+  pub record Process (c : Command) (start ready : State) (x v : ℕ) (src : Source) : Type 0 where
+    pub startup : Startup.Trace file size c x start ready
+    pub behavior : Preserved src (watch (m c) ready) v
+    pub final : State
+    pub body : Segment file size (ceiling (bounds c)) 6 ready x behavior.status.duration final
+    pub clean : CleanOn (bounds c).top x final
+    pub status : final.r 0 ≡ v
+
+  abbrev pub Covers : Command → (Input → State) → (Input → State) → ℕ → Calls → Type 0
+  Covers c start ready v calls =
+      (config : RuntimeConfig) (u : Input)
+      → Process c (start u) (ready u) (u.registers 18) v (source d id crates calls c config)
+
+  pub prove : (c : Command) (start ready : Input → State) (v : ℕ) (calls : Calls) (mem : Memory)
+      → SafeImage file size
+      → ((config : RuntimeConfig)
+          → let src = source d id crates calls c config in
+            StartsIn src (single mem (new_thread src.main))
+            × Steps
+                (as_loaded src.config src.program)
+                (single mem (new_thread src.main))
+                (halted (returned (byte v)) []))
+      → ((u : Input) → Startup.Trace file size c (u.registers 18) (start u) (ready u))
+      → ((u : Input) → Finishes d id crates file size (bounds c) (ready u) (u.registers 18) v)
+      → Covers c start ready v calls
+  prove c start ready v calls mem pages loaded begun ends config u =
+      let src = source d id crates calls c config in
+      let b = watch (m c) (ready u) in
+      let h = (ends u).0 in
+      let path =
+        timeline (m c) (ready u) h.0 h.1 (bounds c).top (u.registers 18) v h.2 h.3 h.4 h.5 in
+      let why = explanation src b v mem path (loaded config).0 (loaded config).1 in
+      record {
+        startup = begun u;
+        behavior = record { status = path; witness = why; allowed = correct src b why };
+        final = h.1;
+        body =
+            verified file size (ceiling (bounds c)) 6 pages (ready u) (u.registers 18) h.0 h.1 h.2
+              h.5;
+        clean = h.3;
+        status = h.4;
+      }
+
+  abbrev pub Standard : ℕ → Calls → Type 0
+  Standard = Covers L.reference (Env.seed p) (Env.after p)
+
+  pub standard : (v : ℕ) (calls : Calls)
+      → SafeImage file size
+      → Started p
+      → L.Standard d id crates file size v calls
+      → Standard v calls
+  standard v calls pages boot h =
+      prove L.reference (Env.seed p) (Env.after p) v calls _ pages (λ _. (h.2, h.3))
+        (λ u. Startup.standard file size pages boot u (h.5 u).0.0 (h.5 u).0.1) λ u. (h.5 u).0.2
+
+  abbrev pub Invocation : Command → ℕ → Calls → Type 0
+  Invocation c = Covers c (seed c p) (Boot.after p c)
+
+  pub invocation : (c : Command) (v : ℕ) (calls : Calls)
+      → SafeImage file size
+      → Started p
+      → L.Run d id crates file size c v calls
+      → Invocation c v calls
+  invocation c v calls pages boot h =
+      prove c (seed c p) (Boot.after p c) v calls _ pages (λ _. (h.2, h.3))
+        (λ u. Startup.invocation file size pages boot c u (h.5 u).0.0 (h.5 u).0.1 (h.5 u).0.2)
+        λ u. (h.5 u).0.4

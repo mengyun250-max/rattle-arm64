@@ -1,0 +1,61 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64Behavior.Clocks use at_time, clock, ordered, unbounded
+from A64Behavior.Observe use Timeline
+from A64Behavior.Schedule use fair, finish
+from A64Check.Correct use byte
+from A64Execution.Solo use single
+from Prim.Native.Nat use ℕ
+from RattleBehavior.Behavior use
+    Allows, Behavior, Explains, Explanation, HangingCalls, Source, StartsIn, as_loaded
+from RattleBehavior.Proofs.Statics use same_steps
+from RattleDenotation.Program use Program
+from RattleMachine.Fairness use Run, in_calls
+from RattleMachine.Machine use State, Steps, halted, returned
+from RattleMachine.Thread use new_thread
+from RattleMemory.Memory use Memory
+from std.Bool use false
+from std.List use []
+from std.Path use subst
+
+-- StartsIn places the launched statics. After that, upstream's Run
+-- steps the original program. Reuse its proof that these steps coincide.
+mod _ (source : Source) (b : Behavior) (v : ℕ) (mem : Memory) where
+  abbrev first : State
+  first = single mem (new_thread source.main)
+
+  abbrev program : Program
+  program = as_loaded source.config source.program
+
+  pub explanation :
+      Timeline b v
+      → StartsIn source first
+      → Steps program first (halted (returned (byte v)) [])
+      → (hang : HangingCalls) → Explanation source hang b
+  explanation times start steps hang =
+      let path = same_steps program source.program.statics steps in
+      let end = returned (byte v) in
+      let r = finish source.program first end path in
+      record {
+        run = r.run;
+        starts = subst (StartsIn source) r.starts start;
+        is_fair = fair source.program first end r (in_calls hang);
+        clock = clock times.duration r.length;
+        never_goes_back = ordered times.duration r.length;
+        never_stops = unbounded times.duration r.length;
+        explains = at_time source mem b v times r;
+      }
+
+-- The same schedule explains each individual snapshot as well.
+abbrev pub MayShow : Source → Behavior → ℕ → Type 0
+MayShow source b t = ∥ (
+    (r : Run source.program) × (k : ℕ) × StartsIn source (r.state 0) × Explains source r k (b t)) ∥₁
+
+abbrev pub Correct : Source → Behavior → Type 0
+Correct source b = ((t : ℕ) → MayShow source b t) × ((hang : HangingCalls) → Allows source hang b)
+
+pub correct : (source : Source) (b : Behavior)
+    → ((hang : HangingCalls) → Explanation source hang b)
+    → Correct source b
+correct source b h =
+    let why = h λ _ _. false in
+    (λ t. ∣ (why.run, why.clock t, why.starts, why.explains t) ∣₁, λ hang. ∣ h hang ∣₁)
