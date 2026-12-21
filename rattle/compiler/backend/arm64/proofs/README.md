@@ -55,7 +55,7 @@ python3 tests/arm64_elf/machine.py --case checked --elf "$out/contract-exe" \
 ## Android 平台寄存器的任意初值
 
 [PlatformRun.all](launch/src/PlatformRun.antt) 把任一通过核验的
-`A64Replay.Sound.Preserved` 提升到 `Independent`。原证书在固定的 `x18 = 0x12345678` 上计算。
+`A64Replay.Sound.Preserved` 提升到 `Independent`。原来的 `Preserved` 在固定的 `x18 = 0x12345678` 上计算。
 新定理先给出同一个退出字节、执行长度和参考终态，再对任意初始 `x18` 给出完整的进程行为。
 两种构造的证书均适用，不需重新生成 ELF。其他启动条件仍按原模型固定。
 
@@ -436,13 +436,34 @@ python3 tests/arm64_elf/machine.py --case process --elf "$out/debit" \
   从两个 u8 常量中选一个返回，以及随后退栈和执行退出系统调用的指令。
   [Construction](semantics/src/Construction.antt) 给出同一个退出值、对任意外部调用环境的
   原版 MIR 无事件 `MayEnd`、原机器的 `Exits`、`Protected` 与任意长度前缀的 `Every`。
-  进程结论仍限于上文固定的 `/app` 启动条件，通用编译器正确性尚待证明。
+  这是证书中的 `result`。同一份证书还要通过下面的 `uniform`。
+
+### 任意初始寄存器和初始栈空闲单元
+
+[Closed.sound](initial/src/Closed.antt) 在固定启动的 `Preserved` 之上构造
+[Outcome.Uniform](initial/src/Outcome.antt)。它先确定同一个合法 MIR 退出字节，
+再对每个 [Input](initial/src/Environment.antt) 证明 ARM64 进程会在有限步内
+以该字节退出。每次都检查前六次请求的系统调用号、PC、SP、参数、信号处理信息和参数副本。
+退出前所有可执行前缀都须符合 MIR，并保持 Android 的平台寄存器。
+
+- 初始通用寄存器（包括 `x18` 和链接寄存器）、NZCV 标志位和初始栈空闲单元的取值任意。
+  栈的可见区间为 `[sp - 0x4000, sp + 0x4000)` 中模型允许访问的 8 字节单元。固定的五个
+  单元给出 `argc = 1`、首个参数指针、参数表结尾、空环境结尾和 `/app` 字符串。
+- PC、栈指针、装载基址、映射与权限、文件数据、运行时栈和六次成功的内核回复保持原设定。
+  仍限于无外部事件的 MIR 及上面的整数程序形状。这项结论不覆盖任意参数、内核行为或任意程序。
+- [Common.value](semantics/src/Common.antt) 和 [Dispatch.uniform](semantics/src/Dispatch.antt)
+  从链接程序取出一个返回值，再应用到所有实参相同且布局通过检查的调用现场。
+  [Body.halt](initial/src/Body.antt) 对符号化的启动状态重新检查实际的调用前缀、寄存器实参、
+  两个比较后继和 `exit_group`。证明不枚举寄存器值或循环迭代次数。
 
 [集成测试](../../../../tests/arm64_elf/process/check.sh) 对小样例比较解释器和本机结果，
 检查证书替换、证明库改动、模式拼写错误与成对修改的 MIR / ELF 算术边界。
-大样例的参数使 `debit` 恰好重启 2⁶⁴ 次，只构造证书并复验，切勿执行该 ELF。
+大样例将参数设置为 `charged(11, 4294967296, 4294967295)`，使 `debit` 的 MIR 重启次数为
+`4294967296 × (4294967295 + 1) = 2⁶⁴`。这里仅构造证书并复验，切勿执行该 ELF。
 [反例](../../../../tests/arm64_elf/process_proof.py) 还包括未走到的分支字节、改变 MIR 结果
 和用 `MOV XZR, X18` 代替 NOP。最后一项与 NOP 具有相同的正常状态效果，但读取了保留寄存器。
+另三种突变保留固定启动的结果，却让启动请求依赖 `x19`、初始栈上的一个空闲单元或 Z 标志。
+测试要求它们只在扩展检查中被拒绝。
 
 ## 带度量的循环
 

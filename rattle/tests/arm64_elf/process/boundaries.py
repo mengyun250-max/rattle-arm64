@@ -28,8 +28,8 @@ def check(root, name, binary, mir, *, mismatch=None, certificate=None):
                 return
             if mismatch != "route" or "rejected:user" not in str(exc):
                 raise
-            if expect_mismatch(work / "src", "A64Candidate") != ["route"]:
-                raise ValueError("expected rejection only at the path safety check") from exc
+            if set(expect_mismatch(work / "src", "A64Candidate")) != {"route", "open_route"}:
+                raise ValueError("expected both reference and general path safety checks to reject") from exc
             print(f"{name} rejected at route")
             return
     if mismatch is not None:

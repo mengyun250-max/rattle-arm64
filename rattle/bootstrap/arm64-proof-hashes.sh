@@ -39,4 +39,6 @@ emit_binding RattleMachineTests "$proofs/replay/scheduler/src"
 emit_binding A64Replay "$proofs/replay/src"
 emit_binding A64Lower "$proofs/lowering/src"
 emit_binding A64Semantics "$proofs/semantics/src"
+emit_binding A64Launch "$proofs/launch/src"
+emit_binding A64Initial "$proofs/initial/src"
 if (( ! list )); then echo '";'; fi

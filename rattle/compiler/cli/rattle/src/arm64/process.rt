@@ -3,6 +3,10 @@
 //! feed both modes. No addresses, symbols or test values are inputs.
 
 pub const IMPORTS: &str = "\
+use A64Initial.Environment as E
+use A64Initial.Body as B
+use A64Initial.Closed as F
+use A64Initial.Outcome as O
 from Prim.Native.Nat use ℕ
 from std.Bool use true, cond
 from std.List use [], ◌∷◌
@@ -25,7 +29,18 @@ use Rattle.mir.specs.Internal.Shape as H
 
 ";
 
-pub const STATEMENT: &str = "\
+// Keep a single list of MIR definitions to unfold. Only the fixed
+// theorem text is split, never any data supplied by the compiler.
+const GRAMMAR: &str = "\
+unfolding body_of nested G.int_ty G.format G.ty G.term G.mode G.rounding G.unary_op
+    G.binary_op G.wide_op G.bulk_op G.ordering G.intrinsic G.operand G.projection G.place
+    G.generic_arg G.function_ref G.rvalue G.mask G.vector_op G.abort_kind G.arm G.statement
+    G.constant G.generics G.entry G.function G.repr G.type_definition G.method
+    G.impl_constant G.impl G.thread_local G.static G.declaration P.return ◌>>=◌
+    P.take_bytes P.byte P.four_bytes P.u32 P.u64 P.counted_bytes P.one_of P.u128 P.i64
+    P.option P.pair P.raw P.items P.list";
+
+const STATEMENT: &str = "\
 pub image : valid file size ≡ true
 image = refl
 
@@ -43,13 +58,7 @@ pub boot : Boot (program file size)
 boot = (refl, refl, refl, refl, refl, refl)
 
 pub parsed : AllRead crates
-unfolding body_of nested G.int_ty G.format G.ty G.term G.mode G.rounding G.unary_op
-    G.binary_op G.wide_op G.bulk_op G.ordering G.intrinsic G.operand G.projection G.place
-    G.generic_arg G.function_ref G.rvalue G.mask G.vector_op G.abort_kind G.arm G.statement
-    G.constant G.generics G.entry G.function G.repr G.type_definition G.method
-    G.impl_constant G.impl G.thread_local G.static G.declaration P.return ◌>>=◌
-    P.take_bytes P.byte P.four_bytes P.u32 P.u64 P.counted_bytes P.one_of P.u128 P.i64
-    P.option P.pair P.raw P.items P.list K.int_ty K.format K.ty K.term K.mode K.rounding
+@grammar@ K.int_ty K.format K.ty K.term K.mode K.rounding
     K.unary_op K.binary_op K.wide_op K.bulk_op K.ordering K.intrinsic K.operand K.projection
     K.place K.generic_arg K.function_ref K.rvalue K.mask K.vector_op K.abort_kind K.arm
     K.statement K.constant K.generics K.entry K.function K.repr K.type_definition K.method
@@ -65,81 +74,102 @@ pub reached : C.Reached depth main_id crates file size
 reached = (refl, omega)
 
 pub linked : (calls : Calls) → C.Linked depth main_id crates file size calls
-unfolding body_of nested G.int_ty G.format G.ty G.term G.mode G.rounding G.unary_op
-    G.binary_op G.wide_op G.bulk_op G.ordering G.intrinsic G.operand G.projection G.place
-    G.generic_arg G.function_ref G.rvalue G.mask G.vector_op G.abort_kind G.arm G.statement
-    G.constant G.generics G.entry G.function G.repr G.type_definition G.method
-    G.impl_constant G.impl G.thread_local G.static G.declaration P.return ◌>>=◌
-    P.take_bytes P.byte P.four_bytes P.u32 P.u64 P.counted_bytes P.one_of P.u128 P.i64
-    P.option P.pair P.raw P.items P.list
+@grammar@
 linked calls = ((refl, refl, refl, refl), (refl, refl, refl, refl), (refl, refl, refl, refl), refl)
 
 pub route : C.Route depth main_id crates file size
-unfolding body_of nested G.int_ty G.format G.ty G.term G.mode G.rounding G.unary_op
-    G.binary_op G.wide_op G.bulk_op G.ordering G.intrinsic G.operand G.projection G.place
-    G.generic_arg G.function_ref G.rvalue G.mask G.vector_op G.abort_kind G.arm G.statement
-    G.constant G.generics G.entry G.function G.repr G.type_definition G.method
-    G.impl_constant G.impl G.thread_local G.static G.declaration P.return ◌>>=◌
-    P.take_bytes P.byte P.four_bytes P.u32 P.u64 P.counted_bytes P.one_of P.u128 P.i64
-    P.option P.pair P.raw P.items P.list
+@grammar@
 route = (refl, refl, refl, refl, refl, refl,
     (refl, omega, omega, omega, omega, omega, omega),
     (refl, omega, omega, omega, omega, omega, omega))
 
 pub inputs : C.Inputs depth main_id crates file size
-unfolding body_of nested G.int_ty G.format G.ty G.term G.mode G.rounding G.unary_op
-    G.binary_op G.wide_op G.bulk_op G.ordering G.intrinsic G.operand G.projection G.place
-    G.generic_arg G.function_ref G.rvalue G.mask G.vector_op G.abort_kind G.arm G.statement
-    G.constant G.generics G.entry G.function G.repr G.type_definition G.method
-    G.impl_constant G.impl G.thread_local G.static G.declaration P.return ◌>>=◌
-    P.take_bytes P.byte P.four_bytes P.u32 P.u64 P.counted_bytes P.one_of P.u128 P.i64
-    P.option P.pair P.raw P.items P.list
+@grammar@
 inputs = ((refl, omega), refl)
 
 pub main_body : C.Body depth main_id crates file size
-unfolding body_of nested G.int_ty G.format G.ty G.term G.mode G.rounding G.unary_op
-    G.binary_op G.wide_op G.bulk_op G.ordering G.intrinsic G.operand G.projection G.place
-    G.generic_arg G.function_ref G.rvalue G.mask G.vector_op G.abort_kind G.arm G.statement
-    G.constant G.generics G.entry G.function G.repr G.type_definition G.method
-    G.impl_constant G.impl G.thread_local G.static G.declaration P.return ◌>>=◌
-    P.take_bytes P.byte P.four_bytes P.u32 P.u64 P.counted_bytes P.one_of P.u128 P.i64
-    P.option P.pair P.raw P.items P.list
+@grammar@
 main_body = (refl, refl, refl, refl, refl, refl, omega, omega, omega,
              C.words depth main_id crates file size inputs)
 
 pub comparison : C.Compare depth main_id crates file size
-unfolding body_of nested G.int_ty G.format G.ty G.term G.mode G.rounding G.unary_op
-    G.binary_op G.wide_op G.bulk_op G.ordering G.intrinsic G.operand G.projection G.place
-    G.generic_arg G.function_ref G.rvalue G.mask G.vector_op G.abort_kind G.arm G.statement
-    G.constant G.generics G.entry G.function G.repr G.type_definition G.method
-    G.impl_constant G.impl G.thread_local G.static G.declaration P.return ◌>>=◌
-    P.take_bytes P.byte P.four_bytes P.u32 P.u64 P.counted_bytes P.one_of P.u128 P.i64
-    P.option P.pair P.raw P.items P.list
+@grammar@
 comparison z y = (refl, refl, ((refl, omega, omega, refl),
                                (refl, omega, omega, refl),
                                (refl, omega, omega, refl)))
 
 pub taken : (z : State) (y : ℕ) → C.Taken depth main_id crates file size z y
-unfolding body_of nested G.int_ty G.format G.ty G.term G.mode G.rounding G.unary_op
-    G.binary_op G.wide_op G.bulk_op G.ordering G.intrinsic G.operand G.projection G.place
-    G.generic_arg G.function_ref G.rvalue G.mask G.vector_op G.abort_kind G.arm G.statement
-    G.constant G.generics G.entry G.function G.repr G.type_definition G.method
-    G.impl_constant G.impl G.thread_local G.static G.declaration P.return ◌>>=◌
-    P.take_bytes P.byte P.four_bytes P.u32 P.u64 P.counted_bytes P.one_of P.u128 P.i64
-    P.option P.pair P.raw P.items P.list
+@grammar@
 taken z y = (refl, (refl, refl, refl, refl, omega), refl)
 
 pub other : (z : State) (y : ℕ) → C.Other depth main_id crates file size z y
-unfolding body_of nested G.int_ty G.format G.ty G.term G.mode G.rounding G.unary_op
-    G.binary_op G.wide_op G.bulk_op G.ordering G.intrinsic G.operand G.projection G.place
-    G.generic_arg G.function_ref G.rvalue G.mask G.vector_op G.abort_kind G.arm G.statement
-    G.constant G.generics G.entry G.function G.repr G.type_definition G.method
-    G.impl_constant G.impl G.thread_local G.static G.declaration P.return ◌>>=◌
-    P.take_bytes P.byte P.four_bytes P.u32 P.u64 P.counted_bytes P.one_of P.u128 P.i64
-    P.option P.pair P.raw P.items P.list
+@grammar@
 other z y = (refl, (refl, refl, refl, refl, omega), refl)
 
 pub result : (n : ℕ) × Preserved depth main_id crates file size n
 result = C.sound depth main_id crates file size parsed image startup boot entered reached
     linked route inputs main_body comparison taken other
+
+pub requests : (u : E.Input) → E.Requests (program file size) u
+requests u = (
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl),
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl),
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl),
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl),
+    (refl, refl, refl, refl, refl, refl, refl, refl),
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl),
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl))
+
+pub audit : (u : E.Input) → E.Audit (program file size) u
+audit u = (refl, refl, refl, refl, refl, refl)
+
+pub start : (u : E.Input) → B.Reached depth main_id crates file size u
+start u = (refl, omega)
+
+pub same : (u : E.Input) → B.Same depth main_id crates file size u
+@grammar@
+same u = refl
+
+pub open_route : (u : E.Input) → B.Route depth main_id crates file size u
+@grammar@
+open_route u = (refl, refl, refl, refl, refl, refl,
+    (refl, omega, omega, omega, omega, omega, omega),
+    (refl, omega, omega, omega, omega, omega, omega))
+
+pub open_inputs : (u : E.Input) → B.Inputs depth main_id crates file size u
+@grammar@
+open_inputs u = ((refl, omega), refl)
+
+pub open_comparison : (u : E.Input) → B.Compare depth main_id crates file size u
+@grammar@
+open_comparison u z y = (refl, refl, ((refl, omega, omega, refl),
+                               (refl, omega, omega, refl),
+                               (refl, omega, omega, refl)))
+
+pub open_taken : (u : E.Input) → (z : State) (y : ℕ) → B.Taken depth main_id crates file size u z y
+@grammar@
+open_taken u z y = (refl, (refl, refl, refl, refl, omega), refl)
+
+pub open_other : (u : E.Input) → (z : State) (y : ℕ) → B.Other depth main_id crates file size u z y
+@grammar@
+open_other u z y = (refl, (refl, refl, refl, refl, omega), refl)
+
+pub free : (u : E.Input) → F.Proof depth main_id crates file size u
+free u = (requests u, audit u, start u, same u, open_route u, open_inputs u, open_comparison u,
+    B.branches depth main_id crates file size u (open_taken u) (open_other u))
+
+pub uniform : O.Uniform depth main_id crates file size
+uniform = F.sound depth main_id crates file size result entered reached linked route inputs
+    main_body comparison taken other free
 ";
+
+pub fn append(out: &mut String) {
+    let mut join = false;
+    for part in STATEMENT.split("@grammar@") {
+        if join {
+            out.push_str(GRAMMAR);
+        }
+        out.push_str(part);
+        join = true;
+    }
+}

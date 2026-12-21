@@ -72,19 +72,43 @@ mod _ (m : Map) (s : State) (fn sub : Function) (id : ℕ) where
       × Stack fn m entered fp
       × Room b
 
+-- The MIR determines a value for the whole class of accepted call
+-- sites, including different argument-independent registers and flags.
+abbrev pub Uniform :
+    Map → Function → Function → ℕ → Program → Context → ℕ → List Value → Bool → ℕ → Type 0
+Uniform m fn sub id p ctx outer args b y =
+    (t : State)
+    → Verified m t fn sub id args b
+    → Arguments ctx fn args (entered m t fn sub id)
+    → ReturnsTo p (request outer args) m t (integer true y)
+
+mod _ (m : Map) (s : State) (fn sub : Function) (id : ℕ) where
+  pub uniform : (p : Program) (ctx : Context) (outer : ℕ) (args : List Value) (b : Bool)
+      → Ready p fn (target outer) args (scalar (int u64)) ctx
+      → Ready p sub (target id) args (scalar (int u64)) ctx
+      → Verified m s fn sub id args b
+      → Arguments ctx fn args (entered m s fn sub id)
+      → (y : ℕ) × (y < W) × Uniform m fn sub id p ctx outer args b y
+  uniform p ctx outer args false ready inside good input =
+      let h =
+        Leaf.ends ctx fn args m (entered m s fn sub id) (fp m s fn sub id) good.4 good.6 input in
+      (h.1, h.2,
+        λ t v a.
+          direct p fn (target outer) args (scalar (int u64)) ctx m t (pc m t fn sub id)
+            (fp m t fn sub id) h.0 (integer true h.1) ready v.0 v.1 v.6 a h.3)
+  uniform p ctx outer args true ready inside good input =
+      let h =
+        Nested.uniform p ctx fn sub args (entered m s fn sub id) id inside good.4 good.5 input in
+      (h.0, h.1,
+        λ t v a. callable p ctx fn args m t (pc m t fn sub id) outer (integer true h.0) ready v.0 (
+          h.2 m (entered m t fn sub id) (fp m t fn sub id) (site m t fn sub id)
+            (inner m t fn sub id) (child m t fn sub id) v.1 v.2 v.3 (v.6, v.7) a))
+
   pub run : (p : Program) (ctx : Context) (outer : ℕ) (args : List Value) (b : Bool)
       → Ready p fn (target outer) args (scalar (int u64)) ctx
       → Ready p sub (target id) args (scalar (int u64)) ctx
-      → Verified args b
-      → Arguments ctx fn args entered
+      → Verified m s fn sub id args b
+      → Arguments ctx fn args (entered m s fn sub id)
       → (y : ℕ) × (y < W) × ReturnsTo p (request outer args) m s (integer true y)
-  run p ctx outer args false ready inside good input =
-      let h = Leaf.ends ctx fn args m entered fp good.4 good.6 input in
-      (h.1, h.2,
-        direct p fn (target outer) args (scalar (int u64)) ctx m s pc fp h.0 (integer true h.1)
-          ready good.0 good.1 good.6 input h.3)
-  run p ctx outer args true ready inside good input =
-      let h =
-        Nested.total p ctx fn sub args m entered fp site inner child id good.1 good.2 good.3 inside
-          good.4 good.5 (good.6, good.7) input in
-      (h.0, h.1, callable p ctx fn args m s pc outer (integer true h.0) ready good.0 h.2)
+  run p ctx outer args b ready inside good input =
+      let h = uniform p ctx outer args b ready inside good input in (h.0, h.1, h.2 s good input)

@@ -198,6 +198,10 @@ pub fn source(
     }
     image(&mut out, elf)?;
     out.push_str(&format!("abbrev depth : ℕ\ndepth = {depth}\nabbrev main_id : ℕ\nmain_id = {entry_id}\n"));
-    out.push_str(if structural { process::STATEMENT } else { STATEMENT });
+    if structural {
+        process::append(&mut out);
+    } else {
+        out.push_str(STATEMENT);
+    }
     Some(out)
 }

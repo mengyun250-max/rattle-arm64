@@ -63,6 +63,36 @@ computes ctx fn callee args s id (some a) ok params given =
         result.2 result.4 in
     (result.0, result.1, result.2, result.3, r.0, r.1, r.2, r.3)
 
+-- Select the source result once. It works for every placement, initial
+-- register file and stack satisfying the target-side obligations.
+pub uniform :
+    (p : Program) (ctx : Context) (fn callee : Function) (args : List Value) (ref : State) (id : ℕ)
+    → Ready p callee (target id) args (scalar (S.int S.u64)) ctx
+    → safe fn callee id ≡ true
+    → fn.parameters ≡ callee.parameters
+    → Arguments ctx fn args ref
+    → (y : ℕ) × (y < W)
+      × ((m : Map) (s : State) (fp site dest child : ℕ)
+          → F.accepts fn m s.pc site id ≡ true
+          → C.accepts callee m dest ≡ true
+          → bl_at m site dest ≡ true
+          → Space fn callee m s fp child
+          → Arguments ctx fn args s
+          → Agrees p ctx fn args m s (integer true y))
+uniform p ctx fn callee args ref id ready ok params source =
+    let a =
+      computes ctx fn callee args ref id (select id (length fn.parameters) fn.body) ok params
+        source in
+    let v = integer true a.5 in
+    (a.5, a.6,
+      λ m s fp site dest child outer inner bl space given.
+        correct p ctx fn callee args m s fp site dest child id a.1 a.4 v outer params space given
+          a.2
+          (λ u here _ stack input.
+            direct p callee (target id) args (scalar (S.int S.u64)) ctx m u dest child a.0
+              (integer true a.1) ready (rw here bl) inner stack input a.3)
+          a.7)
+
 pub total :
     (p : Program) (ctx : Context) (fn callee : Function) (args : List Value) (m : Map) (s : State)
     (fp site dest child id : ℕ)
@@ -76,12 +106,5 @@ pub total :
     → Arguments ctx fn args s
     → (y : ℕ) × (y < W) × Agrees p ctx fn args m s (integer true y)
 total p ctx fn callee args m s fp site dest child id outer inner bl ready ok params space given =
-    let a =
-      computes ctx fn callee args s id (select id (length fn.parameters) fn.body) ok params given in
-    let v = integer true a.5 in
-    (a.5, a.6,
-      correct p ctx fn callee args m s fp site dest child id a.1 a.4 v outer params space given a.2
-        (λ u here _ stack input.
-          direct p callee (target id) args (scalar (S.int S.u64)) ctx m u dest child a.0
-            (integer true a.1) ready (rw here bl) inner stack input a.3)
-        a.7)
+    let h = uniform p ctx fn callee args s id ready ok params given in
+    (h.0, h.1, h.2 m s fp site dest child outer inner bl space given)

@@ -1,0 +1,86 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Machine use Bank, Brk, Fault, Map, Next, Result, State, Svc, iterate, run, step
+from A64.Script use Program, after_guard, memory
+from A64Check.Exit use program
+from A64Check.Finish use find
+from A64Check.Reserved use Safe, path
+from A64Initial.Environment use Audit, Input, Protected, Requests, after, protect
+from A64Launch.PlatformRun use CleanAt, Matches
+from A64Replay.Every use observed
+from A64Replay.Packed use Calls, Crates, linked
+from A64Replay.Sound use Allowed, Preserved, entry
+from A64Semantics.MainExit use Halt
+from A64Semantics.Screen use checked, erase
+from Prim.Native.Nat use suc, zero, ℕ
+from RattleMachine.Machine use MayHaveTrace
+from std.List use []
+from std.Path use refl, subst, sym, ◌≡◌
+
+-- Any finite search observes either an unfinished prefix, or the same
+-- end of the execution. No requirement to evaluate the program up to n.
+mod _ (d id : ℕ) (crates : Crates) where
+  abbrev Silent : Calls → Type 0
+  Silent calls = MayHaveTrace (linked d calls crates) (entry id) []
+
+  prefix : (calls : Calls) (x : ℕ) (m : Map) (n : ℕ) (r : Result) (t : State)
+      → Silent calls
+      → iterate m n r ≡ Svc 0 t
+      → CleanAt x t
+      → Allowed d id crates (t.r 0)
+      → (k : ℕ) → Matches d id crates calls x (find m k r).1
+  prefix calls x m zero r t quiet ran ok h zero = rw ran (refl, ok, h calls)
+  prefix calls x m zero r t quiet ran ok h (suc k) = rw ran (refl, ok, h calls)
+  prefix calls x m (suc n) (Next s) t quiet ran ok h zero = quiet
+  prefix calls x m (suc n) (Next s) t quiet ran ok h (suc k) =
+      prefix calls x m n (step m s) t quiet ran ok h k
+  prefix calls x m (suc n) (Brk j s) t quiet ran ok h k = grind_qf only ran
+  prefix calls x m (suc n) (Svc j s) t quiet ran ok h k = grind_qf only ran
+  prefix calls x m (suc n) Fault t quiet ran ok h k = grind_qf only ran
+
+  mod _ (file : Bank) (size : ℕ) where
+    abbrev p : Program
+    p = program file size
+
+    abbrev m : Map
+    m = memory p 6
+
+    abbrev pub Launch : Input → ℕ → Type 0
+    Launch u v =
+        let s = after p u in
+        let x = u.registers 18 in
+        Requests p u
+        × Protected p u
+        × ((n : ℕ) × (t : State) × (run m n s ≡ Svc 0 t)
+            × CleanAt x t
+            × (t.r 0 ≡ v)
+            × Safe m n (Next s) x)
+        × ((calls : Calls) (k : ℕ) → Matches d id crates calls x (find m k (Next s)).1)
+
+    abbrev pub Uniform : Type 0
+    Uniform = (v : ℕ) × Allowed d id crates v × ((u : Input) → Launch u v)
+
+    pub launch : (budget v : ℕ) (u : Input)
+        → Preserved d id crates file size budget
+        → Allowed d id crates v
+        → Requests p u
+        → Audit p u
+        → Halt (CleanAt (u.registers 18)) (checked p) (after p u) v
+        → Launch u v
+    launch budget v u h allowed startup audit e =
+        let s = after p u in
+        let z = e.1 in
+        let a = erase p e.0 (Next s) z e.2 in
+        let held : s.r 18 ≡ u.registers 18 = startup.6.10 in
+        let good = subst (Safe m e.0 (Next s)) held (path m e.0 s a.1) in
+        (startup, protect p u startup audit, (e.0, z, a.0, e.3, e.4, good),
+          λ calls.
+            prefix calls (u.registers 18) m e.0 (Next s) z (h.3 calls 0) a.0 e.3 (rw e.4 allowed))
+
+    pub allowed : (budget v : ℕ)
+        → Preserved d id crates file size budget
+        → Halt (CleanAt 0x12345678) (checked p) (after_guard p) v
+        → Allowed d id crates v
+    allowed budget v h e calls =
+        let a = erase p e.0 (Next (after_guard p)) e.1 e.2 in
+        let q = observed (linked d calls crates) (entry id) p e.0 0 e.1 (h.3 calls) a.0 in
+        rw (sym e.4) q.2

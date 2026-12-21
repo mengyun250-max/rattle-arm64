@@ -2,7 +2,7 @@
 from A64.Machine use Bank
 from A64.Script use Started, after_guard
 from A64Check.Correct use byte
-from A64Check.Exit use program, valid
+from A64Check.Exit use Clean, program, valid
 from A64Replay.Every use Every, every, observed
 from A64Replay.Packed use AllRead, Calls, Crates, linked
 from A64Replay.Sound use Preserved, entry
@@ -22,7 +22,7 @@ Executes d id crates file size =
     let p = program file size in
     (calls : Calls)
     → (x : ℕ) × MayEnd (linked d calls crates) (entry id) (returned (byte x)) []
-      × Halt (checked p) (after_guard p) x
+      × Halt Clean (checked p) (after_guard p) x
 
 -- All observed SVCs have a matching MIR execution. Use this once more
 -- with the concrete path obtained for the empty environment, to get

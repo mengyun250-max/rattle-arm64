@@ -82,6 +82,9 @@ sed 's/charged(11, 2, 3) == 6/charged(11, 4294967296, 4294967295) == 11/' \
     "$root/control/src/main.rt" > "$out/long.rt"
 grep -Fq 'charged(11, 4294967296, 4294967295) == 11' "$out/long.rt"
 check_program long arm64_debit "$out/long.rt" "$root/control/proofs"
+# Establish the exact loop count and saturation law on this very ELF.
+python3 "$root/machine.py" --case charged --elf "$out/long" --checked-mir "$out/long.mir" \
+    --report "$out/long-charged.json"
 refuse exhausted replay "$out/long.typed" 'ARM64 machine certificate failed'
 grep -Fq 'TypeMismatch' "$out/exhausted.log"
 grep -Fq 'A64Check.Exit.observe' "$out/exhausted.log"

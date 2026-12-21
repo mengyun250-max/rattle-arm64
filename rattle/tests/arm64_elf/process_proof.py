@@ -25,7 +25,14 @@ def mutations(elf, main, crates):
                  if read(p) & 0xffff0fe0 == 0x1a9f07e0), None)
     if cset is None or read(cset + 28) != 0xd503201f:
         raise ValueError("unexpected main comparison for negative tests")
+    if read(boot + 0x150) != 0xaa1f03e2 or read(boot + 0x4c) != 0xf2e00005:
+        raise ValueError("unexpected preamble for initial-state tests")
+    # All three instructions are indistinguishable from the originals
+    # on Script.begin. Each introduces a dependency on an unknown input.
     changes = [
+        ("initial_x19", boot + 0x150, 0xaa1f03e2 ^ 0xaa1303e2, "requests"),
+        ("initial_stack", boot + 0x150, 0xaa1f03e2 ^ 0xf94003e2, "requests"),
+        ("initial_z", boot + 0x4c, 0xf2e00005 ^ 0x54000880, "requests"),
         ("startup_svc", boot + 0x15c, 1 << 5, "startup"),
         ("bl_to_b", outer, 1 << 31, "route"),
         ("test", cset - 4, 1 << 5, "comparison"),

@@ -25,7 +25,9 @@ A64 指令编码、汇编器和构建调度参考了 [punnerud/rattle 的 arm64-
 调用者栈内存的保持性，以及用原 MIR 编号在整个链接程序中发起的函数调用。
 开发分支新增[结构化进程证明](../compiler/backend/arm64/proofs/README.md#由终止证明构造进程级证书)。
 编译器和证明库需一起重建。在支持的整数调用和递减循环上，`RATTLE_ARM64_PROOF=process`
-用函数终止证明构造退出行为，无需逐次展开长循环。默认模式仍为 `replay`。
+用函数终止证明构造退出行为，无需逐次展开长循环。对所有初始通用寄存器、标志位和初始栈空闲单元，
+[扩展启动证明](../compiler/backend/arm64/proofs/README.md#任意初始寄存器和初始栈空闲单元)
+保证相同的退出字节。程序参数、装载地址和内核回复仍受模型限制。默认模式为 `replay`。
 使用 `RATTLE="$sdk/bin/rattle" bash tests/arm64_elf/process/check.sh` 复查两个模式。
 下文关于拒绝 `verdict` 写可执行文件的记录仅适用于早期版本。
 

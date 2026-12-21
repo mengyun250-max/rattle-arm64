@@ -1,0 +1,141 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Flags use Flags
+from A64.Machine use Bank, Next, Result, State, Svc, put, run
+use A64.Script as Ref
+from A64.Script use Program, arg, begin, captured, memory, ram, range, reply, sp
+from A64.Word use W
+from A64Check.Reserved use Safe, audit, path
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
+from native.Bool use eqb
+from std.Bool use cond, not, true, ◌&&◌
+from std.Path use sym, ◌≡◌
+
+-- The caller supplies all register values, the initial flags and the
+-- contents of unused cells of the initial stack. PC and SP are set by
+-- the launch model, and the argument vector and empty environment stay
+-- fixed. No additional page, code byte or permission is available.
+pub record Input : Type 0 where
+  pub registers : Bank
+  pub flags : Flags
+  pub stack : Bank
+
+abbrev pub seed : Program → Input → State
+seed p u = record (begin p) {
+  r = u.registers;
+  nzcv = u.flags;
+  mem = λ a.
+      cond
+        (range a (sp - 0x4000) (sp + 0x4000)
+          && not (eqb a sp)
+          && not (eqb a (sp + 8))
+          && not (eqb a (sp + 16))
+          && not (eqb a (sp + 24))
+          && not (eqb a arg))
+        (u.stack a) (ram p a);
+}
+
+-- Compare the full syscall ABI, not the ignored locals. In particular
+-- preserve all six arguments even when this call uses fewer of them.
+abbrev pub Same : ℕ → Result → State → Type 0
+Same x r t =
+    let s = captured r in
+    (r ≡ Svc 0 s)
+    × (s.pc ≡ t.pc)
+    × (s.sp ≡ t.sp)
+    × (s.r 8 ≡ t.r 8)
+    × (s.r 0 ≡ t.r 0)
+    × (s.r 1 ≡ t.r 1)
+    × (s.r 2 ≡ t.r 2)
+    × (s.r 3 ≡ t.r 3)
+    × (s.r 4 ≡ t.r 4)
+    × (s.r 5 ≡ t.r 5)
+    × (s.r 18 ≡ x)
+
+abbrev pub Signal : State → State → Type 0
+Signal s t =
+    (s.mem (sp - 144) ≡ t.mem (sp - 144))
+    × (s.mem (sp - 136) ≡ t.mem (sp - 136))
+    × (s.mem (sp - 128) ≡ t.mem (sp - 128))
+    × (s.mem (sp - 120) ≡ t.mem (sp - 120))
+    × (s.mem 0x21000000 ≡ t.mem 0x21000000)
+    × (s.mem 0x21000008 ≡ t.mem 0x21000008)
+    × (s.mem 0x21000010 ≡ t.mem 0x21000010)
+    × (s.mem 0x21000018 ≡ t.mem 0x21000018)
+
+mod _ (p : Program) (u : Input) where
+  abbrev pub x : ℕ
+  x = u.registers 18
+
+  abbrev first : Result
+  first = run (memory p 0) 50 (seed p u)
+
+  abbrev limits : State
+  limits =
+      let s = captured first in
+      record (reply s 0) { mem = put (put s.mem (sp - 112) 0x800000) (sp - 104) (W - 1) }
+
+  abbrev second : Result
+  second = run (memory p 1) 14 limits
+
+  abbrev table : State
+  table = reply (captured second) 0x20000000
+
+  abbrev third : Result
+  third = run (memory p 2) 52 table
+
+  abbrev args : State
+  args = reply (captured third) 0x21000000
+
+  abbrev fourth : Result
+  fourth = run (memory p 3) 67 args
+
+  abbrev ignored : State
+  ignored = reply (captured fourth) 0
+
+  abbrev fifth : Result
+  fifth = run (memory p 4) 13 ignored
+
+  abbrev stack : State
+  stack = reply (captured fifth) 0x30000000
+
+  abbrev sixth : Result
+  sixth = run (memory p 5) 11 stack
+
+  abbrev pub after : State
+  after = reply (captured sixth) 0
+
+  abbrev pub Requests : Type 0
+  Requests =
+      Same x first (Ref.s1 p)
+      × Same x second (Ref.s2 p)
+      × Same x third (Ref.s3 p)
+      × Same x fourth (Ref.s4 p)
+      × Signal (captured fourth) (Ref.s4 p)
+      × Same x fifth (Ref.s5 p)
+      × Same x sixth (Ref.s6 p)
+
+  abbrev pub Audit : Type 0
+  Audit =
+      (audit (memory p 0) 50 (Next (seed p u)) ≡ true)
+      × (audit (memory p 1) 14 (Next limits) ≡ true)
+      × (audit (memory p 2) 52 (Next table) ≡ true)
+      × (audit (memory p 3) 67 (Next args) ≡ true)
+      × (audit (memory p 4) 13 (Next ignored) ≡ true)
+      × (audit (memory p 5) 11 (Next stack) ≡ true)
+
+  abbrev pub Protected : Type 0
+  Protected =
+      Safe (memory p 0) 50 (Next (seed p u)) x
+      × Safe (memory p 1) 14 (Next limits) x
+      × Safe (memory p 2) 52 (Next table) x
+      × Safe (memory p 3) 67 (Next args) x
+      × Safe (memory p 4) 13 (Next ignored) x
+      × Safe (memory p 5) 11 (Next stack) x
+
+  pub protect : Requests → Audit → Protected
+  protect h a = (path (memory p 0) 50 (seed p u) a.0,
+      rw (sym h.0.10) (path (memory p 1) 14 limits a.1),
+      rw (sym h.1.10) (path (memory p 2) 52 table a.2),
+      rw (sym h.2.10) (path (memory p 3) 67 args a.3),
+      rw (sym h.3.10) (path (memory p 4) 13 ignored a.4),
+      rw (sym h.5.10) (path (memory p 5) 11 stack a.5))

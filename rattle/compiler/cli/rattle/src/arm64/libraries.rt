@@ -122,7 +122,7 @@ pub fn fresh(arguments: &Arguments<'_>, structural: bool) -> Result<Project, Str
         let Some((name, _)) = line.split_once(" ") else {
             return Err(String::from("error: bad ARM64 proof binding"));
         };
-        if !structural && matches!(name, "A64Lower" | "A64Semantics") {
+        if !structural && matches!(name, "A64Lower" | "A64Semantics" | "A64Launch" | "A64Initial") {
             continue;
         }
         let folder = match &installed {
@@ -138,6 +138,8 @@ pub fn fresh(arguments: &Arguments<'_>, structural: bool) -> Result<Project, Str
                 "A64Replay" => "compiler/backend/arm64/proofs/replay/src",
                 "A64Lower" => "compiler/backend/arm64/proofs/lowering/src",
                 "A64Semantics" => "compiler/backend/arm64/proofs/semantics/src",
+                "A64Launch" => "compiler/backend/arm64/proofs/launch/src",
+                "A64Initial" => "compiler/backend/arm64/proofs/initial/src",
                 _ => return Err(String::from("error: unexpected ARM64 proof library")),
             }),
         };
@@ -150,7 +152,7 @@ pub fn fresh(arguments: &Arguments<'_>, structural: bool) -> Result<Project, Str
                 in_memory(&mut project, ItemPath::root("Rattle").child("mir").child(leaf), data, leaf == "specs")?;
             }
             "A64Check" | "A64Execution" | "RattleMachineTests"
-            | "A64Replay" | "A64Lower" | "A64Semantics" => {
+            | "A64Replay" | "A64Lower" | "A64Semantics" | "A64Launch" | "A64Initial" => {
                 in_memory(&mut project, ItemPath::root(name), data, false)?;
             }
             _ => attach(&mut project, name, &folder, data),

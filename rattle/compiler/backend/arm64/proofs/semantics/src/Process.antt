@@ -3,7 +3,7 @@ from A64.Machine use Bank, Map, Next, State, run
 use A64.Script as ABI
 from A64.Script use Started, after_guard
 from A64.Word use W
-from A64Check.Exit use program, valid
+from A64Check.Exit use Clean, program, valid
 from A64Lower.Boolean use after
 from A64Replay.Packed use AllRead, Calls, Crates
 from A64Replay.Sound use Preserved
@@ -64,32 +64,33 @@ mod _ (d id : ℕ) (crates : Crates) (file : Bank) (size : ℕ) where
   last z y b = after (Exit.comparison m s z y) b
 
   abbrev pub Taken : State → ℕ → Type 0
-  Taken z y = Exit.End m (last z y true) 15 test.on
+  Taken z y = Exit.End Clean m (last z y true) 15 test.on
 
   abbrev pub Other : State → ℕ → Type 0
-  Other z y = Exit.End m (last z y false) 13 test.off
+  Other z y = Exit.End Clean m (last z y false) 13 test.off
 
   pub branches :
       ((z : State) (y : ℕ) → Taken z y)
       → ((z : State) (y : ℕ) → Other z y)
-      → Exit.Branches m s test.on test.off
-  branches one two z y true = Exit.finish m (last z y true) 15 test.on (one z y)
-  branches one two z y false = Exit.finish m (last z y false) 13 test.off (two z y)
+      → Exit.Branches Clean m s test.on test.off
+  branches one two z y true = Exit.finish Clean m (last z y true) 15 test.on (one z y)
+  branches one two z y false = Exit.finish Clean m (last z y false) 13 test.off (two z y)
 
   pub to_exit : (y : ℕ)
       → Entered
       → Reached
       → Body
       → Compare
-      → Exit.Branches m s test.on test.off
+      → Exit.Branches Clean m s test.on test.off
       → y < W
       → Resumes m s y
-      → Exit.Halt m (after_guard p) (Call.status d id crates m s y)
+      → Exit.Halt Clean m (after_guard p) (Call.status d id crates m s y)
   to_exit y initial ready shape cmp paths wide h =
       let x = Call.status d id crates m s y in
-      let e = Exit.exit m s test.t test.limit test.on test.off y ready.1 cmp paths shape.6 wide h in
-      Exit.prepend m (after_guard p) (start p) (ticks p) x initial
-        (Exit.prepend m (start p) s (prefix p) x ready.0 e)
+      let e =
+        Exit.exit Clean m s test.t test.limit test.on test.off y ready.1 cmp paths shape.6 wide h in
+      Exit.prepend Clean m (after_guard p) (start p) (ticks p) x initial
+        (Exit.prepend Clean m (start p) s (prefix p) x ready.0 e)
 
   pub executes :
       Entered
@@ -99,7 +100,7 @@ mod _ (d id : ℕ) (crates : Crates) (file : Bank) (size : ℕ) where
       → Inputs
       → Body
       → Compare
-      → Exit.Branches m s test.on test.off
+      → Exit.Branches Clean m s test.on test.off
       → Executes d id crates file size
   executes initial ready linked route inputs shape cmp paths calls =
       let ok = linked calls in

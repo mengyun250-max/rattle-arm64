@@ -1,0 +1,93 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Machine use Bank, Map, Next, State, run
+from A64.Script use Program
+from A64.Word use W
+from A64Check.Exit use program
+from A64Initial.Environment use Input, after
+from A64Launch.PlatformRun use CleanAt
+use A64Lower.Boolean as B
+from A64Replay.Packed use Calls, Crates
+from A64Semantics.Common use Across
+from A64Semantics.Invoke use Resumes
+use A64Semantics.MainCall as Call
+use A64Semantics.MainExit as Exit
+from A64Semantics.MainPlan use Choice, prefix, site, ticks
+from A64Semantics.Screen use checked
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from std.Bool use Bool, false, true
+from std.Path use subst, sym, ◌≡◌
+
+-- Only a call site derived from the actual entry and instructions can
+-- supply the arguments. Unspecified initial values are still symbolic.
+mod _ (d id : ℕ) (crates : Crates) (file : Bank) (size : ℕ) (u : Input) where
+  abbrev p : Program
+  p = program file size
+
+  abbrev m : Map
+  m = checked p
+
+  abbrev start : State
+  start = after p u
+
+  abbrev count : ℕ
+  count = ticks p + prefix p
+
+  abbrev s : State
+  s = Exit.before (run m count start)
+
+  abbrev test : Choice
+  test = Call.test d id crates m s
+
+  abbrev clean : State → Type 0
+  clean = CleanAt (u.registers 18)
+
+  abbrev pub Reached : Type 0
+  Reached = (run m count start ≡ Next s) × (s.sp ≤ s.r 29)
+
+  abbrev pub Same : Type 0
+  Same = Call.args d id crates m s ≡ Call.args d id crates m (site p)
+
+  abbrev pub Route : Type 0
+  Route = Call.Route d id crates m s
+
+  abbrev pub Inputs : Type 0
+  Inputs = Call.Inputs d id crates m s
+
+  abbrev pub Compare : Type 0
+  Compare = Exit.Compare m s test.t test.limit
+
+  abbrev last : State → ℕ → Bool → State
+  last z y = B.after (Exit.comparison m s z y)
+
+  abbrev pub Taken : State → ℕ → Type 0
+  Taken z y = Exit.End clean m (last z y true) 15 test.on
+
+  abbrev pub Other : State → ℕ → Type 0
+  Other z y = Exit.End clean m (last z y false) 13 test.off
+
+  abbrev pub Branches : Type 0
+  Branches = Exit.Branches clean m s test.on test.off
+
+  pub branches : ((z : State) (y : ℕ) → Taken z y) → ((z : State) (y : ℕ) → Other z y) → Branches
+  branches one two z y true = Exit.finish clean m (last z y true) 15 test.on (one z y)
+  branches one two z y false = Exit.finish clean m (last z y false) 13 test.off (two z y)
+
+  pub halt : (calls : Calls) (y : ℕ)
+      → Across d id crates m (site p) calls y
+      → Reached
+      → Same
+      → Route
+      → Inputs
+      → Compare
+      → Branches
+      → test.limit < W
+      → y < W
+      → Exit.Halt clean m start (Call.status d id crates m (site p) y)
+  halt calls y uniform ready same route input cmp paths limit wide =
+      let a = (uniform s same route input).1 in
+      let bits : y ≡ a.0 = grind_qf only a.1 in
+      let returned = subst (Resumes m s) (sym bits) a.2 in
+      let e =
+        Exit.exit clean m s test.t test.limit test.on test.off y ready.1 cmp paths limit wide
+          returned in
+      Exit.prepend clean m start s count (Call.status d id crates m s y) ready.0 e

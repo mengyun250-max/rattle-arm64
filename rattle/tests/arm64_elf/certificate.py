@@ -32,7 +32,15 @@ NEEDED = {
 PROCESS_NEEDED = {
     "A64Candidate": {"crates", "file", "depth", "main_id", "parsed", "image", "startup", "boot",
                      "entered", "reached", "linked", "route", "inputs", "main_body", "comparison",
-                     "taken", "other", "result"},
+                     "taken", "other", "result", "requests", "audit", "start", "same",
+                     "open_route", "open_inputs", "open_comparison", "open_taken", "open_other",
+                     "free", "uniform"},
+    "A64Initial.Closed": {"sound"},
+    "A64Initial.Environment": {"seed", "Requests", "protect"},
+    "A64Initial.Outcome": {"Uniform", "allowed", "launch"},
+    "A64Initial.Body": {"halt"},
+    "A64Semantics.Common": {"value"},
+    "A64Launch.PlatformRun": {"CleanAt", "Matches"},
     "A64Semantics.Process": {"sound"},
     "A64Semantics.Construction": {"preserved"},
     "A64Semantics.Screen": {"exit", "erase"},
@@ -148,12 +156,15 @@ def render(elf, depth, main, crates, *, structural=False):
             raise ValueError("unexpected theorem template")
         return trusted.split(marker, 1)[1].split('";', 1)[0]
 
+    statement = constant("STATEMENT")
+    if structural:
+        statement = statement.replace("@grammar@", constant("GRAMMAR"))
     units = list_of(f"({raw(fs)}, {raw(ds)})" for fs, ds in crates)
     budget = "" if structural else "abbrev fuel : ℕ\nfuel = 16384\n"
     return (constant("IMPORTS") + f"abbrev crates : Crates\ncrates = {units}\n"
             f"{budget}abbrev size : ℕ\nsize = {len(elf)}\nabbrev file : Bank\nfile a = {elftree(elf)}\n"
             f"abbrev depth : ℕ\ndepth = {depth}\nabbrev main_id : ℕ\nmain_id = {main}\n"
-            + constant("STATEMENT"))
+            + statement)
 
 
 def replay(elf_path, mir_path, transcript, work, report, negative, check_tree, expect_mismatch,
@@ -172,7 +183,8 @@ def replay(elf_path, mir_path, transcript, work, report, negative, check_tree, e
     needed = NEEDED
     if structural:
         needed = {**NEEDED, **PROCESS_NEEDED}
-        config["mounts"].update(A64Lower="../lowering", A64Semantics="../semantics")
+        config["mounts"].update(A64Lower="../lowering", A64Semantics="../semantics",
+                                A64Launch="../launch", A64Initial="../initial")
     config["mounts"] = {k: str((root / v).resolve()) for k, v in config["mounts"].items()}
     (work / "antt-project.json").write_text(json.dumps(config), encoding="utf-8")
     src = work / "src"
@@ -201,6 +213,13 @@ def replay(elf_path, mir_path, transcript, work, report, negative, check_tree, e
             failures = expect_mismatch(src, "A64Candidate")
             if not set(expected).issubset(failures):
                 raise ValueError(f"unexpected process rejection for {label}: {failures}")
+            if label.startswith("initial_"):
+                # The new obligations alone must distinguish this state.
+                reference = {"image", "startup", "boot", "parsed", "entered", "reached",
+                             "linked", "route", "inputs", "main_body", "comparison",
+                             "taken", "other", "result"}
+                if reference.intersection(failures):
+                    raise ValueError(f"{label} must preserve the reference launch: {failures}")
             rejected[label] = failures
         unit.write_text(source, encoding="utf-8")
     elif negative:
@@ -237,6 +256,8 @@ def replay(elf_path, mir_path, transcript, work, report, negative, check_tree, e
         "main_id": str(main), "max_type_depth": depth, "rejected": rejected,
         "construction": "process" if structural else "replay",
         "scope": "A64Replay.Sound.Preserved, /app with six successful startup replies",
+        "initial_state": ("A64Initial.Outcome.Uniform: all GPRs, NZCV, unused initial stack cells"
+                          if structural else "A64.Script.begin"),
     }
     if report:
         report.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
