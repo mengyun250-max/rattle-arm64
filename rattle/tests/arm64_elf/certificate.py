@@ -16,7 +16,10 @@ TEMPLATE = Path("compiler/cli/rattle/src/arm64/certificate.rt")
 NEEDED = {
     "A64Candidate": {"crates", "file", "depth", "main_id", "parsed", "image", "startup",
                      "stop", "platform", "meaning", "result"},
-    "A64Replay.Sound": {"Allowed", "Matches", "Preserved", "refine", "checked"},
+    "A64Replay.Sound": {"Allowed", "Matches", "Preserved", "refine", "checked", "at_exit"},
+    "A64Replay.Progress": {"compose", "progress", "simulation"},
+    "A64Replay.Silent": {"advance", "all_prefixes"},
+    "A64Replay.Every": {"every", "observed"},
     "A64Replay.Packed": {"code_of", "linked", "AllRead"},
     "RattleMachineTests.Run": {"by_running"},
     "RattleMachine.Machine": {"MayEnd"},

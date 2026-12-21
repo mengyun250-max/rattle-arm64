@@ -13,7 +13,10 @@ from RattleDenotation.Operations use Invocation, call
 from RattleMachine.Machine use MayEnd, returned
 from RattleMachineTests.Script use no_scripts
 from RattleMachineTests.Run use by_running, first_memory, ending_from
-from A64.Machine use Bank
+from A64.Machine use Bank, State, run, Svc
+from A64.Script use memory, after_guard
+from A64Check.Exit use Clean
+from A64Replay.Every use every, Every, observed
 from A64.Script use Started
 from A64Check.Correct use byte
 from A64Check.Android use Audited, Protected, protect
@@ -45,6 +48,7 @@ abbrev pub Preserved : ℕ → ℕ → Crates → Bank → ℕ → ℕ → Type 
 Preserved depth id crates file size fuel =
     AllRead crates × (valid file size ≡ true) ×
     Protected (program file size) fuel ×
+    ((calls : Calls) → Every (linked depth calls crates) (entry id) (program file size)) ×
     ((x : ℕ) × Exits (program file size) fuel x × Allowed depth id crates x)
 
 pub checked : (depth id : ℕ) (crates : Crates) (file : Bank) (size fuel : ℕ) →
@@ -53,4 +57,20 @@ pub checked : (depth id : ℕ) (crates : Crates) (file : Bank) (size fuel : ℕ)
     Matches depth id crates (status p fuel) → Preserved depth id crates file size fuel
 checked depth id crates file size fuel read elf boot stop audit result =
     let p = program file size in
-    (read, elf, protect (program file size) fuel audit, (status p fuel, sound p fuel boot stop, refine depth id crates _ result))
+    let target = sound p fuel boot stop in
+    let source = refine depth id crates (status p fuel) result in
+    (read, elf, protect p fuel audit,
+     (λ calls. every (linked depth calls crates) (entry id) p fuel (status p fuel) target (source calls)),
+     (status p fuel, target, source))
+
+-- For any instruction count leading to a system call after startup,
+-- the actual argument to exit_group is a legal MIR result. No assumed
+-- output byte, guessed target duration or prescribed MIR schedule here.
+pub at_exit : (depth id : ℕ) (crates : Crates) (file : Bank) (size fuel n k : ℕ) (s : State) →
+    let p = program file size in
+    Preserved depth id crates file size fuel →
+    run (memory p 6) n (after_guard p) ≡ Svc k s →
+    (calls : Calls) → (k ≡ 0) × Clean s ×
+        MayEnd (linked depth calls crates) (entry id) (returned (byte (s.r 0))) []
+at_exit depth id crates file size fuel n k s h run_to calls =
+    observed (linked depth calls crates) (entry id) (program file size) n k s (h.3 calls) run_to

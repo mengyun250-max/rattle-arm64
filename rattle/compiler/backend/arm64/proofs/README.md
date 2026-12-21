@@ -18,6 +18,12 @@
   恢复程序，调用 `RattleGuarantees.Crates.link` 拼装原有各编译单元。
   [Sound](replay/src/Sound.antt) 复用上游 `RattleMachineTests.Run.by_running`，构造原版
   `RattleMachine.Machine.MayEnd` 的证明。涵盖本次调度实际走过的函数调用、返回、分支和内存步骤。
+  [Progress](replay/src/Progress.antt) 对任意 MIR 程序给出局部模拟的组合定理。
+  它要求初始状态相关，每条实际机器指令可由若干个原版 `Steps` 匹配，并且到达 SVC 时
+  满足退出约束且 MIR 已停止。当前的[无事件实例](replay/src/Silent.antt) 在退出前允许
+  MIR 停留在初始状态，在退出时取出已验证的完整调度。这给出可观察行为的保证，未要求
+  两边每个中间局部变量都相等。[Every](replay/src/Every.antt) 覆盖任意长度的执行前缀。
+  `Sound.at_exit` 对启动后所有能到达系统调用的指令计数给出实际返回值对应的 `MayEnd`。
   [A64Execution](execution/src/Closed.antt) 另有不依赖调度搜索的纯函数证明。
 - [Exit](validation/src/Exit.antt) 检查装载布局、相对重定位和六次启动请求，从实际机器状态取出
   `exit_group` 的参数。要求 x18、栈顶、栈界限和退出状态满足约束。验证时没有传入预期退出码。
