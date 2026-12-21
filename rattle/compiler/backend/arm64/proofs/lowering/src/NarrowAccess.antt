@@ -1,0 +1,57 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌^◌, ◌+◌, ◌*◌, ◌<◌
+from native.Bool use eqb
+from std.Bool use Bool, false, cond, not
+from std.Path use refl, ◌≡◌, ◌∙◌
+from A64.Word use wrap, little, signed_add
+from A64.Machine use State, Map, step, read
+from A64.MovePlan use At, fetch_at
+from A64.Machine use allowed, base_reg, index_value, narrow, Fault
+from A64Lower.LaneStep use store, cell, denied
+from A64Lower.NarrowDecode use Legal, scaled, unscaled, recover_scaled, recover_unscaled
+from A64Lower.NarrowIndex use Index, indexed, recover
+
+-- The same address formula is used for data load and store. There is
+-- no writeback in these three addressing modes.
+pub data Form : Type 0 where
+    Scaled : ℕ → Form
+    Unscaled : ℕ → Form
+    Register : ℕ → ℕ → Bool → Form
+
+abbrev pub Format : Form → Type 0
+Format (Scaled i) = i < 4096
+Format (Unscaled i) = i < 512
+Format (Register r how sh) = (r < 32) × Index how
+
+abbrev pub code : Form → ℕ → ℕ → ℕ → ℕ → ℕ
+code (Scaled i) sz op d n = little (scaled sz op d n i)
+code (Unscaled i) sz op d n = little (unscaled sz op d n i)
+code (Register r how sh) sz op d n = little (indexed sz op d n r how sh)
+
+abbrev pub address : Form → State → ℕ → ℕ → ℕ
+address (Scaled i) s sz n = wrap (base_reg s n + i * 2 ^ sz)
+address (Unscaled i) s sz n = signed_add (base_reg s n) i 256 1
+address (Register r how sh) s sz n =
+    wrap (base_reg s n + index_value how (read s.r r) * cond sh (2 ^ sz) 1)
+
+pub unchanged : (f : Form) (s : State) (sz n d a : ℕ) →
+    address f (store s sz d a) sz n ≡ address f s sz n
+unchanged (Scaled i) s sz n d a = refl
+unchanged (Unscaled i) s sz n d a = refl
+unchanged (Register r how sh) s sz n d a = refl
+
+pub execute : (f : Form) (m : Map) (s : State) (sz op d n : ℕ) →
+    Format f → Legal sz op → d < 32 → n < 32 → At m s.pc (code f sz op d n) →
+    step m s ≡ narrow m s sz op d n (address f s sz n)
+execute (Scaled i) m s sz op d n fits ok hd hn at =
+    rw (fetch_at m s.pc _ at, recover_scaled sz op d n i ok hd hn fits) refl
+execute (Unscaled i) m s sz op d n fits ok hd hn at =
+    rw (fetch_at m s.pc _ at, recover_unscaled sz op d n i ok hd hn fits) refl
+execute (Register r how sh) m s sz op d n fits ok hd hn at =
+    rw (fetch_at m s.pc _ at, recover sz op d n r how sh ok hd hn fits.0 fits.1) refl
+
+pub reject : (f : Form) (m : Map) (s : State) (sz op d n : ℕ) →
+    Format f → Legal sz op → d < 32 → n < 32 → At m s.pc (code f sz op d n) →
+    allowed m (not (eqb op 0)) (cell (address f s sz n)) ≡ false → step m s ≡ Fault
+reject f m s sz op d n format legal hd hn at missing =
+    execute f m s sz op d n format legal hd hn at ∙ denied m s sz op d n _ missing

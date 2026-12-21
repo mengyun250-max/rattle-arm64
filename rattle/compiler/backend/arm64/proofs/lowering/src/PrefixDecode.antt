@@ -1,0 +1,54 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌/◌, ◌%◌, ◌<◌
+from native.Bool use eqb, ltb
+from std.Bool use true, false, ◌&&◌
+from std.Logic use ◌≢◌
+from std.Path use refl, ◌≡◌
+from A64.Word use little, fetch32
+from A64.Decode use decode, set
+from A64.Decode use other, access
+
+-- Discharge preceding decoders once. This keeps masks shared by
+-- register branches, conditional tests and memory operations local.
+abbrev pub Later : ℕ → Type 0
+Later w =
+    let top = w / 8388608 in
+    (w < 4294967296) × (w / 67108864 ≢ 5) × (w / 67108864 ≢ 37) ×
+    (w / 16777216 ≢ 84) × (w / 16777216 % 32 ≢ 16) ×
+    (top ≢ 421) × (top ≢ 485) × (top ≢ 290) × (top ≢ 418) × (top ≢ 356) ×
+    (top ≢ 354) × (top ≢ 482) × (top ≢ 98) × (top ≢ 226) × (top ≢ 34) × (top ≢ 162)
+
+pub later : (w : ℕ) → Later w → decode (little w) ≡ access w
+later w ok =
+    let limit : ltb w 4294967296 ≡ true = grind_qf only (ok.0) in
+    let a : eqb (w / 67108864) 5 ≡ false = grind_qf only (ok.1) in
+    let b : eqb (w / 67108864) 37 ≡ false = grind_qf only (ok.2) in
+    let c : eqb (w / 16777216) 84 ≡ false = grind_qf only (ok.3) in
+    let page : set w 31 && eqb (w / 16777216 % 32) 16 ≡ false = grind_qf only (ok.4) in
+    let h0 : eqb (w / 8388608) 421 ≡ false = grind_qf only (ok.5) in
+    let h1 : eqb (w / 8388608) 485 ≡ false = grind_qf only (ok.6) in
+    let h2 : eqb (w / 8388608) 290 ≡ false = grind_qf only (ok.7) in
+    let h3 : eqb (w / 8388608) 418 ≡ false = grind_qf only (ok.8) in
+    let h4 : eqb (w / 8388608) 356 ≡ false = grind_qf only (ok.9) in
+    let h5 : eqb (w / 8388608) 354 ≡ false = grind_qf only (ok.10) in
+    let h6 : eqb (w / 8388608) 482 ≡ false = grind_qf only (ok.11) in
+    let h7 : eqb (w / 8388608) 98 ≡ false = grind_qf only (ok.12) in
+    let h8 : eqb (w / 8388608) 226 ≡ false = grind_qf only (ok.13) in
+    let h9 : eqb (w / 8388608) 34 ≡ false = grind_qf only (ok.14) in
+    let h10 : eqb (w / 8388608) 162 ≡ false = grind_qf only (ok.15) in
+    rw (fetch32 w ok.0, limit, a, b, c, h0, h1, h2, h3, page, h4, h5, h6, h7, h8, h9, h10) refl
+
+abbrev pub Other : ℕ → Type 0
+Other w =
+    let b = w / 16777216 in
+    Later w × (b ≢ 56) × (b ≢ 57) × (b ≢ 120) × (b ≢ 121) × (b ≢ 184) × (b ≢ 185)
+
+pub rest : (w : ℕ) → Other w → decode (little w) ≡ other w
+rest w ok =
+    let g0 : eqb (w / 16777216) 56 ≡ false = grind_qf only (ok.1) in
+    let g1 : eqb (w / 16777216) 57 ≡ false = grind_qf only (ok.2) in
+    let g2 : eqb (w / 16777216) 120 ≡ false = grind_qf only (ok.3) in
+    let g3 : eqb (w / 16777216) 121 ≡ false = grind_qf only (ok.4) in
+    let g4 : eqb (w / 16777216) 184 ≡ false = grind_qf only (ok.5) in
+    let g5 : eqb (w / 16777216) 185 ≡ false = grind_qf only (ok.6) in
+    rw (later w ok.0, g0, g1, g2, g3, g4, g5) refl

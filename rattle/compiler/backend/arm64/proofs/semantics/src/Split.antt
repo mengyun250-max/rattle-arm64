@@ -1,0 +1,55 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌
+from std.Bool use Bool, cond
+from std.List use List
+from std.Path use ap, ◌≡◌, ◌∙◌
+from A64.Machine use State, Map, chain
+from A64.Flags use as_bit
+from A64.MovePlan use Placed
+from A64Lower.Homes use Kind
+from A64Lower.Spill use In, Fits
+from A64Semantics.WordSlot use issue, slot, delay, load_word
+from A64Semantics.Operands use next_pc
+from A64Lower.Branch use go
+from A64Lower.RegisterOp use compared
+use A64Semantics.If as I
+from A64Semantics.Trail use Path
+
+pub record Fork : Type 0 where
+    pub home : ℕ
+    pub mask : ℕ
+    pub alt : ℕ
+    pub reserved : Bool
+
+mod _ (xs : List Kind) (q : Fork) where
+    abbrev pub pick : ℕ → ℕ
+    pick pc = next_pc pc (delay xs q.home 6 q.mask)
+
+    abbrev pub gate : ℕ → ℕ
+    gate pc = next_pc (pick pc) 1
+
+    abbrev pub route : ℕ → Bool → ℕ
+    route pc b = cond b (I.on_true (gate pc) q.alt q.reserved) q.alt
+
+    abbrev pub layout : Map → ℕ → Type 0
+    layout m pc =
+        Placed m pc (load_word xs q.home 6 q.mask) × I.Valid (gate pc) q.alt ×
+        I.Layout m (pick pc) q.alt q.reserved
+
+    pub branch : (m : Map) (s : State) (fp n : ℕ) (b : Bool) →
+        In m s fp n xs → Fits xs q.home 0 q.mask → layout m s.pc →
+        s.mem (slot xs fp q.home) ≡ as_bit b →
+        (t : State) × Path m s t fp n xs (route s.pc b) s.mem
+    branch m s fp n b state fits at value =
+        let k = delay xs q.home 6 q.mask in
+        let a = issue m s fp n xs q.home 6 q.mask state fits (omega) at.0 in
+        let u = a.0 in
+        let pc = next_pc u.pc 1 in
+        let count = I.count_test pc q.alt q.reserved b in
+        let test = I.dispatch m u q.alt q.reserved b (rw a.1.1 at.1) (rw a.1.1 at.2)
+            (a.3 ∙ value) in
+        let dest = cond b (I.on_true pc q.alt q.reserved) q.alt in
+        let v = go (compared u (u.r 6) 0) dest in
+        let end : v.pc ≡ route s.pc b =
+            ap (λ p. cond b (I.on_true (next_pc p 1) q.alt q.reserved) q.alt) a.1.1 in
+        (v, (k + count, chain m k count s u _ a.1.0 test, end, a.1.2, a.1.3, a.2))

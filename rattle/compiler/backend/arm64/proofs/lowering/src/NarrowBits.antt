@@ -1,0 +1,86 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌^◌, ◌+◌, ◌*◌, bit_and, bit_or, ◌%◌, ◌<◌
+from native.Bits use bit_laws, bit_or-eq-add, bit_and-eq-zero, bit_or_comm, bit_or_assoc
+from std.Bool use Bool
+from std.Path use ap, sym, ◌≡◌, ◌∙◌
+from A64.Relocation use aligned
+from A64.Flags use as_bit
+from A64Lower.CompareBranch use one_bit
+from A64Lower.NarrowDecode use Legal, Base, scaled, unscaled
+from A64Lower.NarrowIndex use Index, indexed
+
+-- Bitwise expressions of access_bits, nine and load_store_reg, with
+-- their field masks. All three sums fit in 32 bits for a legal input.
+abbrev pub base_bits : ℕ → ℕ → ℕ
+base_bits sz op = bit_or (sz * 1073741824) (op * 4194304)
+
+abbrev pub write_regs : ℕ → ℕ → ℕ → ℕ
+write_regs ins d n = bit_or (bit_or ins (bit_and n 31 * 32)) (bit_and d 31)
+
+pub scale : (sz op d n i : ℕ) → Legal sz op → d < 32 → n < 32 → i < 4096 →
+    write_regs (bit_or (bit_or (base_bits sz op) 0x39000000)
+        (bit_and i 4095 * 1024)) d n ≡ scaled sz op d n i
+scale sz op d n i good hd hn hi =
+    let small = good.0 in
+    let kind = good.1 in
+    grind bit_laws
+
+pub signed : (sz op d n i : ℕ) → Legal sz op → d < 32 → n < 32 → i < 512 →
+    write_regs (bit_or (bit_or (base_bits sz op) 0x38000000)
+        (bit_and i 511 * 4096)) d n ≡ unscaled sz op d n i
+signed sz op d n i good hd hn hi =
+    let small = good.0 in
+    let kind = good.1 in
+    grind bit_laws
+
+pub bottom : (w d n : ℕ) → w % 1024 ≡ 0 → d < 32 → n < 32 →
+    write_regs w d n ≡ w + n * 32 + d
+bottom w d n aligned hd hn =
+    let a : bit_and n 31 ≡ n = grind bit_laws in
+    let b : bit_and d 31 ≡ d = grind bit_laws in
+    let first = bit_or-eq-add w (n * 32) (bit_and-eq-zero 10 w (n * 32) aligned (omega)) in
+    let second = bit_or-eq-add (w + n * 32) d (bit_and-eq-zero 5 (w + n * 32) d (omega) hd) in
+    rw (a, b, first) second
+
+pub base_imm : (sz op : ℕ) → sz < 3 → op < 4 →
+    bit_or (base_bits sz op) 0x38200800 ≡ Base sz op + 0x38200800
+base_imm sz op hs ho = grind bit_laws
+
+-- The index form has a fixed bit at position 11 below the option
+-- fields. Move it past the new field, then concatenate disjoint ranges.
+pub append : (h a k : ℕ) → h % 4096 ≡ 0 → h % 2 ^ k ≡ 0 → 2048 < 2 ^ k → a % 4096 ≡ 0 → a < 2 ^ k →
+    bit_or (h + 2048) a ≡ h + 2048 + a
+append h a k aligned high room low small =
+    let add = bit_or-eq-add h 2048 (bit_and-eq-zero k h 2048 high room) in
+    let top = bit_or-eq-add h a (bit_and-eq-zero k h a high small) in
+    let final = bit_or-eq-add (h + a) 2048
+        (bit_and-eq-zero 12 (h + a) 2048 (omega) (omega)) in
+    rw (sym add, bit_or_assoc h 2048 a, bit_or_comm 2048 a,
+        sym (bit_or_assoc h a 2048), top, final) omega
+
+pub index : (sz op d n r how : ℕ) (shift : Bool) →
+    Legal sz op → d < 32 → n < 32 → r < 32 → Index how →
+    write_regs (bit_or (bit_or (bit_or (bit_or (base_bits sz op) 0x38200800)
+        (bit_and r 31 * 65536)) (how * 8192)) (as_bit shift * 4096)) d n ≡
+        indexed sz op d n r how shift
+index sz op d n r how shift good hd hn hr legal =
+    let small = good.0 in
+    let kind = good.1 in
+    let mode = legal.0 in
+    let by = one_bit shift in
+    let high0 = Base sz op + 0x38200000 in
+    let high1 = high0 + r * 65536 in
+    let high2 = high1 + how * 8192 in
+    let field : bit_and r 31 ≡ r = grind bit_laws in
+    let a = append high0 (r * 65536) 21 (omega) (omega) (omega) (omega) (omega) in
+    let b = append high1 (how * 8192) 16 (omega) (omega) (omega) (omega) (omega) in
+    let c = append high2 (as_bit shift * 4096) 13 (omega) (omega) (omega) (omega) (omega) in
+    let e : Base sz op + 0x38200800 ≡ high0 + 2048 = omega in
+    let e1 : high0 + 2048 + r * 65536 ≡ high1 + 2048 = omega in
+    let e2 : high1 + 2048 + how * 8192 ≡ high2 + 2048 = omega in
+    let raw = bit_or (bit_or (bit_or (bit_or (base_bits sz op) 0x38200800)
+        (bit_and r 31 * 65536)) (how * 8192)) (as_bit shift * 4096) in
+    let high : raw ≡ Base sz op + 0x38200800 +
+        r * 65536 + how * 8192 + as_bit shift * 4096 =
+            rw (base_imm sz op small kind, field, e, a, e1, b, e2, c) omega in
+    bottom raw d n (omega) hd hn ∙ ap (λ w. w + n * 32 + d) high

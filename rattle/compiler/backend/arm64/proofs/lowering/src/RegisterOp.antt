@@ -1,0 +1,65 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌/◌, bit_and, bit_or, ◌%◌, ◌<◌
+from native.Bits use bit_laws
+from std.Bool use Bool, true, false
+from std.Path use refl, ◌≡◌
+from A64.Word use little
+from A64.Decode use decode, matches, rd, rn
+from A64.Machine use State, Map, Next, step, read, forward
+from A64.MovePlan use At, fetch_at
+from A64Lower.PrefixDecode use Other, rest
+from A64.Flags use as_bit
+from A64Lower.CompareBranch use one_bit, identity
+from A64.Decode use rm, RegOp
+from A64.Machine use compute
+from A64.Flags use cmp
+
+-- arith_reg(Size::X, op, rd, rn, rm, Shift::Lsl, 0).
+abbrev pub arith : Bool → Bool → ℕ → ℕ → ℕ → ℕ
+arith sub flags d n m =
+    0x8b000000 + as_bit sub * 1073741824 + as_bit flags * 536870912 +
+        m * 65536 + n * 32 + d
+
+pub encoding : (sub flags : Bool) (d n m : ℕ) → d < 32 → n < 32 → m < 32 →
+    bit_or (bit_or (bit_or (bit_or (bit_or 0x80000000
+        (as_bit sub * 1073741824 + as_bit flags * 536870912)) 0xb000000)
+        (bit_and m 31 * 65536)) (bit_and n 31 * 32)) (bit_and d 31) ≡ arith sub flags d n m
+encoding true true d n m a b c = grind bit_laws
+encoding true false d n m a b c = grind bit_laws
+encoding false true d n m a b c = grind bit_laws
+encoding false false d n m a b c = grind bit_laws
+
+pub recover : (sub flags : Bool) (d n m : ℕ) → d < 32 → n < 32 → m < 32 →
+    decode (little (arith sub flags d n m)) ≡ RegOp sub flags d n m
+recover sub flags d n m a b c =
+    let w = arith sub flags d n m in
+    let s = one_bit sub in
+    let f = one_bit flags in
+    let low : w / 1073741824 % 2 ≡ as_bit sub = omega in
+    let high : w / 536870912 % 2 ≡ as_bit flags = omega in
+    let out : rd w ≡ d = omega in
+    let left : rn w ≡ n = omega in
+    let right : rm w ≡ m = omega in
+    let ok : Other w = omega in
+    let g0 : matches w 0x7e000000 0x34000000 ≡ false = grind bit_laws in
+    let g1 : matches w 0x7e000000 0x36000000 ≡ false = grind bit_laws in
+    let g2 : matches w 0xfffffc1f 0xd61f0000 ≡ false = grind bit_laws in
+    let g3 : matches w 0xfffffc1f 0xd63f0000 ≡ false = grind bit_laws in
+    let g4 : matches w 0xfffffc1f 0xd65f0000 ≡ false = grind bit_laws in
+    let g5 : matches w 0x9fe0fc00 0x8b000000 ≡ true = grind bit_laws in
+    rw (rest w ok, g0, g1, g2, g3, g4, g5, low, high,
+        identity sub, identity flags, out, left, right) refl
+
+pub operation : (map : Map) (s : State) (sub flags : Bool) (d n m : ℕ) →
+    d < 32 → n < 32 → m < 32 → At map s.pc (little (arith sub flags d n m)) →
+    step map s ≡ compute s sub flags sub d n m
+operation map s sub flags d n m a b c at =
+    rw (fetch_at map s.pc _ at, recover sub flags d n m a b c) refl
+
+abbrev pub compared : State → ℕ → ℕ → State
+compared s x y = record (forward s) { nzcv = cmp x y }
+
+pub compare : (map : Map) (s : State) (n m : ℕ) →
+    n < 32 → m < 32 → At map s.pc (little (arith true true 31 n m)) →
+    step map s ≡ Next (compared s (read s.r n) (read s.r m))
+compare map s n m a b at = operation map s true true 31 n m (omega) a b at

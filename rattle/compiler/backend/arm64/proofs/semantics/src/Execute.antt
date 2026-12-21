@@ -1,0 +1,79 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌<◌
+from native.List use get_elem?
+from std.Bool use Bool, true, false
+from std.List use List
+from std.Option use some
+from std.Path use refl, ◌≡◌
+use RattleLanguage.Syntax as S
+from RattleLanguage.Syntax use Ty
+from RattleLanguage.Value use Value
+use RattleLanguage.Value as V
+from RattleDenotation.Context use Context, has_type
+from RattleDenotation.Expressions use Locals, update
+from RattleDenotation.Denotation use run_statement, run_body, normally
+from RattleTrees.Tree use pure
+from A64.Word use W
+from A64.Machine use State, Map
+from A64.Flags use as_bit
+from A64Lower.Homes use Kind
+from A64Lower.Spill use In
+from A64Semantics.Integer use ty, cap
+from A64Semantics.Binary use integer
+from A64Semantics.Order use relation
+from A64Semantics.Comparison use test_stmt, perform
+from A64Semantics.Operands use next_pc
+from A64Semantics.TestOperation use Check, run_test, valid_slots
+use A64Semantics.TestOperation as C
+from A64Semantics.Trail use linear
+use A64Semantics.Copy as M
+from A64Semantics.Representation use encode, word, lookup, Matches
+from A64Semantics.Segment use Progress, written
+
+abbrev pub CheckInputs : List Ty → Locals → Check → Bool → ℕ → ℕ → Type 0
+CheckInputs types l p wide x y =
+    (x < cap wide) × (y < cap wide) × (l p.inputs.lhs ≡ some (integer wide x)) ×
+    (l p.inputs.rhs ≡ some (integer wide y)) × (get_elem? types p.dest ≡ some S.bool)
+
+abbrev pub check_stmt : Check → Bool → S.Statement
+check_stmt p wide = test_stmt p.test wide p.inputs.lhs p.inputs.rhs p.dest
+
+abbrev pub tested : Locals → Check → ℕ → ℕ → Locals
+tested l p x y = update l p.dest (V.bool (relation p.test x y))
+
+pub within : (wide : Bool) (x : ℕ) → x < cap wide → x < W
+within true x h = h
+within false x h = omega
+
+pub check : (ctx : Context) (types : List Ty) (l : Locals) (p : Check) (wide : Bool)
+    (m : Map) (s : State) (fp n x y : ℕ) (xs : List Kind) →
+    In m s fp n xs → Matches fp xs l s.mem → valid_slots xs p → C.layout xs p m s.pc →
+    CheckInputs types l p wide x y →
+    (run_statement ctx types (check_stmt p wide) l ≡ pure (normally (tested l p x y))) ×
+    ((t : State) × Progress m s t fp n xs (next_pc s.pc (C.length xs p)) (tested l p x y))
+check ctx types l p wide m s fp n x y xs state rel good placed inputs =
+    let b = relation p.test x y in
+    let left = lookup fp xs l s.mem p.inputs.lhs _ x rel good.0.0.0 inputs.2
+        (word wide x inputs.0) in
+    let right = lookup fp xs l s.mem p.inputs.rhs _ y rel good.0.1.0 inputs.3
+        (word wide y inputs.1) in
+    let a = run_test xs p m s fp n x y state good placed left right
+        (within wide x inputs.0) (within wide y inputs.1) in
+    let k = C.length xs p in
+    let move = linear m s a.0 fp n xs k _ a.1 a.2 in
+    (perform ctx types l p.test wide p.inputs.lhs p.inputs.rhs p.dest x y
+        inputs.0 inputs.2 inputs.3 inputs.4,
+     (a.0, written m s a.0 fp n xs (next_pc s.pc k) l p.dest (V.bool b) (as_bit b)
+        state rel good.1.0 refl move))
+
+pub copy_word : (ctx : Context) (types : List Ty) (l : Locals) (p : M.Copy)
+    (m : Map) (s : State) (fp n x : ℕ) (xs : List Kind) (v : Value) (ty : Ty) →
+    In m s fp n xs → Matches fp xs l s.mem → M.valid xs p → M.layout xs p m s.pc →
+    l p.src ≡ some v → encode v ≡ some x → get_elem? types p.dst ≡ some ty → has_type ctx v ty ≡ true →
+    (run_body ctx types (M.choice p.dst p.src) l ≡ pure (normally (update l p.dst v))) ×
+    ((t : State) × Progress m s t fp n xs (M.after xs p s.pc) (update l p.dst v))
+copy_word ctx types l p m s fp n x xs v ty st rel good at found bits dst ok =
+    let cell = lookup fp xs l s.mem p.src v x rel good.0.0 found bits in
+    let a = M.move xs p m s fp n x st good at cell in
+    (M.source ctx types l p.src p.dst ty v found dst ok,
+     (a.0, written m s a.0 fp n xs _ l p.dst v x st rel good.1.0 bits a.1))

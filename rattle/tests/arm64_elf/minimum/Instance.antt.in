@@ -1,0 +1,159 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌
+from native.Bool use eqb, ltb
+from std.Bool use true, false, cond
+from std.List use List, [], ◌∷◌
+from std.Path use refl, sym, ◌≡◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Option use some-injective
+from Rattle.mir.specs.Bodies use body_of
+from Rattle.mir.specs.Internal.Nesting use nested
+from Rattle.mir.specs.Internal.Parser use ◌>>=◌
+use Rattle.mir.specs.Internal.Parser as P
+use Rattle.mir.specs.Internal.Grammar as G
+use RattleLanguage.Syntax as S
+from RattleLanguage.Value use Value
+from RattleDenotation.Context use Context
+from A64Check.Correct use body
+from A64.Machine use State, Map, Bank
+from A64Lower.Homes use Kind, Scalar, Unit as Z
+from A64.Word use W
+from A64Lower.Spill use Fits
+from A64Semantics.Homes use Widths
+from A64Semantics.Entry use Start, Supplied
+from A64Semantics.Binary use integer, typed
+from A64Semantics.Order use Below
+from A64Semantics.Choice use Choice, program, Valid, Layout, realize, final
+from A64Semantics.Representation use word
+from A64Semantics.Exit use EndAt
+from A64Semantics.Whole use Returns, function, full
+from native.List use get_elem?
+
+-- The exact two-argument minimum from the verdict MIR paired with
+-- the file-backed code of arm64_min::minimum. Do not specialize the
+-- operands to the constant call in the example main.
+abbrev bytes : List ℕ
+bytes = @MIR@
+
+abbrev widths : Widths
+widths _ = true
+
+abbrev xs : List Kind
+xs = [ Scalar, Scalar, Scalar, Scalar, Scalar, Scalar, Scalar, Scalar, Z, Scalar, Scalar, Scalar ]
+
+abbrev d : Choice
+d = record {
+    p = record {
+        inputs = record { lhs = 0; rhs = 1; left_mask = 8192; right_mask = 8192 };
+        dest = 3; mask = 8192; test = Below;
+    };
+    reload_mask = 8192; dest = 2; mask = 8192; alt = 0xc064; reserved = true;
+}
+
+abbrev fn : S.Function
+fn = record {
+    generics = record { parameter_count = 0; terms = [] };
+    parameters = [ S.int S.u64, S.int S.u64 ]; result = S.int S.u64;
+    variables = [ S.int S.u64, S.bool, S.non_null, S.non_null, S.usize, S.int S.u32,
+        S.unit, S.raw_pointer, S.non_null, S.non_null ];
+    body = full (program d true) 2;
+}
+
+pub exact : ((G.function.run bytes).1 ≡ []) × (body bytes ≡ fn)
+unfolding body_of nested G.int_ty G.format G.ty G.term G.mode G.rounding G.unary_op
+    G.binary_op G.wide_op G.bulk_op G.ordering G.intrinsic G.operand G.projection G.place
+    G.generic_arg G.function_ref G.rvalue G.mask G.vector_op G.abort_kind G.arm G.statement
+    G.constant G.generics G.entry G.function G.repr G.type_definition G.method
+    G.impl_constant G.impl G.thread_local G.static G.declaration P.return ◌>>=◌
+    P.take_bytes P.byte P.four_bytes P.u32 P.u64 P.counted_bytes P.one_of P.u128 P.i64
+    P.option P.pair P.raw P.items P.list
+exact = (refl, refl)
+
+abbrev image : Bank
+image a = @WORDS@
+
+abbrev m : Map
+m = record {
+    image = image; base = 0xc000; low = 0x30000; high = 0x41000;
+    extra = λ _ _. false;
+}
+
+abbrev s : State → ℕ → ℕ → State
+s before x y = record before {
+    pc = 0xc000; sp = 0x40000;
+    r = λ i. cond (eqb i 0) x (cond (eqb i 1) y (cond (eqb i 27) 0x30000 (before.r i)));
+}
+
+pub first : (i : ℕ) → i < 2 → Fits xs i 0 8192
+first i h =
+    let e : (i ≡ 0) ⊎ (i ≡ 1) = omega in
+    elim e [
+        inl a ↦ rw a ((refl, omega), λ z. grind_qf)
+      | inr b ↦ rw b ((refl, omega), λ z. grind_qf)
+    ]
+
+pub start : (before : State) (x y : ℕ) → Start m (s before x y) 0x3fff0 112 8192 xs 2
+start before x y =
+    ((refl, omega, omega, omega), refl, (refl, refl, omega, omega, omega, omega, omega),
+     omega, (λ z. grind_qf),
+     ((refl, omega, omega, refl), (refl, omega, omega, refl), (omega, (refl, omega, omega, refl))),
+     ((refl, omega, omega, refl), (refl, omega, omega, refl)), (refl, omega, omega, refl),
+     omega, first,
+     ((omega, ((refl, omega, omega, refl), (omega, (refl, omega, omega, refl)))),
+      ((refl, omega, omega, refl), (omega, (refl, omega, omega, refl)))))
+
+abbrev args : ℕ → ℕ → List Value
+args x y = [ integer true x, integer true y ]
+
+pub supplied : (before : State) (x y : ℕ) → x < W → y < W →
+    Supplied (s before x y).r widths (args x y)
+supplied before x y a b zero v found = (omega, a, sym (some-injective _ _ found))
+supplied before x y a b (suc zero) v found = (omega, b, sym (some-injective _ _ found))
+supplied before x y a b (suc (suc i)) v found = grind_qf
+
+pub valid : Valid d xs
+valid =
+    (((first 0 (omega), first 1 (omega)), ((refl, omega), λ z. grind_qf)),
+     ((refl, omega), λ z. grind_qf), ((refl, omega), λ z. grind_qf), omega, omega)
+
+pub place : Layout d xs m 0xc02c
+place =
+    ((((omega, (refl, omega, omega, refl)), (omega, (refl, omega, omega, refl))),
+      ((refl, omega, omega, refl),
+       ((refl, omega, omega, refl), (refl, omega, omega, refl), (refl, omega, omega, refl))),
+      (omega, (refl, omega, omega, refl))),
+     ((omega, (refl, omega, omega, refl)), ((omega, omega, refl, refl, omega), refl),
+      ((refl, omega, omega, refl), ((refl, omega, omega, refl), (refl, omega, omega, refl)))),
+     ((omega, (refl, omega, omega, refl)), (omega, (refl, omega, omega, refl))),
+     ((omega, refl, (omega, omega)), (refl, omega, omega, refl)),
+     ((omega, (refl, omega, omega, refl)), (omega, (refl, omega, omega, refl))))
+
+pub tail : EndAt m 0xc06c xs 2 8192
+tail = ((omega, (refl, omega, omega, refl)),
+    ((refl, omega, omega, refl), (refl, omega, omega, refl), (refl, omega, omega, refl)))
+
+abbrev minimum : ℕ → ℕ → ℕ
+minimum x y = cond (ltb x y) x y
+
+pub small : (x y : ℕ) → x < W → y < W → minimum x y < W
+small x y hx hy = grind_qf
+
+pub verify : (ctx : Context) (before : State) (x y : ℕ) → x < W → y < W →
+    Returns ctx fn (args x y) (integer true (minimum x y)) (minimum x y) m (s before x y)
+verify ctx before x y hx hy =
+    let args0 = args x y in
+    let l = get_elem? args0 in
+    let a = realize d ctx (S.local_types fn) l true m 0x3fff0 112 x y xs 0xc02c
+        valid place (hx, hy, refl, refl, refl) refl in
+    let xok = typed ctx true x hx in
+    let yok = typed ctx true y hy in
+    let k = minimum x y in
+    let ok = small x y hx hy in
+    function ctx fn args0 m (s before x y) widths xs 0x3fff0 112 8192 (program d true)
+        (final d true l x y) 0xc06c 2 8192 (integer true k) k
+        (start before x y) (supplied before x y hx hy) a ((refl, omega), λ z. grind_qf)
+        tail ((rw (xok, yok) refl), refl, refl, typed ctx true k ok) (word true k ok)
+
+pub all_inputs : (ctx : Context) (before : State) (x y : ℕ) → x < W → y < W →
+    Returns ctx (body bytes) (args x y) (integer true (minimum x y)) (minimum x y) m (s before x y)
+all_inputs ctx before x y hx hy = rw exact.1 (verify ctx before x y hx hy)

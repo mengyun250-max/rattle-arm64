@@ -1,0 +1,43 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌
+from std.Bool use false
+from std.List use List
+from std.Path use refl, ◌≡◌
+from A64.Machine use State, Bank, Map, Next, run, chain
+from A64.MovePlan use At
+from A64Lower.Homes use Kind
+from A64Lower.Spill use In
+from A64Semantics.Cycle use Goes, Stable, trans
+from A64Lower.Boolean use out
+from A64Semantics.Operands use next_pc
+from A64Lower.Branch use B, go, Reach, jump
+
+-- A segment need not be straight-line. A path through a branch uses a
+-- different number of machine instructions on its two sides. Keep the
+-- actual count with the witness and compose it by chain.
+abbrev pub Path : Map → State → State → ℕ → ℕ → List Kind → ℕ → Bank → Type 0
+Path m s t fp n xs dest mem =
+    (k : ℕ) × (run m k s ≡ Next t) × (t.pc ≡ dest) × In m t fp n xs × Stable s t ×
+        (t.mem ≡ mem)
+
+pub here : (m : Map) (s : State) (fp n : ℕ) (xs : List Kind) →
+    In m s fp n xs → Path m s s fp n xs s.pc s.mem
+here m s fp n xs state = (0, refl, refl, state, (refl, refl, refl), refl)
+
+pub linear : (m : Map) (s t : State) (fp n : ℕ) (xs : List Kind) (k : ℕ) (mem : Bank) →
+    Goes m s t fp n xs k → t.mem ≡ mem →
+    Path m s t fp n xs (next_pc s.pc k) mem
+linear m s t fp n xs k mem exec out = (k, exec.0, exec.1, exec.2, exec.3, out)
+
+pub then : (m : Map) (s t u : State) (fp n : ℕ) (xs : List Kind) (a b : ℕ) (x y : Bank) →
+    Path m s t fp n xs a x → Path m t u fp n xs b y → Path m s u fp n xs b y
+then m s t u fp n xs a b x y p q =
+    (p.0 + q.0, chain m p.0 q.0 s t _ p.1 q.1, q.2, q.3, trans s t u p.4 q.4, q.5)
+
+abbrev pub Link : Map → ℕ → ℕ → Type 0
+Link m p t = Reach p t 134217728 × At m p (B false p t)
+
+pub transfer : (m : Map) (s : State) (fp n : ℕ) (xs : List Kind) (to : ℕ) →
+    In m s fp n xs → Link m s.pc to → Path m s (go s to) fp n xs to s.mem
+transfer m s fp n xs to state code =
+    (1, jump m s to code.0 code.1, refl, state, (refl, refl, refl), refl)

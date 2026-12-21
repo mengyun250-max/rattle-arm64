@@ -1,0 +1,59 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ
+from std.List use List
+from std.Path use refl, ◌≡◌, ◌∙◌
+from RattleLanguage.Syntax use Ty, Body
+from RattleDenotation.Context use Context
+from RattleDenotation.Expressions use Locals
+from RattleDenotation.Denotation use run_body
+from A64.Machine use State, Map
+from A64Lower.Homes use Kind
+from A64Lower.Spill use In
+from A64Lower.Branch use go
+from A64Semantics.Trail use Link
+from A64Semantics.Representation use Matches
+from A64Semantics.Segment use Progress, join, to_label
+
+-- A source fragment is a prefix of an arbitrary MIR continuation.
+-- Paths may have different step counts or layouts. Neither the
+-- continuation nor the initial machine state is fixed by a rule.
+abbrev pub Fragment : Type 0
+Fragment = Body → Body
+
+abbrev pub FollowsBody : Context → List Ty → Fragment → Locals → Locals → Type 0
+FollowsBody ctx types p l r = (rest : Body) →
+    run_body ctx types (p rest) l ≡ run_body ctx types rest r
+
+abbrev pub Realizes : Context → List Ty → Fragment → Locals → Locals →
+    Map → ℕ → ℕ → List Kind → ℕ → ℕ → Type 0
+Realizes ctx types p l r m fp n xs pc end =
+    (s : State) → s.pc ≡ pc → In m s fp n xs → Matches fp xs l s.mem →
+    FollowsBody ctx types p l r × ((t : State) × Progress m s t fp n xs end r)
+
+abbrev pub empty : Fragment
+empty tail = tail
+
+abbrev pub seq : Fragment → Fragment → Fragment
+seq p q tail = p (q tail)
+
+pub sequence : (ctx : Context) (types : List Ty) (p q : Fragment) (l r z : Locals)
+    (m : Map) (fp n : ℕ) (xs : List Kind) (pc mid end : ℕ) →
+    Realizes ctx types p l r m fp n xs pc mid → Realizes ctx types q r z m fp n xs mid end →
+    Realizes ctx types (seq p q) l z m fp n xs pc end
+sequence ctx types p q l r z m fp n xs pc mid end a b s start st rel =
+    let u = a s start st rel in
+    let v = b u.1.0 u.1.1.0.2 u.1.1.0.3 u.1.1.1 in
+    ((λ rest. u.0 (q rest) ∙ v.0 rest),
+     (v.1.0, join m s u.1.0 v.1.0 fp n xs mid end r z u.1.1 v.1.1))
+
+pub branch : (ctx : Context) (types : List Ty) (l : Locals)
+    (m : Map) (fp n : ℕ) (xs : List Kind) (pc end : ℕ) →
+    Link m pc end → Realizes ctx types empty l l m fp n xs pc end
+branch ctx types l m fp n xs pc end link s start st rel =
+    (λ _. refl, (go s end, to_label m s fp n xs end l st rel (rw start link)))
+
+pub nothing : (ctx : Context) (types : List Ty) (l : Locals)
+    (m : Map) (fp n : ℕ) (xs : List Kind) (pc : ℕ) →
+    Realizes ctx types empty l l m fp n xs pc pc
+nothing ctx types l m fp n xs pc s start st rel =
+    ((λ _. refl), (s, ((0, refl, start, st, (refl, refl, refl), refl), rel, λ a _. refl)))

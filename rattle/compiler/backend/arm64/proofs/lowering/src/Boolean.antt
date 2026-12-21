@@ -1,0 +1,54 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌
+from std.Bool use Bool, true
+from std.Path use ap, ◌≡◌, ◌∙◌
+from A64.Word use wrap, little
+from A64.Flags use holds
+from A64.Machine use State, Map, Next, run, read, compose
+from A64.MovePlan use At
+from A64.Flags use as_bit
+from A64Lower.CompareBranch use one_bit
+from A64.Machine use assign
+from A64.Flags use cmp
+from A64Lower.RegisterOp use arith, compare, compared
+from A64Lower.SetCondition use cset, one
+from A64Lower.LowByte use insert, extract, low, unsigned
+
+-- The baseline backend's logical result register is x6. CSET W17 feeds
+-- a low byte insertion preserving bits 8..63, followed by a zero extension.
+abbrev pub code : Map → ℕ → ℕ → Type 0
+code m pc c =
+    At m pc (cset 17 c) × At m (wrap (pc + 4)) (insert 6 17) ×
+    At m (wrap (pc + 8)) (extract 6 6)
+
+abbrev pub after : State → Bool → State
+after s b =
+    let a = assign s 17 (as_bit b) in
+    let u = assign a 6 (read a.r 6 / 256 * 256 + read a.r 17 % 256) in
+    assign u 6 (as_bit b)
+
+pub canonical : (m : Map) (s : State) (c : ℕ) (b : Bool) → c < 14 → code m s.pc c →
+    holds s.nzcv c ≡ b → run m 3 s ≡ Next (after s b)
+canonical m s c b ok at test =
+    let a = assign s 17 (as_bit b) in
+    let first = one m s 17 c (omega) ok at.0 ∙ ap (λ f. Next (assign s 17 (as_bit f))) test in
+    let u = assign a 6 (read a.r 6 / 256 * 256 + read a.r 17 % 256) in
+    let second = low m a 6 17 (omega) (omega) at.1 in
+    let address : u.pc ≡ wrap (s.pc + 8) = omega in
+    let last = unsigned m u 6 6 (omega) (omega) (rw address at.2) in
+    let value : read u.r 6 % 256 ≡ as_bit b = omega (one_bit b) in
+    let done = last ∙ ap (λ x. Next (assign u 6 x)) value in
+    compose m 2 s a _ first (compose m 1 a u _ second done)
+
+abbrev pub placement : Map → ℕ → ℕ → Type 0
+placement m pc c = At m pc (little (arith true true 31 6 17)) × code m (wrap (pc + 4)) c
+
+abbrev pub out : State → Bool → State
+out s b = after (compared s (s.r 6) (s.r 17)) b
+
+pub make : (m : Map) (s : State) (c : ℕ) (b : Bool) → c < 14 → placement m s.pc c →
+    holds (cmp (s.r 6) (s.r 17)) c ≡ b → run m 4 s ≡ Next (out s b)
+make m s c b ok at test =
+    let u = compared s (s.r 6) (s.r 17) in
+    compose m 3 s u _ (compare m s 6 17 (omega) (omega) at.0)
+        (canonical m u c b ok at.1 test)

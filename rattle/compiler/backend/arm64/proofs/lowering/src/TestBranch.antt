@@ -1,0 +1,37 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌/◌, bit_and, bit_or, ◌%◌, ◌<◌
+from native.Bits use bit_laws
+from std.Bool use Bool, true, false, cond
+from std.Path use refl, ◌≡◌
+from A64.Word use little
+from A64.Decode use decode, matches, rd, TestBit
+from A64Lower.PrefixDecode use Other, rest
+from A64.Flags use as_bit
+from A64Lower.CompareBranch use one_bit, identity
+
+abbrev pub bit : Bool → ℕ → ℕ → ℕ → ℕ
+bit nz d index i =
+    index / 32 * 2147483648 + 0x36000000 + as_bit nz * 16777216 + (index % 32) * 524288 + i * 32 + d
+
+pub encoding : (nz : Bool) (d index i : ℕ) → d < 32 → index < 64 → i < 16384 →
+    let b = bit_and index 63 in
+    bit_or (bit_or (bit_or (bit_or (cond nz 0x37000000 0x36000000)
+        (b / 32 * 2147483648)) (bit_and b 31 * 524288)) (bit_and i 16383 * 32)) (bit_and d 31) ≡
+    bit nz d index i
+encoding true d index i hd hb hi = grind bit_laws
+encoding false d index i hd hb hi = grind bit_laws
+
+pub recover : (nz : Bool) (d index i : ℕ) → d < 32 → index < 64 → i < 16384 →
+    decode (little (bit nz d index i)) ≡ TestBit nz d index i
+recover nz d index i hd hb hi =
+    let w = bit nz d index i in
+    let z = one_bit nz in
+    let top : w / 33554432 % 64 ≡ 27 = omega in
+    let skip : matches w 0x7e000000 0x34000000 ≡ false = grind bit_laws in
+    let mask : matches w 0x7e000000 0x36000000 ≡ true = grind bit_laws in
+    let split : w / 524288 % 32 + w / 2147483648 * 32 ≡ index = omega in
+    let low : w / 16777216 % 2 ≡ as_bit nz = omega in
+    let reg : rd w ≡ d = omega in
+    let off : w / 32 % 16384 ≡ i = omega in
+    let ok : Other w = omega in
+    rw (rest w ok, skip, mask, low, identity nz, reg, split, off) refl

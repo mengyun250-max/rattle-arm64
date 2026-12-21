@@ -1,0 +1,70 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌/◌, bit_and, bit_or, ◌%◌, ◌<◌
+from native.Bits use bit_laws
+from std.Bool use Bool, true, false, cond
+from std.Path use refl, ap, ◌≡◌, ◌∙◌
+from A64.Word use W, wrap, little
+from A64.Flags use holds
+from A64.Machine use State, Map, Next, step, put, forward
+from A64.MovePlan use At, fetch_at
+from A64.Patch use direct, conditional, condition_bits, call_to, jump_to, jump_if
+from A64.Relocation use aligned, in_range, imm26, imm19
+
+-- Branch26 and Branch19 are relative to this instruction, including
+-- when it occupies the second word of a reserved forward jump.
+abbrev pub B : Bool → ℕ → ℕ → ℕ
+B link pc t = direct (cond link 0x94000000 0x14000000) (imm26 pc t)
+
+abbrev pub CC : ℕ → ℕ → ℕ → ℕ
+CC c pc t = conditional (0x54000000 + c) (imm19 pc t)
+
+pub encoding26 : (link : Bool) (pc t : ℕ) →
+    B link pc t ≡ little (bit_or (cond link 0x94000000 0x14000000)
+        (bit_and (imm26 pc t) 0x3ffffff))
+encoding26 true pc t = refl
+encoding26 false pc t = refl
+
+pub encoding19 : (c pc t : ℕ) → c < 16 →
+    CC c pc t ≡ little (bit_or (bit_or 0x54000000 (bit_and (imm19 pc t) 524287 * 32)) c)
+encoding19 c pc t ok =
+    let eq : bit_or (bit_or 0x54000000 (bit_and (imm19 pc t) 524287 * 32)) c ≡
+        0x54000000 + imm19 pc t * 32 + c = grind bit_laws in
+    let lo : (0x54000000 + c) % 32 ≡ c = omega in
+    let hi : (0x54000000 + c) / 16777216 ≡ 84 = omega in
+    rw (condition_bits (0x54000000 + c) (imm19 pc t) (omega) (omega), hi, lo, eq) refl
+
+abbrev pub go : State → ℕ → State
+go s t = record s { pc = t }
+
+abbrev pub link_to : State → ℕ → State
+link_to s t = record s { pc = t; r = put s.r 30 (wrap (s.pc + 4)) }
+
+abbrev pub Reach : ℕ → ℕ → ℕ → Type 0
+Reach pc t h = (t < W) × aligned t × in_range pc t h
+
+pub jump : (m : Map) (s : State) (t : ℕ) →
+    Reach s.pc t 134217728 → At m s.pc (B false s.pc t) →
+    step m s ≡ Next (go s t)
+jump m s t r at =
+    rw (fetch_at m s.pc _ at) (jump_to m s t 0x14000000 refl (omega at.2)
+        r.0 at.0 r.1 r.2)
+
+pub call : (m : Map) (s : State) (t : ℕ) →
+    Reach s.pc t 134217728 → At m s.pc (B true s.pc t) →
+    step m s ≡ Next (link_to s t)
+call m s t r at =
+    rw (fetch_at m s.pc _ at) (call_to m s t 0x94000000 refl (omega at.2)
+        r.0 at.0 r.1 r.2)
+
+pub branch : (m : Map) (s : State) (c t : ℕ) → c < 16 →
+    Reach s.pc t 1048576 → At m s.pc (CC c s.pc t) →
+    step m s ≡ Next (go s (cond (holds s.nzcv c) t (wrap (s.pc + 4))))
+branch m s c t ok r at =
+    let op : (0x54000000 + c) / 16777216 ≡ 84 = omega in
+    let low : (0x54000000 + c) % 32 ≡ c = omega in
+    let b = jump_if m s t (0x54000000 + c) op (omega) (omega at.2) r.0 at.0 r.1 r.2 in
+    rw (fetch_at m s.pc _ at) (b ∙ ap (λ k. Next (go s (cond (holds s.nzcv k) t
+        (wrap (s.pc + 4))))) low)
+
+pub nop : (m : Map) (s : State) → At m s.pc 0xd503201f → step m s ≡ Next (forward s)
+nop m s at = rw (fetch_at m s.pc _ at) refl

@@ -1,0 +1,64 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌
+from std.List use List
+from std.Path use refl, ap, ◌≡◌, ◌∙◌
+from A64.Word use W
+from A64.Machine use State, Map
+from A64.Flags use cmp, holds, as_bit
+from A64.MovePlan use Placed, count
+from A64Lower.Homes use Kind
+from A64Lower.Spill use In, Fits
+from A64Lower.Slots use store
+from A64Semantics.Cycle use Goes
+from A64Semantics.Order use Test, condition, relation, flags, valid
+from A64Semantics.WordSlot use commit, slot, write_word
+from A64Semantics.Simulation use add_steps
+from A64Lower.Boolean use make, placement, out
+from A64Semantics.Operands use Pair, next_pc, load, reads, slots
+use A64Semantics.Operands as P
+
+-- A comparison statement is lowered to two loads, CMP, CSET,
+-- low-byte insertion and extraction, and a store to its Boolean home.
+pub record Check : Type 0 where
+    pub inputs : Pair
+    pub dest : ℕ
+    pub mask : ℕ
+    pub test : Test
+
+mod _ (xs : List Kind) (p : Check) where
+    abbrev pub valid_slots : Type 0
+    valid_slots = slots xs p.inputs × Fits xs p.dest 0 p.mask
+
+    abbrev pub before : ℕ
+    before = reads xs p.inputs + 4
+
+    abbrev pub length : ℕ
+    length = before + count (write_word xs p.dest p.mask)
+
+    abbrev pub layout : Map → ℕ → Type 0
+    layout m pc =
+        P.code xs p.inputs m pc ×
+        placement m (next_pc pc (reads xs p.inputs)) (condition p.test) ×
+        Placed m (next_pc pc before) (write_word xs p.dest p.mask)
+
+    pub run_test : (m : Map) (s : State) (fp n x y : ℕ) →
+        In m s fp n xs → valid_slots → layout m s.pc →
+        s.mem (slot xs fp p.inputs.lhs) ≡ x → s.mem (slot xs fp p.inputs.rhs) ≡ y →
+        x < W → y < W →
+        (t : State) × Goes m s t fp n xs length ×
+            (t.mem ≡ store s.mem fp xs p.dest 0 (as_bit (relation p.test x y)))
+    run_test m s fp n x y state fits at left right small_x small_y =
+        let a = load xs p.inputs m s fp n state fits.0 at.0 in
+        let u = a.0 in
+        let b = relation p.test x y in
+        let c = condition p.test in
+        let matches : holds (cmp (u.r 6) (u.r 17)) c ≡ b =
+            rw (a.3 ∙ left, a.4 ∙ right) (flags p.test x y small_x small_y) in
+        let v = out u b in
+        let mid : Goes m u v fp n xs 4 =
+            (make m u c b (valid p.test) (rw a.1.1 at.1) matches, omega, a.1.2, (refl, refl, refl)) in
+        let prev = add_steps m s u v fp n xs (reads xs p.inputs) 4 a.1 mid in
+        let last = commit m v fp n xs p.dest p.mask prev.2 fits.1 (rw prev.1 at.2) in
+        let done = add_steps m s v last.0 fp n xs before (count (write_word xs p.dest p.mask))
+            prev last.1 in
+        (last.0, done, last.2 ∙ ap (λ mem. store mem fp xs p.dest 0 (as_bit b)) a.2)

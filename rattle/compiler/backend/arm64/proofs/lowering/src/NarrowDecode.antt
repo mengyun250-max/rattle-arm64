@@ -1,0 +1,64 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌
+from native.Bool use eqb
+from std.Bool use true, false, ◌&&◌, ◌||◌
+from std.Path use refl, ◌≡◌
+from A64.Word use little
+from A64.Decode use decode, set, rd, rn
+from A64.Decode use sized, Narrow
+from A64Lower.PrefixDecode use Later, later
+
+-- Integer variants of access_bits. The nonexistent signed word-to-W
+-- load would occupy an encoding reserved for other instructions.
+abbrev pub Legal : ℕ → ℕ → Type 0
+Legal sz op = (sz < 3) × (op < 4) × (sz ≡ 2 → op < 3)
+
+abbrev pub Base : ℕ → ℕ → ℕ
+Base sz op = sz * 1073741824 + op * 4194304
+
+abbrev pub Family : ℕ → ℕ → ℕ → Type 0
+Family w sz op =
+    Legal sz op × (w / 1073741824 ≡ sz) × (w / 4194304 % 4 ≡ op) ×
+        (w / 33554432 % 32 ≡ 28)
+
+pub first : (w sz op : ℕ) → Family w sz op → decode (little w) ≡ sized w
+first w sz op h =
+    let ok : Later w = omega (h.0.0, h.1, h.3) in
+    let b = w / 16777216 in
+    let main : eqb b 56 || eqb b 57 || eqb b 120 || eqb b 121 || eqb b 184 || eqb b 185 ≡ true =
+            grind_qf only (h.0.0, h.1, h.3) in
+    rw (later w ok, main) refl
+
+pub normal : (sz op : ℕ) → Legal sz op → eqb sz 2 && eqb op 3 ≡ false
+normal sz op h = grind_qf only (h.2)
+
+abbrev pub scaled : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+scaled sz op d n i = Base sz op + 0x39000000 + i * 1024 + n * 32 + d
+
+abbrev pub unscaled : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+unscaled sz op d n i = Base sz op + 0x38000000 + i * 4096 + n * 32 + d
+
+pub recover_scaled : (sz op d n i : ℕ) → Legal sz op → d < 32 → n < 32 → i < 4096 →
+    decode (little (scaled sz op d n i)) ≡ Narrow sz op d n true i
+recover_scaled sz op d n i ok hd hn hi =
+    let w = scaled sz op d n i in
+    let family : Family w sz op = (ok, omega (ok.1), omega (ok.1), omega (ok.1)) in
+    let mode : set w 24 ≡ true = grind_qf (ok.1) in
+    let off : w / 1024 % 4096 ≡ i = omega in
+    let dest : rd w ≡ d = omega in
+    let src : rn w ≡ n = omega in
+    rw (first w sz op family, family.1, family.2, normal sz op ok, mode, off, dest, src) refl
+
+pub recover_unscaled : (sz op d n i : ℕ) → Legal sz op → d < 32 → n < 32 → i < 512 →
+    decode (little (unscaled sz op d n i)) ≡ Narrow sz op d n false i
+recover_unscaled sz op d n i ok hd hn hi =
+    let w = unscaled sz op d n i in
+    let family : Family w sz op = (ok, omega (ok.1), omega (ok.1), omega (ok.1)) in
+    let mode : set w 24 ≡ false = grind_qf (ok.1) in
+    let signed : set w 21 ≡ false = grind_qf in
+    let post : w / 1024 % 4 ≡ 0 = omega in
+    let off : w / 4096 % 512 ≡ i = omega in
+    let dest : rd w ≡ d = omega in
+    let src : rn w ≡ n = omega in
+    rw (first w sz op family, family.1, family.2, normal sz op ok, mode, signed, post, off,
+        dest, src) refl

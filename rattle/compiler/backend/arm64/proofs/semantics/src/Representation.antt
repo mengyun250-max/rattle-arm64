@@ -1,0 +1,75 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from native.Bool use ltb
+from std.Bool use Bool, true, false, cond
+from std.List use List
+from std.Logic use ◌≢◌, ◌⊎◌, inl, inr
+from std.Option use some, some-injective
+from std.Path use refl, ap, sym, ◌≡◌, ◌∙◌
+use RattleLanguage.Syntax as S
+from RattleLanguage.Value use Value
+use RattleLanguage.Value as V
+from RattleDenotation.Expressions use Locals, update
+from A64.Machine use Bank
+from A64.Flags use as_bit
+from A64Lower.Homes use Kind, footprint
+from A64Lower.Slots use WordAt, store, hit, miss
+from A64Semantics.Integer use cap
+from A64Semantics.Binary use integer
+from A64Semantics.WordSlot use slot
+from A64Semantics.Homes use Widths, Represents
+from RattleIntegers.Integer use pos
+from std.Option use Option, none
+
+-- Representation of initialised Boolean and nonnegative integer homes.
+-- Other values have no encoding here and must be handled by a separate
+-- simulation. An uninitialised slot has no required bit pattern.
+abbrev pub encode : Value → Option ℕ
+encode (V.bool b) = some (as_bit b)
+encode (V.int S.u32 (pos x)) = cond (ltb x (cap false)) (some x) none
+encode (V.int S.u64 (pos x)) = cond (ltb x (cap true)) (some x) none
+encode _ = none
+
+pub word : (wide : Bool) (x : ℕ) → x < cap wide → encode (integer wide x) ≡ some x
+word true x small =
+    let ok : ltb x (cap true) ≡ true = grind_qf in rw ok refl
+word false x small =
+    let ok : ltb x (cap false) ≡ true = grind_qf in rw ok refl
+
+abbrev pub Matches : ℕ → List Kind → Locals → Bank → Type 0
+Matches fp xs locals mem = (i : ℕ) → WordAt xs i 0 → (v : Value) → locals i ≡ some v →
+    encode v ≡ some (mem (slot xs fp i))
+
+pub initial : (fp : ℕ) (xs : List Kind) (widths : Widths) (locals : Locals) (mem : Bank) →
+    Represents widths fp xs locals mem → Matches fp xs locals mem
+initial fp xs widths locals mem rep i home v live =
+    let h = rep i home v live in
+    ap encode h.1 ∙ word (widths i) _ h.0
+
+pub lookup : (fp : ℕ) (xs : List Kind) (locals : Locals) (mem : Bank)
+    (i : ℕ) (v : Value) (x : ℕ) →
+    Matches fp xs locals mem → WordAt xs i 0 → locals i ≡ some v → encode v ≡ some x →
+    mem (slot xs fp i) ≡ x
+lookup fp xs locals mem i v x ok home live value =
+    some-injective _ _ (sym (ok i home v live) ∙ value)
+
+pub same : (locals : Locals) (i : ℕ) (v : Value) → update locals i v i ≡ some v
+same locals i v = grind_qf
+
+pub other : (locals : Locals) (i j : ℕ) (v : Value) → i ≢ j → update locals i v j ≡ locals j
+other locals i j v apart = grind_qf
+
+pub save : (fp : ℕ) (xs : List Kind) (locals : Locals) (mem : Bank) (i : ℕ) (v : Value) (x : ℕ) →
+    Matches fp xs locals mem → footprint xs ≤ fp → WordAt xs i 0 → encode v ≡ some x →
+    Matches fp xs (update locals i v) (store mem fp xs i 0 x)
+save fp xs locals mem i v x rel room home value j dst u live =
+    let cases : (i ≡ j) ⊎ (i ≢ j) = omega in
+    elim cases [
+        inl eq ↦
+            let found : update locals i v j ≡ some v = rw (sym eq) (same locals i v) in
+            let uv : u ≡ v = some-injective _ _ (sym live ∙ found) in
+            rw (sym eq, hit mem fp xs i 0 x, uv) value
+      | inr apart ↦
+            let old = sym (other locals i j v apart) ∙ live in
+            rw (miss mem fp xs i j 0 0 x room home dst (inl apart)) (rel j dst u old)
+    ]

@@ -1,0 +1,58 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌
+from std.Bool use Bool, true, false, cond, not
+from std.Path use refl, ap, ◌≡◌, ◌∙◌
+from A64.Word use little
+from A64.Machine use State, Map, Next, run, step, chain
+from A64.Flags use cmp, holds, as_bit
+from A64.MovePlan use At, fetch_at
+from A64Semantics.Order use valid
+from A64Semantics.WordSlot use slot
+from A64Semantics.Operands use next_pc
+from A64.CompareImmediate use compare
+from A64Lower.Branch use go
+from A64Lower.Condition use steps, size, choose, available, Labels, Laid, selected
+from A64Lower.Routing use route
+from A64Lower.RegisterOp use compared
+
+-- CMP X6, #0 followed by a branch to the ELSE label on zero.
+-- Both the current address and the chosen arm can be unrelated to
+-- the invocation address. This covers the backwards form too.
+abbrev pub Valid : ℕ → ℕ → Type 0
+Valid pc alt = Labels pc alt 0 × (available pc alt ≡ true)
+
+abbrev pub Layout : Map → ℕ → ℕ → Bool → Type 0
+Layout m pc alt slot =
+    At m pc (little (compare 6 0)) ×
+    Laid (choose (next_pc pc 1) alt slot) m (next_pc pc 1) alt 0
+
+abbrev pub count_test : ℕ → ℕ → Bool → Bool → ℕ
+count_test pc alt slot b = 1 + steps (choose pc alt slot) (not b)
+
+abbrev pub on_true : ℕ → ℕ → Bool → ℕ
+on_true pc alt slot = pc + size (choose pc alt slot)
+
+pub form : (pc alt : ℕ) (slot b : Bool) →
+    cond (not b) alt (on_true pc alt slot) ≡ cond b (on_true pc alt slot) alt
+form pc alt slot true = refl
+form pc alt slot false = refl
+
+pub test : (b : Bool) → holds (cmp (as_bit b) 0) 0 ≡ not b
+test true = refl
+test false = refl
+
+pub dispatch : (m : Map) (s : State) (alt : ℕ) (slot b : Bool) →
+    let p = next_pc s.pc 1 in
+    Valid p alt → Layout m s.pc alt slot → s.r 6 ≡ as_bit b →
+    run m (count_test p alt slot b) s ≡
+        Next (go (compared s (s.r 6) 0) (cond b (on_true p alt slot) alt))
+dispatch m s alt slot b valid at cell =
+    let u = compared s (s.r 6) 0 in
+    let p = next_pc s.pc 1 in
+    let mode = choose p alt slot in
+    let first : step m s ≡ Next u = rw (fetch_at m s.pc _ at.0) refl in
+    let flag : holds u.nzcv 0 ≡ not b = ap (λ x. holds (cmp x 0) 0) cell ∙ test b in
+    let second = route m u alt 0 mode (not b) valid.0 (selected p alt 0 slot valid.0 valid.1)
+        at.1 flag in
+    let done = chain m 1 (steps mode (not b)) s u _ first second in
+    done ∙ ap (λ a. Next (go u a)) (form p alt slot b)

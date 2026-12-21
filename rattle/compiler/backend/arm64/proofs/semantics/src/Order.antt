@@ -1,0 +1,97 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌
+from native.Bool use eqb, ltb, leb
+from std.Bool use Bool, true, false, not
+from std.Option use some
+from std.Path use refl, ap, ◌≡◌, ◌∙◌
+use RattleLanguage.Syntax as S
+use RattleLanguage.Value as V
+from RattleLanguage.Operators use binary_value
+from A64.Word use W
+from A64.Flags use cmp, holds
+use A64.Flags as F
+from A64Semantics.Integer use ty
+from A64Semantics.Binary use integer
+
+-- The unsigned scalar comparisons of Rattle MIR and their condition
+-- codes after CMP Xn, Xm. CMP inverts x86 CF for this instruction family.
+pub data Test : Type 0 where
+    Equal Different Below AtMost Above AtLeast : Test
+
+abbrev pub op : Test → S.BinaryOp
+op Equal = S.eq
+op Different = S.ne
+op Below = S.lt
+op AtMost = S.le
+op Above = S.gt
+op AtLeast = S.ge
+
+abbrev pub condition : Test → ℕ
+condition Equal = 0
+condition Different = 1
+condition Below = 3
+condition AtMost = 9
+condition Above = 8
+condition AtLeast = 2
+
+abbrev pub relation : Test → ℕ → ℕ → Bool
+relation Equal x y = eqb x y
+relation Different x y = not (eqb x y)
+relation Below x y = ltb x y
+relation AtMost x y = leb x y
+relation Above x y = ltb y x
+relation AtLeast x y = leb y x
+
+pub valid : (t : Test) → condition t < 14
+valid Equal = omega
+valid Different = omega
+valid Below = omega
+valid AtMost = omega
+valid Above = omega
+valid AtLeast = omega
+
+pub less : (x y : ℕ) → not (leb x y) ≡ ltb y x
+less x y = grind_qf
+
+pub no_more : (x y : ℕ) → not (ltb x y) ≡ leb y x
+no_more x y = grind_qf
+
+pub flags : (t : Test) (x y : ℕ) → x < W → y < W →
+    holds (cmp x y) (condition t) ≡ relation t x y
+flags Equal x y a b = F.eq x y a b
+flags Different x y a b = F.opposite (cmp x y) 0 (omega) ∙ ap not (F.eq x y a b)
+flags Below x y a b = F.opposite (cmp x y) 2 (omega) ∙ ap not (F.hs x y a b) ∙ less y x
+flags AtMost x y a b = F.opposite (cmp x y) 8 (omega) ∙ ap not (F.hi x y a b) ∙ no_more y x
+flags Above x y a b = F.hi x y a b
+flags AtLeast x y a b = F.hs x y a b
+
+pub same : (wide : Bool) → V.eqb_IntTy (ty wide) (ty wide) ≡ true
+same true = refl
+same false = refl
+
+pub meaning : (t : Test) (wide : Bool) (x y : ℕ) →
+    binary_value (op t) (integer wide x) (integer wide y) ≡ some (V.bool (relation t x y))
+meaning Equal wide x y =
+    let l : x + 0 ≡ x = omega in
+    let r : y + 0 ≡ y = omega in
+    rw (same wide, l, r) refl
+meaning Different wide x y =
+    let l : x + 0 ≡ x = omega in
+    let r : y + 0 ≡ y = omega in
+    rw (same wide, l, r) refl
+meaning Below wide x y =
+    let l : x + 0 ≡ x = omega in
+    let r : y + 0 ≡ y = omega in
+    rw (same wide, l, r) refl
+meaning AtMost wide x y =
+    let l : x + 0 ≡ x = omega in
+    let r : y + 0 ≡ y = omega in
+    rw (same wide, l, r) refl
+meaning Above wide x y =
+    let l : x + 0 ≡ x = omega in
+    let r : y + 0 ≡ y = omega in
+    rw (same wide, l, r) refl
+meaning AtLeast wide x y =
+    let l : x + 0 ≡ x = omega in
+    let r : y + 0 ≡ y = omega in
+    rw (same wide, l, r) refl

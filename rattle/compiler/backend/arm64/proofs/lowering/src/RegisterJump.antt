@@ -1,0 +1,74 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, bit_and, bit_or, ◌<◌
+from native.Bits use bit_laws
+from std.Bool use true, false
+from std.Path use refl, ◌≡◌
+from A64.Word use wrap, little
+from A64.Decode use Inst, decode, matches, rn, Indirect, Return
+from A64.Machine use State, Map, Next, step, put, read
+from A64.MovePlan use At, fetch_at
+from A64Lower.PrefixDecode use rest
+
+-- BLR reads its target before it updates the link register, even if
+-- both registers are x30. Architectural register 31 is the zero register.
+pub data Kind : Type 0 where
+    Br : Kind
+    Blr : Kind
+    Ret : Kind
+
+abbrev pub base : Kind → ℕ
+base Br = 0xd61f0000
+base Blr = 0xd63f0000
+base Ret = 0xd65f0000
+
+abbrev pub reg_jump : Kind → ℕ → ℕ
+reg_jump k n = base k + n * 32
+
+abbrev pub target : Kind → ℕ → Inst
+target Br n = Indirect false n
+target Blr n = Indirect true n
+target Ret n = Return n
+
+pub encoding : (k : Kind) (n : ℕ) → n < 32 →
+    bit_or (base k) (bit_and n 31 * 32) ≡ reg_jump k n
+encoding Br n ok = grind bit_laws
+encoding Blr n ok = grind bit_laws
+encoding Ret n ok = grind bit_laws
+
+pub recover : (k : Kind) (n : ℕ) → n < 32 →
+    decode (little (reg_jump k n)) ≡ target k n
+recover Br n ok =
+    let w = reg_jump Br n in
+    let reg : rn w ≡ n = omega in
+    let g0 : matches w 0x7e000000 0x34000000 ≡ false = grind bit_laws in
+    let g1 : matches w 0x7e000000 0x36000000 ≡ false = grind bit_laws in
+    let g2 : matches w 0xfffffc1f 0xd61f0000 ≡ true = grind bit_laws in
+    rw (rest w (omega), g0, g1, g2, reg) refl
+recover Blr n ok =
+    let w = reg_jump Blr n in
+    let reg : rn w ≡ n = omega in
+    let g0 : matches w 0x7e000000 0x34000000 ≡ false = grind bit_laws in
+    let g1 : matches w 0x7e000000 0x36000000 ≡ false = grind bit_laws in
+    let g2 : matches w 0xfffffc1f 0xd61f0000 ≡ false = grind bit_laws in
+    let g3 : matches w 0xfffffc1f 0xd63f0000 ≡ true = grind bit_laws in
+    rw (rest w (omega), g0, g1, g2, g3, reg) refl
+recover Ret n ok =
+    let w = reg_jump Ret n in
+    let reg : rn w ≡ n = omega in
+    let g0 : matches w 0x7e000000 0x34000000 ≡ false = grind bit_laws in
+    let g1 : matches w 0x7e000000 0x36000000 ≡ false = grind bit_laws in
+    let g2 : matches w 0xfffffc1f 0xd61f0000 ≡ false = grind bit_laws in
+    let g3 : matches w 0xfffffc1f 0xd63f0000 ≡ false = grind bit_laws in
+    let g4 : matches w 0xfffffc1f 0xd65f0000 ≡ true = grind bit_laws in
+    rw (rest w (omega), g0, g1, g2, g3, g4, reg) refl
+
+abbrev pub effect : Kind → State → ℕ → State
+effect Br s n = record s { pc = read s.r n }
+effect Blr s n = record s { pc = read s.r n; r = put s.r 30 (wrap (s.pc + 4)) }
+effect Ret s n = record s { pc = read s.r n }
+
+pub execute : (k : Kind) (m : Map) (s : State) (n : ℕ) → n < 32 →
+    At m s.pc (little (reg_jump k n)) → step m s ≡ Next (effect k s n)
+execute Br m s n h at = rw (fetch_at m s.pc _ at, recover Br n h) refl
+execute Blr m s n h at = rw (fetch_at m s.pc _ at, recover Blr n h) refl
+execute Ret m s n h at = rw (fetch_at m s.pc _ at, recover Ret n h) refl

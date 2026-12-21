@@ -81,6 +81,40 @@ python3 tests/arm64_elf/machine.py --case increment --elf "$out/inc" \
 还分别篡改指令选择、MIR 常数和 ELF 立即数，要求在对应定理处拒绝。
 整程序构建仍使用上节的机器证书，不会用这一个函数的实例证明代替其他程序的检查。
 
+## 条件、汇合与按地址访问
+
+[Composition](semantics/src/Composition.antt) 定义 `Realizes`。对任意后续 MIR，
+前缀必须给出相同的原版 `run_body`，还要给出从实际 PC 到后继标签的机器执行、
+活跃栈槽对应、帧头及平台寄存器保持。它支持顺序组合、空语句和无条件跳转。
+[Conditional](semantics/src/Conditional.antt) 组合任意已证明的分支，
+包括嵌套分支。每个输入只执行条件选中的子树。没有要求两臂消耗相同的步数。
+[Whole](semantics/src/Whole.antt) 把它接到参数接收、栈检查和返回，推导实际执行步数。
+
+- [Routing](lowering/src/Routing.antt) 覆盖有符号跳转范围内的近跳、前向预留槽和远跳。
+  远跳先取反条件，第二条 B 从自身位置计算偏移。额外检查 BL、BR、BLR、RET、
+  CBZ、CBNZ、TBZ 和 TBNZ 的编码、目标和链接寄存器。
+- [Order](semantics/src/Order.antt) 与 [Choice](semantics/src/Choice.antt) 处理
+  零扩展的 u32、u64 的六种比较与选择。加载右操作数时 x17 也可作大偏移寻址临时寄存器。
+  通过 CMP、CSET、低字节插入、零扩展形成布尔值，保存并读回后执行双臂选择。
+- [NarrowRoundTrip](lowering/src/NarrowRoundTrip.antt) 从实际取指开始，证明
+  用缩放、非缩放或寄存器偏移存储，再用任一种方式从同一有效地址加载的结果，
+  支持零扩展和合法的有符号扩展。数据按自然宽度对齐，底层地址映射以 8 字节为一格。
+  [NarrowAccess](lowering/src/NarrowAccess.antt) 也证明无权限时该步进入 Fault。
+
+以下实例读取 `arm64_min::minimum` 的实际文件映射与原版 MIR。初始 SP 固定为 0x40000，
+函数地址为 0xc000，栈下限为 0x30000。所有 u64 输入对、初始内存、标志与其他寄存器均为变量。
+负例分别将 B.EQ 改为 B.NE 和将 MIR 的小于改为小于等于。
+这是函数级证明，整程序启动与运行仍由 `--case checked` 单独检查。
+
+```sh
+fixture=tests/arm64_elf/minimum
+rattle build --crate-name arm64_min "${opts[@]}" --output "$out/min" \
+    --antt "Lib.antt=$fixture/proofs/Lib.antt" "arm64_min=$fixture/src/main.rt"
+rattle verdict --mir --crate-name arm64_min "${opts[@]}" --output "$out/min.mir" "$out/min.typed"
+python3 tests/arm64_elf/machine.py --case branches --elf "$out/min" \
+    --checked-mir "$out/min.mir" --negative --report "$out/branches.json"
+```
+
 ## 基线寄存器分配与栈帧
 
 在 `rattle/` 下用 `python3 tests/arm64_elf/machine.py --case lowering --negative --report /tmp/lowering.json`

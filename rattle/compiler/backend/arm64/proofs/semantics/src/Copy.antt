@@ -1,0 +1,67 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌
+from native.List use get_elem?
+from std.Bool use true
+from std.List use List
+from std.Option use some
+from std.Path use refl, ◌≡◌, ◌∙◌
+use RattleLanguage.Syntax as S
+from RattleLanguage.Syntax use Ty, Body, skip, ◌⨾◌, copy
+from RattleLanguage.Value use Value
+from RattleDenotation.Context use Context, has_type
+from RattleDenotation.Expressions use Locals, update
+from RattleDenotation.Denotation use run_body, normally
+from RattleTrees.Tree use pure
+from RattleTrees.Proofs.Tree use pure-bind
+from A64.Machine use State, Map
+from A64.MovePlan use Placed, count
+from A64Lower.Homes use Kind
+from A64Lower.Spill use In, Fits
+from A64Lower.Slots use store
+from A64Semantics.Integer use ty
+from A64Semantics.WordSlot use issue, commit, slot, delay, load_word, write_word
+from A64Semantics.Simulation use add_steps
+from A64Semantics.Operands use next_pc
+from A64Semantics.Trail use Path, linear
+
+pub record Copy : Type 0 where
+    pub src : ℕ
+    pub dst : ℕ
+    pub read_mask : ℕ
+    pub write_mask : ℕ
+
+mod _ (xs : List Kind) (p : Copy) where
+    abbrev pub valid : Type 0
+    valid = Fits xs p.src 0 p.read_mask × Fits xs p.dst 0 p.write_mask
+
+    abbrev pub first : ℕ
+    first = delay xs p.src 6 p.read_mask
+
+    abbrev pub length : ℕ
+    length = first + count (write_word xs p.dst p.write_mask)
+
+    abbrev pub after : ℕ → ℕ
+    after pc = next_pc pc length
+
+    abbrev pub layout : Map → ℕ → Type 0
+    layout m pc = Placed m pc (load_word xs p.src 6 p.read_mask) ×
+        Placed m (next_pc pc first) (write_word xs p.dst p.write_mask)
+
+    pub move : (m : Map) (s : State) (fp n x : ℕ) →
+        In m s fp n xs → valid → layout m s.pc → s.mem (slot xs fp p.src) ≡ x →
+        (t : State) × Path m s t fp n xs (after s.pc) (store s.mem fp xs p.dst 0 x)
+    move m s fp n x state fits at value =
+        let a = issue m s fp n xs p.src 6 p.read_mask state fits.0 (omega) at.0 in
+        let b = commit m a.0 fp n xs p.dst p.write_mask a.1.2 fits.1 (rw a.1.1 at.1) in
+        let done = add_steps m s a.0 b.0 fp n xs first (count (write_word xs p.dst p.write_mask))
+            a.1 b.1 in
+        let last : b.0.mem ≡ store s.mem fp xs p.dst 0 x = b.2 ∙ (rw (a.2, a.3, value) refl) in
+        (b.0, linear m s b.0 fp n xs length _ done last)
+
+abbrev pub choice : ℕ → ℕ → Body
+choice d i = S.assign d (S.operand (copy i)) ⨾ skip
+
+pub source : (ctx : Context) (types : List Ty) (locals : Locals) (i d : ℕ) (ty : Ty) (v : Value) →
+    locals i ≡ some v → get_elem? types d ≡ some ty → has_type ctx v ty ≡ true →
+    run_body ctx types (choice d i) locals ≡ pure (normally (update locals d v))
+source ctx types locals i d ty v src dst ok = rw src (simp (pure-bind, dst, ok))

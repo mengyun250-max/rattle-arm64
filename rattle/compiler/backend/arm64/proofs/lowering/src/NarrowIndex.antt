@@ -1,0 +1,39 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌
+from std.Bool use Bool, true, false
+from std.Path use refl, ◌≡◌
+from A64.Word use little
+from A64.Decode use decode, set, rd, rn
+from A64.Flags use as_bit
+from A64.Decode use rm, NarrowReg
+from A64Lower.CompareBranch use identity, one_bit
+from A64Lower.NarrowDecode use Legal, Base, Family, first, normal
+
+-- index_bits maps UXTW, LSL, SXTW, SXTX to 2, 3, 6, 7. The top
+-- bit (signed extension) is immaterial when all 64 bits are retained.
+abbrev pub Index : ℕ → Type 0
+Index how = (how < 8) × (how / 2 % 2 ≡ 1)
+
+abbrev pub indexed : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bool → ℕ
+indexed sz op d n r how shift = Base sz op + 0x38200800 +
+    r * 65536 + how * 8192 + as_bit shift * 4096 + n * 32 + d
+
+pub recover : (sz op d n r how : ℕ) (shift : Bool) →
+    Legal sz op → d < 32 → n < 32 → r < 32 → Index how →
+    decode (little (indexed sz op d n r how shift)) ≡ NarrowReg sz op d n r how shift
+recover sz op d n r how shift ok hd hn hr kind =
+    let w = indexed sz op d n r how shift in
+    let small = kind.0 in
+    let amount = one_bit shift in
+    let family : Family w sz op = (ok, omega (ok.1), omega (ok.1), omega (ok.1)) in
+    let mode : set w 24 ≡ false = grind_qf (ok.1) in
+    let reg : set w 21 ≡ true = grind_qf in
+    let legal : set w 14 ≡ true = grind_qf (kind.1) in
+    let post : w / 1024 % 4 ≡ 2 = omega in
+    let flag : w / 4096 % 2 ≡ as_bit shift = omega in
+    let opt : w / 8192 % 8 ≡ how = omega in
+    let dest : rd w ≡ d = omega in
+    let src : rn w ≡ n = omega in
+    let idx : rm w ≡ r = omega in
+    rw (first w sz op family, family.1, family.2, normal sz op ok, mode, reg, legal, post,
+        dest, src, idx, opt, flag, identity shift) refl

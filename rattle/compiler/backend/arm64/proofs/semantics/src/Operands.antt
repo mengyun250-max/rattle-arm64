@@ -1,0 +1,48 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌
+from std.List use List
+from std.Path use ap, ◌≡◌, ◌∙◌
+from A64.Word use wrap
+from A64.Machine use State, Map
+from A64.MovePlan use Placed
+from A64Lower.Homes use Kind
+from A64Lower.Spill use In, Fits
+from A64Semantics.Cycle use Goes
+from A64Semantics.WordSlot use issue, slot, delay, load_word
+from A64Semantics.Simulation use add_steps
+
+pub record Pair : Type 0 where
+    pub lhs : ℕ
+    pub rhs : ℕ
+    pub left_mask : ℕ
+    pub right_mask : ℕ
+
+abbrev pub next_pc : ℕ → ℕ → ℕ
+next_pc pc k = wrap (pc + 4 * k)
+
+mod _ (xs : List Kind) (p : Pair) where
+    abbrev pub left : ℕ
+    left = delay xs p.lhs 6 p.left_mask
+
+    abbrev pub right : ℕ
+    right = delay xs p.rhs 17 p.right_mask
+
+    abbrev pub reads : ℕ
+    reads = left + right
+
+    abbrev pub code : Map → ℕ → Type 0
+    code m pc = Placed m pc (load_word xs p.lhs 6 p.left_mask) ×
+        Placed m (next_pc pc left) (load_word xs p.rhs 17 p.right_mask)
+
+    abbrev pub slots : Type 0
+    slots = Fits xs p.lhs 0 p.left_mask × Fits xs p.rhs 0 p.right_mask
+
+    pub load : (m : Map) (s : State) (fp n : ℕ) → In m s fp n xs → slots → code m s.pc →
+        (t : State) × Goes m s t fp n xs reads × (t.mem ≡ s.mem) ×
+        (t.r 6 ≡ s.mem (slot xs fp p.lhs)) × (t.r 17 ≡ s.mem (slot xs fp p.rhs))
+    load m s fp n state good at =
+        let a = issue m s fp n xs p.lhs 6 p.left_mask state good.0 (omega) at.0 in
+        let b = issue m a.0 fp n xs p.rhs 17 p.right_mask a.1.2 good.1 (omega) (rw a.1.1 at.1) in
+        let join = add_steps m s a.0 b.0 fp n xs left right a.1 b.1 in
+        (b.0, join, b.2 ∙ a.2, b.4 6 (omega) (omega) ∙ a.3,
+         b.3 ∙ ap (λ bank. bank (slot xs fp p.rhs)) a.2)

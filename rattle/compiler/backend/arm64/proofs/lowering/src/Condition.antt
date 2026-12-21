@@ -1,0 +1,81 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌
+from native.Bool use ltb, leb
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Path use ap, ◌≡◌, ◌∙◌
+from A64.Word use W, wrap
+from A64.Flags use holds, invert
+from A64.Machine use State, Map, Next, step
+from A64.MovePlan use At
+from A64.Relocation use aligned, in_range, imm19
+from A64Lower.Branch use B, CC, go, Reach, branch
+
+-- condition_words in assembler/src/assembler.rt. An already-bound
+-- near label takes one word. An unbound one owns two words, so its
+-- fall-through must execute the reserved NOP. A far branch inverts the
+-- condition to skip the B, which is relative to PC+4, not PC.
+pub data Form : Type 0 where
+    Compact : Form
+    Reserved : Form
+    Distant : Form
+
+abbrev pub fits : ℕ → ℕ → ℕ → Bool
+fits p t h = leb p (t + h) && ltb t (p + h)
+
+abbrev pub choose : ℕ → ℕ → Bool → Form
+choose p t slot = cond (fits p t 1048576) (cond slot Reserved Compact) Distant
+
+abbrev pub available : ℕ → ℕ → Bool
+available p t = fits p t 1048576 || fits (p + 4) t 134217728
+
+abbrev pub size : Form → ℕ
+size Compact = 4
+size Reserved = 8
+size Distant = 8
+
+abbrev pub steps : Form → Bool → ℕ
+steps Compact _ = 1
+steps Reserved take = cond take 1 2
+steps Distant take = cond take 2 1
+
+abbrev pub Labels : ℕ → ℕ → ℕ → Type 0
+Labels pc t c = (pc + 8 < W) × (t < W) × aligned pc × aligned t × (c < 14)
+
+abbrev pub Ready : Form → ℕ → ℕ → Type 0
+Ready Compact pc t = Reach pc t 1048576
+Ready Reserved pc t = Reach pc t 1048576
+Ready Distant pc t = Reach (pc + 4) t 134217728
+
+abbrev pub Laid : Form → Map → ℕ → ℕ → ℕ → Type 0
+Laid Compact m pc t c = At m pc (CC c pc t)
+Laid Reserved m pc t c = At m pc (CC c pc t) × At m (pc + 4) 0xd503201f
+Laid Distant m pc t c =
+    At m pc (CC (invert c) pc (pc + 8)) × At m (pc + 4) (B false (pc + 4) t)
+
+pub fit : (p t h : ℕ) → fits p t h ≡ true → in_range p t h
+fit p t h hit = (grind_qf, grind_qf)
+
+pub selected : (pc t c : ℕ) (slot : Bool) → Labels pc t c → available pc t ≡ true →
+    Ready (choose pc t slot) pc t
+selected pc t c slot ok can =
+    let cases : (fits pc t 1048576 ≡ true) ⊎ (fits pc t 1048576 ≡ false) = grind_qf in
+    elim cases [
+        inl hit ↦
+            let r : Reach pc t 1048576 = (ok.1, ok.3, fit pc t 1048576 hit) in
+            rw hit (elim slot as (λ b. Ready (cond b Reserved Compact) pc t) [ true ↦ r | false ↦ r ])
+      | inr miss ↦
+            let far : fits (pc + 4) t 134217728 ≡ true = grind_qf in
+            rw miss (ok.1, ok.3, fit (pc + 4) t 134217728 far) ]
+
+pub field : (pc : ℕ) → pc + 8 < W → imm19 pc (pc + 8) ≡ 2
+field pc h = omega
+
+pub test : (m : Map) (s : State) (t c : ℕ) (take : Bool) → s.pc + 4 < W →
+    c < 16 → Reach s.pc t 1048576 → At m s.pc (CC c s.pc t) → holds s.nzcv c ≡ take →
+    step m s ≡ Next (go s (cond take t (s.pc + 4)))
+test m s t c take limit valid r at hit =
+    let small : wrap (s.pc + 4) ≡ s.pc + 4 = omega in
+    branch m s c t valid r at ∙
+        ap (λ b. Next (go s (cond b t (wrap (s.pc + 4))))) hit ∙
+        ap (λ a. Next (go s (cond take t a))) small

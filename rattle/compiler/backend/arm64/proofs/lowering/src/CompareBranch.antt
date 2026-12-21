@@ -1,0 +1,45 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌/◌, bit_and, bit_or, ◌%◌, ◌<◌
+from native.Bits use bit_laws
+from native.Bool use eqb
+from std.Bool use Bool, true, false, cond
+from std.Path use refl, ◌≡◌
+from A64.Word use little
+from A64.Decode use decode, matches, rd, CompareZero
+from A64Lower.PrefixDecode use Other, rest
+from A64.Flags use as_bit
+
+abbrev pub compare : Bool → Bool → ℕ → ℕ → ℕ
+compare wide nz d i = as_bit wide * 2147483648 + 0x34000000 + as_bit nz * 16777216 + i * 32 + d
+
+pub one_bit : (b : Bool) → as_bit b < 2
+one_bit true = omega
+one_bit false = omega
+
+pub identity : (b : Bool) → eqb (as_bit b) 1 ≡ b
+identity true = refl
+identity false = refl
+
+pub encoding : (wide nz : Bool) (d i : ℕ) → d < 32 → i < 524288 →
+    bit_or (bit_or (bit_or (as_bit wide * 2147483648)
+        (cond nz 0x35000000 0x34000000)) (bit_and i 524287 * 32)) (bit_and d 31) ≡
+    compare wide nz d i
+encoding true true d i hd hi = grind bit_laws
+encoding true false d i hd hi = grind bit_laws
+encoding false true d i hd hi = grind bit_laws
+encoding false false d i hd hi = grind bit_laws
+
+pub recover : (wide nz : Bool) (d i : ℕ) → d < 32 → i < 524288 →
+    decode (little (compare wide nz d i)) ≡ CompareZero wide nz d i
+recover wide nz d i hd hi =
+    let w = compare wide nz d i in
+    let x = one_bit wide in
+    let z = one_bit nz in
+    let top : w / 33554432 % 64 ≡ 26 = omega in
+    let mask : matches w 0x7e000000 0x34000000 ≡ true = grind bit_laws in
+    let high : w / 2147483648 % 2 ≡ as_bit wide = omega in
+    let low : w / 16777216 % 2 ≡ as_bit nz = omega in
+    let reg : rd w ≡ d = omega in
+    let off : w / 32 % 524288 ≡ i = omega in
+    let ok : Other w = omega in
+    rw (rest w ok, mask, high, identity wide, low, identity nz, reg, off) refl

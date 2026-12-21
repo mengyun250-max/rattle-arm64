@@ -1,0 +1,50 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌
+from std.Bool use Bool, true, false, cond, not
+from std.Path use refl, ap, ◌≡◌, ◌∙◌
+from A64.Word use W, wrap
+from A64.Flags use holds, opposite, invert
+from A64.Machine use State, Map, Next, run, step, compose
+from A64.MovePlan use At
+from A64.Relocation use aligned
+from A64Lower.Branch use CC, go, Reach, jump, nop
+from A64Lower.Condition use Form, Compact, Reserved, Distant, size, steps, Labels, Laid, Ready,
+    available, choose, selected, test
+
+pub skip : (m : Map) (s : State) (c : ℕ) (take : Bool) →
+    s.pc + 8 < W → c < 14 → aligned s.pc →
+    At m s.pc (CC (invert c) s.pc (s.pc + 8)) → holds s.nzcv c ≡ take →
+    step m s ≡ Next (go s (cond (not take) (s.pc + 8) (s.pc + 4)))
+skip m s c take space ok al at hit =
+    let bounded : Reach s.pc (s.pc + 8) 1048576 = (space, omega, (omega, omega)) in
+    test m s (s.pc + 8) (invert c) (not take) (omega) (omega) bounded at
+        (opposite s.nzcv c ok ∙ ap not hit)
+
+pub route : (m : Map) (s : State) (t c : ℕ) (plan : Form) (take : Bool) →
+    Labels s.pc t c → Ready plan s.pc t → Laid plan m s.pc t c → holds s.nzcv c ≡ take →
+    run m (steps plan take) s ≡ Next (go s (cond take t (s.pc + size plan)))
+route m s t c Compact take valid reach at hit =
+    test m s t c take (omega valid.0) (omega valid.4) reach at hit
+route m s t c Reserved true valid reach at hit =
+    test m s t c true (omega valid.0) (omega valid.4) reach at.0 hit
+route m s t c Reserved false valid reach at hit =
+    let u = go s (s.pc + 4) in
+    let first = test m s t c false (omega valid.0) (omega valid.4) reach at.0 hit in
+    let next : wrap (s.pc + 4 + 4) ≡ s.pc + 8 = omega valid.0 in
+    let last = nop m u at.1 ∙ ap (λ p. Next (go s p)) next in
+    compose m 1 s u _ first last
+route m s t c Distant true valid reach at hit =
+    let u = go s (s.pc + 4) in
+    let first = skip m s c true valid.0 valid.4 valid.2 at.0 hit in
+    compose m 1 s u _ first (jump m u t reach at.1)
+route m s t c Distant false valid reach at hit =
+    skip m s c false valid.0 valid.4 valid.2 at.0 hit
+
+pub conditional_words : (m : Map) (s : State) (t c : ℕ) (slot : Bool) →
+    let plan = choose s.pc t slot in
+    let take = holds s.nzcv c in
+    Labels s.pc t c → available s.pc t ≡ true → Laid plan m s.pc t c →
+    run m (steps plan take) s ≡ Next (go s (cond take t (s.pc + size plan)))
+conditional_words m s t c slot valid can at =
+    route m s t c (choose s.pc t slot) (holds s.nzcv c) valid
+        (selected s.pc t c slot valid can) at refl

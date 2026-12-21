@@ -1,0 +1,46 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ
+from native.List use get_elem?
+from std.Bool use Bool, true
+from std.List use List
+from std.Option use some
+from std.Path use sym, ◌≡◌
+use RattleLanguage.Syntax as S
+from RattleLanguage.Syntax use Ty, ◌⨾◌, copy
+from RattleLanguage.Value use Value
+from RattleDenotation.Context use Context, has_type
+from RattleDenotation.Expressions use Locals, update
+from RattleTrees.Proofs.Tree use pure-bind
+from A64.Machine use Map
+from A64Lower.Homes use Kind
+from A64Semantics.Integer use ty
+from A64Semantics.Operands use next_pc
+from A64Semantics.TestOperation use Check, valid_slots
+use A64Semantics.TestOperation as C
+use A64Semantics.Copy as M
+from A64Semantics.Representation use encode
+from A64Semantics.Execute use check_stmt, CheckInputs, tested, check, copy_word
+from A64Semantics.Composition use Fragment, Realizes
+
+abbrev pub compare : Check → Bool → Fragment
+compare p wide tail = check_stmt p wide ⨾ tail
+
+pub comparison : (ctx : Context) (types : List Ty) (l : Locals) (p : Check) (wide : Bool)
+    (m : Map) (fp n x y : ℕ) (xs : List Kind) (pc : ℕ) →
+    valid_slots xs p → C.layout xs p m pc → CheckInputs types l p wide x y →
+    Realizes ctx types (compare p wide) l (tested l p x y) m fp n xs pc (next_pc pc (C.length xs p))
+comparison ctx types l p wide m fp n x y xs pc good at inputs s start st rel =
+    let h = check ctx types l p wide m s fp n x y xs st rel good (rw start at) inputs in
+    ((λ tail. rw h.0 (simp (pure-bind))), (h.1.0, rw (sym start) h.1.1))
+
+abbrev pub move : M.Copy → Fragment
+move p tail = S.assign p.dst (S.operand (copy p.src)) ⨾ tail
+
+pub copied : (ctx : Context) (types : List Ty) (l : Locals) (p : M.Copy)
+    (m : Map) (fp n x : ℕ) (xs : List Kind) (pc : ℕ) (v : Value) (ty : Ty) →
+    M.valid xs p → M.layout xs p m pc → l p.src ≡ some v → encode v ≡ some x →
+    get_elem? types p.dst ≡ some ty → has_type ctx v ty ≡ true →
+    Realizes ctx types (move p) l (update l p.dst v) m fp n xs pc (M.after xs p pc)
+copied ctx types l p m fp n x xs pc v ty good at live bits dst ok s start st rel =
+    let h = copy_word ctx types l p m s fp n x xs v ty st rel good (rw start at) live bits dst ok in
+    ((λ tail. rw live (simp (pure-bind, dst, ok))), (h.1.0, rw (sym start) h.1.1))

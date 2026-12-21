@@ -1,0 +1,49 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌≤◌
+from std.List use List
+from std.Option use some
+from std.Path use refl, ap, ◌≡◌, ◌∙◌
+from RattleLanguage.Value use Value
+from RattleDenotation.Expressions use Locals, update
+from A64.Machine use State, Map
+from A64Lower.Homes use Kind, footprint
+from A64Lower.Spill use In
+from A64Lower.Slots use WordAt, store
+from A64Lower.Branch use go
+from A64Semantics.Trail use Path, then, transfer, Link
+from A64Semantics.Representation use encode, Matches, save
+from A64Lower.StoreFile use Above, preserves
+
+-- Fragments preserve all live scalar homes, the saved header and the
+-- platform, limit and link registers. The end PC can be any label.
+abbrev pub Progress : Map → State → State → ℕ → ℕ → List Kind → ℕ → Locals → Type 0
+Progress m s t fp n xs dest locals =
+    Path m s t fp n xs dest t.mem × Matches fp xs locals t.mem × Above fp s t
+
+pub join : (m : Map) (s t u : State) (fp n : ℕ) (xs : List Kind) (a b : ℕ) (l r : Locals) →
+    Progress m s t fp n xs a l → Progress m t u fp n xs b r → Progress m s u fp n xs b r
+join m s t u fp n xs a b l r left right =
+    (then m s t u fp n xs a b t.mem u.mem left.0 right.0, right.1,
+        λ x high. right.2 x high ∙ left.2 x high)
+
+pub stays : (m : Map) (s t : State) (fp n : ℕ) (xs : List Kind) (dest : ℕ) (l : Locals) →
+    Path m s t fp n xs dest s.mem → Matches fp xs l s.mem → Progress m s t fp n xs dest l
+stays m s t fp n xs dest l p rel =
+    ((p.0, p.1, p.2, p.3, p.4, refl), rw p.5 rel, λ a _. ap (λ mem. mem a) p.5)
+
+pub written : (m : Map) (s t : State) (fp n : ℕ) (xs : List Kind) (dest : ℕ)
+    (l : Locals) (i : ℕ) (v : Value) (x : ℕ) →
+    In m s fp n xs → Matches fp xs l s.mem → WordAt xs i 0 → encode v ≡ some x →
+    Path m s t fp n xs dest (store s.mem fp xs i 0 x) →
+    Progress m s t fp n xs dest (update l i v)
+written m s t fp n xs dest l i v x state rel home bits p =
+    let room : footprint xs ≤ fp = omega (state.0.2, state.0.4) in
+    ((p.0, p.1, p.2, p.3, p.4, refl),
+     rw p.5 (save fp xs l s.mem i v x rel room home bits),
+     preserves m fp n xs s t i 0 x state home p.5)
+
+pub to_label : (m : Map) (s : State) (fp n : ℕ) (xs : List Kind) (dest : ℕ) (l : Locals) →
+    In m s fp n xs → Matches fp xs l s.mem → Link m s.pc dest →
+    Progress m s (go s dest) fp n xs dest l
+to_label m s fp n xs dest l st rel at =
+    stays m s (go s dest) fp n xs dest l (transfer m s fp n xs dest st at) rel

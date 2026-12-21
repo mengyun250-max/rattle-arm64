@@ -1,0 +1,53 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌
+from native.Bool use eqb
+from std.Bool use Bool, true, false, cond, not, beq
+from std.Path use refl, ◌≡◌
+from A64.Word use wrap, little
+from A64.Decode use set
+from A64.Machine use State, Map, Next, step, read, width
+from A64.MovePlan use At, fetch_at
+from A64.Relocation use imm19, imm14, target19, target14
+from A64Lower.Branch use go, Reach
+use A64Lower.CompareBranch as C
+use A64Lower.TestBranch as T
+
+abbrev pub cb : Bool → Bool → ℕ → ℕ → ℕ → ℕ
+cb wide nz d p t = little (C.compare wide nz d (imm19 p t))
+
+abbrev pub tb : Bool → ℕ → ℕ → ℕ → ℕ → ℕ
+tb nz d index p t = little (T.bit nz d index (imm14 p t))
+
+abbrev pub select : Bool → Bool → Bool
+select nz present = cond nz present (not present)
+
+pub zero_test : (nz : Bool) (x : ℕ) →
+    beq (not nz) (eqb x 0) ≡ select nz (not (eqb x 0))
+zero_test true x = grind_qf
+zero_test false x = grind_qf
+
+pub bit_test : (nz value : Bool) → beq nz value ≡ select nz value
+bit_test true true = refl
+bit_test false true = refl
+bit_test true false = refl
+bit_test false false = refl
+
+pub compare : (m : Map) (s : State) (wide nz : Bool) (d t : ℕ) →
+    d < 32 → Reach s.pc t 1048576 → At m s.pc (cb wide nz d s.pc t) →
+    let take = select nz (not (eqb (width wide (read s.r d)) 0)) in
+    step m s ≡ Next (go s (cond take t (wrap (s.pc + 4))))
+compare m s wide nz d t hd r at =
+    let off = imm19 s.pc t in
+    let dest = target19 s.pc t (omega at.2) r.0 at.0 r.1 r.2 in
+    rw (fetch_at m s.pc _ at, C.recover wide nz d off hd (omega),
+        zero_test nz (width wide (read s.r d)), dest) refl
+
+pub bit : (m : Map) (s : State) (nz : Bool) (d index t : ℕ) →
+    d < 32 → index < 64 → Reach s.pc t 32768 → At m s.pc (tb nz d index s.pc t) →
+    let take = select nz (set (read s.r d) index) in
+    step m s ≡ Next (go s (cond take t (wrap (s.pc + 4))))
+bit m s nz d index t hd hi r at =
+    let off = imm14 s.pc t in
+    let dest = target14 s.pc t (omega at.2) r.0 at.0 r.1 r.2 in
+    rw (fetch_at m s.pc _ at, T.recover nz d index off hd hi (omega),
+        bit_test nz (set (read s.r d) index), dest) refl

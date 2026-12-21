@@ -1,0 +1,66 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌<◌
+from std.Bool use true, false
+from std.List use List
+from std.Logic use ◌≢◌
+from std.Path use ap, ◌≡◌, ◌∙◌
+from A64.Machine use State, Map
+from A64.MovePlan use Placed, count
+from A64Lower.Homes use Kind
+from A64Lower.Registers use Rax, R15
+from A64Lower.Spill use In, Fits, spill, plan, located, off
+from A64Lower.Reload use except
+from A64Lower.Slots use addr, store, permission
+from A64Lower.Displace use access, negative
+from A64Semantics.Cycle use Goes, Stable
+from A64Semantics.Exit use general
+from A64.Machine use assign
+from A64.MovePlan use Code
+from A64.Immediate use wrote
+
+-- X17 is both the auxiliary input register and the scratch register
+-- of a large-offset load. Its old value is never an incoming operand.
+abbrev pub load_word : List Kind → ℕ → ℕ → ℕ → Code
+load_word xs i d f = access true d (off xs i 0) f
+
+abbrev pub delay : List Kind → ℕ → ℕ → ℕ → ℕ
+delay xs i d f = count (load_word xs i d f)
+
+abbrev pub slot : List Kind → ℕ → ℕ → ℕ
+slot xs fp i = addr fp xs i 0
+
+abbrev pub Writable : ℕ → Type 0
+Writable d = (d < 31) × (d ≢ 29) × (d ≢ 27) × (d ≢ 30) × (d ≢ 18)
+
+pub issue : (m : Map) (s : State) (fp n : ℕ) (xs : List Kind) (i d f : ℕ) →
+    In m s fp n xs → Fits xs i 0 f → Writable d → Placed m s.pc (load_word xs i d f) →
+    (t : State) × Goes m s t fp n xs (delay xs i d f) × (t.mem ≡ s.mem) ×
+        (t.r d ≡ s.mem (slot xs fp i)) × ((q : ℕ) → d ≢ q → q ≢ 17 → t.r q ≡ s.r q)
+issue m s fp n xs i d f state fits dest at =
+    let pos = located m s fp n xs i 0 state fits.0 in
+    let ok = permission m fp n xs i 0 state.0 fits.0 in
+    let a = slot xs fp i in
+    let exec = negative m s true d (off xs i 0) f a (omega dest.0) pos.0 pos.1 pos.2
+            ok.3 fits.1 at in
+    let u = exec.0 in
+    let x = u.mem a in
+    let t = assign u d x in
+    let keep : (q : ℕ) → d ≢ q → q ≢ 17 → t.r q ≡ s.r q =
+            λ q diff live. except u d x q diff ∙ exec.6 q live in
+    let stays : In m t fp n xs =
+        (state.0, keep 29 dest.1 (omega) ∙ state.1, exec.3 ∙ state.2) in
+    let protect : Stable s t =
+        (keep 18 dest.4 (omega), keep 27 dest.2 (omega), keep 30 dest.3 (omega)) in
+    let value : t.r d ≡ s.mem a = wrote u d x dest.0 ∙ ap (λ bank. bank a) exec.4 in
+    (t, (exec.1, exec.2, stays, protect), exec.4, value, keep)
+
+abbrev pub write_word : List Kind → ℕ → ℕ → Code
+write_word xs i f = plan xs i 0 false Rax f
+
+pub commit : (m : Map) (s : State) (fp n : ℕ) (xs : List Kind) (i f : ℕ) →
+    In m s fp n xs → Fits xs i 0 f → Placed m s.pc (write_word xs i f) →
+    (t : State) × Goes m s t fp n xs (count (write_word xs i f)) ×
+        (t.mem ≡ store s.mem fp xs i 0 (s.r 6))
+commit m s fp n xs i f state fits at =
+    let a = spill m s fp n xs i 0 Rax f state fits general.0 at in
+    (a.0, (a.1.0, a.1.1, a.2, (a.1.2.0, a.4 R15, a.1.2.1)), a.3)

@@ -224,7 +224,7 @@ def words(elf, case):
             for i in range(0, n, 4):
                 result[a + i] = region[i:i + 4]
         return Image(len(elf), result)
-    if case.name in ("startup", "constants", "syscalls", "adapters", "increment"):
+    if case.name in ("startup", "constants", "syscalls", "adapters", "increment", "branches"):
         return Image(len(elf), result)
     # Extract every Elf64_Rela consumed by _start, including its type.
     count, data_at, span = {"contract": (1, 0x18000, 16), "minimum": (2, 0x18000, 32),
@@ -407,6 +407,14 @@ LOWERING_REQUIRED = {
     "A64Lower.LaneStep": {"roundtrip", "denied"},
     "A64Lower.ImmediateFlags": {"recover"},
     "A64Lower.FlagStep": {"one"},
+    "A64Lower.NarrowAccess": {"execute", "reject"},
+    "A64Lower.NarrowBits": {"scale", "signed", "index"},
+    "A64Lower.NarrowRoundTrip": {"same_address"},
+    "A64Lower.Routing": {"conditional_words", "route"},
+    "A64Lower.Tests": {"compare", "bit"},
+    "A64Lower.RegisterJump": {"execute"},
+    "A64Lower.RegisterOp": {"operation", "compare"},
+    "A64Lower.Boolean": {"canonical", "make"},
     "A64Lower.AddOffset": {"offset"},
     "A64Lower.Limit": {"decision", "commit"},
     "A64Lower.OpenFrame": {"enter", "denied"},
@@ -480,25 +488,33 @@ def verify_lowering(work, report, negative):
           f"{len(regs)} register bindings; no axioms, holes or cached proof")
 
 
-def verify_increment(elf_path, mir_path, work, report, negative):
+def verify_integer(name, elf_path, mir_path, work, report, negative):
     """Specialize the unbounded integer theorem to two independently read byte sequences."""
     from certificate import decode_mir, list_of
     if report and report.exists() and any(p.samefile(report) for p in (elf_path, mir_path)):
         raise ValueError("report must not overwrite either input")
+    if name == "branches":
+        label, size, entry, encoded = "arm64_min::minimum", 128, 0xc100, 72
+        folder = "minimum"
+        scope = "for every u64 pair, verdict MIR = machine result = min(x, y)"
+    else:
+        label, size, entry, encoded = "arm64_plus::plus", 68, 0xc0d0, 56
+        folder = "increment"
+        scope = "for every x < 1000, verdict MIR = machine result = x + 2"
     elf, mir = elf_path.read_bytes(), mir_path.read_bytes()
     _, main, crates = decode_mir(mir)
     if len(crates) != 1 or crates[0][1] or len(crates[0][0]) != 2:
-        raise ValueError("expected precisely the increment fixture and its main")
+        raise ValueError("expected precisely one scalar function and its main")
     [(ident, payload)] = [(ident, raw) for ident, raw in crates[0][0] if ident != main]
-    named = [(addr, size) for name, addr, size in function_symbols(elf) if name == "arm64_plus::plus"]
-    if named != [(0xc000, 68)] or len(payload) != 56:
-        raise ValueError("unexpected increment function shape")
+    named = [(addr, size) for symbol, addr, size in function_symbols(elf) if symbol == label]
+    if named != [(0xc000, size)] or len(payload) != encoded:
+        raise ValueError("unexpected scalar function shape")
     start, span = named[0]
-    case = Case("increment", "arm64_plus", 0xc0d0, ((start, start + span),), (), "")
+    case = Case(name, label.split("::")[0], entry, ((start, start + span),), (), "")
     rx = words(elf, case).words
     data = [int.from_bytes(rx[pc], "little") for pc in range(start, start + span, 4)]
     if elf[start:start+span] != b"".join(rx[p] for p in range(start, start + span, 4)):
-        raise ValueError("unexpected increment file mapping")
+        raise ValueError("unexpected scalar function file mapping")
     root = PROJECT / "validation"
     cfg = json.loads((root / "antt-project.json").read_text(encoding="utf-8"))
     cfg["name"] = "A64Candidate"
@@ -507,7 +523,7 @@ def verify_increment(elf_path, mir_path, work, report, negative):
     (work / "antt-project.json").write_text(json.dumps(cfg), encoding="utf-8")
     src = work / "src"
     src.mkdir()
-    template = (Path(__file__).parent / "increment/Instance.antt.in").read_text(encoding="utf-8")
+    template = (Path(__file__).parent / folder / "Instance.antt.in").read_text(encoding="utf-8")
 
     def bind(code, body):
         expression = "0"
@@ -519,24 +535,31 @@ def verify_increment(elf_path, mir_path, work, report, negative):
     bind(data, payload)
     result = check_tree(src, {"A64Candidate": {"exact", "start", "place", "all_inputs"}},
                         ("nat", "char", "string"))
-    result["instance"] = {"id": ident, "address": start, "words": data,
+    result["instance"] = {"symbol": label, "id": ident, "address": start, "words": data,
                           "elf_sha256": hashlib.sha256(elf).hexdigest(),
                           "mir_sha256": hashlib.sha256(mir).hexdigest()}
     if negative:
         changed = data.copy()
-        changed[10] ^= 1 << 10  # ADDS #2 -> ADDS #3
+        if name == "branches":
+            changed[20] ^= 1  # B.EQ -> B.NE
+        else:
+            changed[10] ^= 1 << 10  # ADDS #2 -> ADDS #3
         bind(changed, payload)
         bad = expect_mismatch(src, "A64Candidate")
         modified = bytearray(payload)
-        modified[45] ^= 1  # RHS constant byte, the rest of the function remains well formed
+        if name == "branches":
+            modified[39] = 24  # lt -> le
+        else:
+            modified[45] ^= 1  # RHS constant byte
         bind(data, modified)
         source = expect_mismatch(src, "A64Candidate")
         if bad != ["place"] or source != ["exact"]:
-            raise ValueError("unexpected rejection in increment proof")
-        result["negative"] = {"elf_add_3": bad, "mir_add_3": source}
+            raise ValueError("unexpected rejection in scalar function proof")
+        result["negative"] = ({"elf_b_ne": bad, "mir_le": source} if name == "branches"
+                              else {"elf_add_3": bad, "mir_add_3": source})
     if report:
         publish(report, result)
-    print("arm64_plus::plus: for every x < 1000, verdict MIR = machine result = x + 2")
+    print(f"{label}: {scope}")
 
 
 SEMANTICS_REQUIRED = {
@@ -550,6 +573,12 @@ SEMANTICS_REQUIRED = {
     "A64Semantics.Arguments": {"receive", "got"},
     "A64Semantics.Entry": {"prologue", "explains"},
     "A64Semantics.Function": {"function"},
+    "A64Semantics.Composition": {"sequence", "branch"},
+    "A64Semantics.Conditional": {"conditional"},
+    "A64Semantics.Choice": {"realize"},
+    "A64Semantics.Whole": {"function"},
+    "A64Semantics.Execute": {"copy_word", "check"},
+    "A64Semantics.Order": {"meaning", "flags"},
 }
 
 
@@ -1433,7 +1462,7 @@ def verify(inputs, work, report=None, negative=False, mir_dir=None, crate_dir=No
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--case", choices=[*CASES, "checked", "increment", "semantics", "lowering", "startup", "boot", "literal", "selection", "constants", "syscalls", "adapters", "buffers", "contracts", "all"], default="contract",
+    parser.add_argument("--case", choices=[*CASES, "checked", "increment", "branches", "semantics", "lowering", "startup", "boot", "literal", "selection", "constants", "syscalls", "adapters", "buffers", "contracts", "all"], default="contract",
                         help="replay checked builds, check allocation and stack lowering, an ELF, startup, entry to main, literal, selection, constant loads, syscall wrappers, compatibility adapters, buffer conversions, both contracts, or all three main examples")
     inputs_group = parser.add_mutually_exclusive_group()
     inputs_group.add_argument("--elf", type=Path, help="read this already built PIE, never execute it")
@@ -1474,11 +1503,11 @@ def main():
         parser.error("--elf requires a single case")
     if args.selection_mir and args.case != "selection":
         parser.error("--selection-mir requires --case selection")
-    if args.case == "increment":
+    if args.case in ("increment", "branches"):
         if not args.elf or not args.checked_mir or args.certificate or args.literal_mir:
-            parser.error("--case increment needs --elf and --checked-mir")
+            parser.error(f"--case {args.case} needs --elf and --checked-mir")
         with tempfile.TemporaryDirectory() as tmp:
-            verify_increment(args.elf, args.checked_mir, Path(tmp), args.report, args.negative)
+            verify_integer(args.case, args.elf, args.checked_mir, Path(tmp), args.report, args.negative)
         return
     if args.case == "checked":
         if not args.elf or not args.checked_mir or args.literal_mir:

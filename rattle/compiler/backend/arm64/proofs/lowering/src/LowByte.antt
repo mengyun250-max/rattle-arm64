@@ -1,0 +1,82 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌
+from native.Bits use bit_laws
+from std.Bool use true, false
+from std.Path use refl, ◌≡◌
+from A64.Word use little
+from A64.Decode use decode, matches, rd, rn
+from A64.Machine use State, Map, Next, step, read
+from A64.MovePlan use At, fetch_at
+from A64Lower.PrefixDecode use rest
+from A64.Decode use InsertByte, ExtractByte
+from A64.Machine use assign
+
+-- BFI Xd, Xn, #0, #8 and UBFX Xd, Xn, #0, #8.
+abbrev pub insert : ℕ → ℕ → ℕ
+insert d n = little (0xb3401c00 + n * 32 + d)
+
+pub insert_code : (d n : ℕ) → d < 32 → n < 32 →
+    decode (insert d n) ≡ InsertByte d n
+insert_code d n hd hn =
+    let w = 0xb3401c00 + n * 32 + d in
+    let out : rd w ≡ d = omega in
+    let src : rn w ≡ n = omega in
+    let g0 : matches w 0x7e000000 0x34000000 ≡ false = grind bit_laws in
+    let g1 : matches w 0x7e000000 0x36000000 ≡ false = grind bit_laws in
+    let g2 : matches w 0xfffffc1f 0xd61f0000 ≡ false = grind bit_laws in
+    let g3 : matches w 0xfffffc1f 0xd63f0000 ≡ false = grind bit_laws in
+    let g4 : matches w 0xfffffc1f 0xd65f0000 ≡ false = grind bit_laws in
+    let g5 : matches w 0x9fe0fc00 0x8b000000 ≡ false = grind bit_laws in
+    let g6 : matches w 0xffe0fc00 0x8b000c00 ≡ false = grind bit_laws in
+    let g7 : matches w 0x9fe0fc00 0x9a000000 ≡ false = grind bit_laws in
+    let g8 : matches w 0x7fe0ffe0 0x2a0003e0 ≡ false = grind bit_laws in
+    let g9 : matches w 0xfffffc00 0x12001c00 ≡ false = grind bit_laws in
+    let g10 : matches w 0xfffffc00 0x52030000 ≡ false = grind bit_laws in
+    let g11 : matches w 0xff80001f 0xf100001f ≡ false = grind bit_laws in
+    let g12 : matches w 0xffe00c10 0xfa400000 ≡ false = grind bit_laws in
+    let g13 : matches w 0xffe00c00 0x9a800000 ≡ false = grind bit_laws in
+    let g14 : matches w 0xffc00000 0x52800000 ≡ false = grind bit_laws in
+    let g15 : matches w 0xffff0fe0 0x1a9f07e0 ≡ false = grind bit_laws in
+    let g16 : matches w 0xfffffc00 0xb3401c00 ≡ true = grind bit_laws in
+    rw (rest w (omega), g0, g1, g2, g3, g4, g5, g6, g7, g8, g9, g10, g11,
+        g12, g13, g14, g15, g16,
+        out, src) refl
+
+abbrev pub extract : ℕ → ℕ → ℕ
+extract d n = little (0xd3401c00 + n * 32 + d)
+
+pub extract_code : (d n : ℕ) → d < 32 → n < 32 →
+    decode (extract d n) ≡ ExtractByte d n
+extract_code d n hd hn =
+    let w = 0xd3401c00 + n * 32 + d in
+    let out : rd w ≡ d = omega in
+    let src : rn w ≡ n = omega in
+    let g0 : matches w 0x7e000000 0x34000000 ≡ false = grind bit_laws in
+    let g1 : matches w 0x7e000000 0x36000000 ≡ false = grind bit_laws in
+    let g2 : matches w 0xfffffc1f 0xd61f0000 ≡ false = grind bit_laws in
+    let g3 : matches w 0xfffffc1f 0xd63f0000 ≡ false = grind bit_laws in
+    let g4 : matches w 0xfffffc1f 0xd65f0000 ≡ false = grind bit_laws in
+    let g5 : matches w 0x9fe0fc00 0x8b000000 ≡ false = grind bit_laws in
+    let g6 : matches w 0xffe0fc00 0x8b000c00 ≡ false = grind bit_laws in
+    let g7 : matches w 0x9fe0fc00 0x9a000000 ≡ false = grind bit_laws in
+    let g8 : matches w 0x7fe0ffe0 0x2a0003e0 ≡ false = grind bit_laws in
+    let g9 : matches w 0xfffffc00 0x12001c00 ≡ false = grind bit_laws in
+    let g10 : matches w 0xfffffc00 0x52030000 ≡ false = grind bit_laws in
+    let g11 : matches w 0xff80001f 0xf100001f ≡ false = grind bit_laws in
+    let g12 : matches w 0xffe00c10 0xfa400000 ≡ false = grind bit_laws in
+    let g13 : matches w 0xffe00c00 0x9a800000 ≡ false = grind bit_laws in
+    let g14 : matches w 0xffc00000 0x52800000 ≡ false = grind bit_laws in
+    let g15 : matches w 0xffff0fe0 0x1a9f07e0 ≡ false = grind bit_laws in
+    let g16 : matches w 0xfffffc00 0xb3401c00 ≡ false = grind bit_laws in
+    let g17 : matches w 0xfffffc00 0xd3401c00 ≡ true = grind bit_laws in
+    rw (rest w (omega), g0, g1, g2, g3, g4, g5, g6, g7, g8, g9, g10, g11,
+        g12, g13, g14, g15, g16, g17,
+        out, src) refl
+
+pub low : (m : Map) (s : State) (d n : ℕ) → d < 32 → n < 32 → At m s.pc (insert d n) →
+    step m s ≡ Next (assign s d (read s.r d / 256 * 256 + read s.r n % 256))
+low m s d n hd hn at = rw (fetch_at m s.pc _ at, insert_code d n hd hn) refl
+
+pub unsigned : (m : Map) (s : State) (d n : ℕ) → d < 32 → n < 32 → At m s.pc (extract d n) →
+    step m s ≡ Next (assign s d (read s.r n % 256))
+unsigned m s d n hd hn at = rw (fetch_at m s.pc _ at, extract_code d n hd hn) refl

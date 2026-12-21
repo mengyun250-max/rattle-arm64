@@ -1,0 +1,132 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌<◌
+from native.List use get_elem?
+from std.Bool use Bool, true, false, cond
+from std.List use List
+from std.Logic use ◌≢◌
+from std.Option use some
+from std.Path use ◌≡◌, ◌∙◌
+use RattleLanguage.Syntax as S
+from RattleLanguage.Syntax use Ty
+use RattleLanguage.Value as V
+from RattleDenotation.Context use Context
+from RattleDenotation.Expressions use Locals, update
+from A64.Machine use Map
+from A64Lower.Homes use Kind
+from A64Lower.Spill use Fits
+from A64Semantics.Integer use ty, cap
+from A64Semantics.Binary use integer, typed
+from A64Semantics.Order use relation
+from A64Semantics.Operands use next_pc
+from A64Semantics.TestOperation use Check, valid_slots
+use A64Semantics.TestOperation as C
+from A64Semantics.Trail use Link
+from A64Semantics.Split use Fork
+use A64Semantics.Split as B
+use A64Semantics.Copy as M
+from A64Semantics.Representation use word, same, other
+from A64Semantics.Execute use CheckInputs, tested
+from A64Semantics.Composition use Fragment, Realizes, seq, sequence, empty, branch
+from A64Semantics.Conditional use either, conditional
+from A64Semantics.Leaves use move, compare, copied, comparison
+
+-- Join shape used by comparisons which return one of their operands.
+-- All offsets, slots, field masks and the comparison itself are parameters.
+-- The then-arm jumps to the join. The else-arm falls through.
+pub record Choice : Type 0 where
+    pub p : Check
+    pub reload_mask : ℕ
+    pub dest : ℕ
+    pub mask : ℕ
+    pub alt : ℕ
+    pub reserved : Bool
+
+mod _ (d : Choice) where
+    abbrev pub q : Fork
+    q = record { home = d.p.dest; mask = d.reload_mask; alt = d.alt; reserved = d.reserved }
+
+    abbrev pub arm : Bool → M.Copy
+    arm b =
+        let pair = d.p.inputs in
+        record {
+            src = cond b pair.lhs pair.rhs; dst = d.dest;
+            read_mask = cond b pair.left_mask pair.right_mask; write_mask = d.mask;
+        }
+
+    abbrev pub decision : Fragment
+    decision = either q (move (arm true)) (move (arm false))
+
+    abbrev pub program : Bool → Fragment
+    program wide = seq (compare d.p wide) decision
+
+    abbrev pub Valid : List Kind → Type 0
+    Valid xs =
+        valid_slots xs d.p × Fits xs d.p.dest 0 d.reload_mask × Fits xs d.dest 0 d.mask ×
+        (d.p.dest ≢ d.p.inputs.lhs) × (d.p.dest ≢ d.p.inputs.rhs)
+
+    abbrev pub mid : List Kind → ℕ → ℕ
+    mid xs pc = next_pc pc (C.length xs d.p)
+
+    abbrev pub start : List Kind → ℕ → Bool → ℕ
+    start xs pc b = B.route xs q (mid xs pc) b
+
+    abbrev pub after : List Kind → ℕ → Bool → ℕ
+    after xs pc b = M.after xs (arm b) (start xs pc b)
+
+    abbrev pub end : List Kind → ℕ → ℕ
+    end xs pc = after xs pc false
+
+    abbrev pub Layout : List Kind → Map → ℕ → Type 0
+    Layout xs m pc =
+        C.layout xs d.p m pc × B.layout xs q m (mid xs pc) ×
+        M.layout xs (arm true) m (start xs pc true) ×
+        Link m (after xs pc true) (end xs pc) ×
+        M.layout xs (arm false) m (start xs pc false)
+
+    abbrev pub value : ℕ → ℕ → ℕ
+    value x y = cond (relation d.p.test x y) x y
+
+    abbrev pub final : Bool → Locals → ℕ → ℕ → Locals
+    final wide l x y = update (tested l d.p x y) d.dest (integer wide (value x y))
+
+    pub arms : (ctx : Context) (types : List Ty) (l : Locals) (wide b : Bool)
+        (m : Map) (fp n x y : ℕ) (xs : List Kind) (pc : ℕ) →
+        Valid xs → Layout xs m pc →
+        x < cap wide → y < cap wide →
+        l d.p.inputs.lhs ≡ some (integer wide x) →
+        l d.p.inputs.rhs ≡ some (integer wide y) →
+        get_elem? types d.dest ≡ some (S.int (ty wide)) →
+        Realizes ctx types (cond b (move (arm true)) (move (arm false))) l
+            (update l d.dest (integer wide (cond b x y))) m fp n xs (start xs pc b) (end xs pc)
+    arms ctx types l wide true m fp n x y xs pc ok at hx hy left right dst =
+        let a = copied ctx types l (arm true) m fp n x xs (start xs pc true)
+            (integer wide x) (S.int (ty wide)) (ok.0.0.0, ok.2) at.2 left
+            (word wide x hx) dst (typed ctx wide x hx) in
+        let last = update l d.dest (integer wide x) in
+        let z = branch ctx types last m fp n xs (after xs pc true) (end xs pc) at.3 in
+        sequence ctx types (move (arm true)) empty l last last m fp n xs
+            (start xs pc true) (after xs pc true) (end xs pc) a z
+    arms ctx types l wide false m fp n x y xs pc ok at hx hy left right dst =
+        copied ctx types l (arm false) m fp n y xs (start xs pc false)
+            (integer wide y) (S.int (ty wide)) (ok.0.0.1, ok.2) at.4 right
+            (word wide y hy) dst (typed ctx wide y hy)
+
+    pub realize : (ctx : Context) (types : List Ty) (l : Locals) (wide : Bool)
+        (m : Map) (fp n x y : ℕ) (xs : List Kind) (pc : ℕ) →
+        Valid xs → Layout xs m pc → CheckInputs types l d.p wide x y →
+        get_elem? types d.dest ≡ some (S.int (ty wide)) →
+        Realizes ctx types (program wide) l (final wide l x y) m fp n xs pc (end xs pc)
+    realize ctx types l wide m fp n x y xs pc ok at input ret =
+        let p = d.p in
+        let pair = p.inputs in
+        let b = relation p.test x y in
+        let u = tested l p x y in
+        let first = comparison ctx types l p wide m fp n x y xs pc ok.0 at.0 input in
+        let left = other l p.dest pair.lhs (V.bool b) ok.3 ∙ input.2 in
+        let right = other l p.dest pair.rhs (V.bool b) ok.4 ∙ input.3 in
+        let last = arms ctx types u wide b m fp n x y xs pc ok at input.0 input.1 left right ret in
+        let paths = conditional ctx types u (final wide l x y) q
+            (move (arm true)) (move (arm false)) b m fp n xs (mid xs pc) (end xs pc)
+            (same l p.dest (V.bool b)) ok.1 at.1 last in
+        sequence ctx types (compare p wide) decision l u (final wide l x y)
+            m fp n xs pc (mid xs pc) (end xs pc) first paths

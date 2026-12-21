@@ -1,0 +1,44 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌^◌, ◌+◌, ◌%◌, ◌<◌
+from std.Bool use true, false
+from std.Logic use ◌≢◌
+from std.Path use refl, ◌≡◌, ◌∙◌
+from A64.Word use W, wrap
+from A64.Machine use State, Map, Next, run, put, read, compose
+from A64.MovePlan use At
+from A64.Relocation use aligned
+from A64.Machine use allowed, aligned_sp, narrow, assign, unpack_lane
+from A64Lower.LaneStep use roundtrip, store, cell, mod_at
+from A64Lower.NarrowDecode use Legal, first
+from A64Lower.NarrowAccess use Form, Format, code, address, unchanged, execute
+
+-- Store using one addressing mode, then load from the same effective
+-- address, possibly with a different base, index or extension. The
+-- postcondition specifies the low field, untouched neighbouring cells,
+-- updated PC and retained SP. XZR is accepted as the store source.
+pub same_address : (put get : Form) (m : Map) (s : State) (sz op d n t r : ℕ) →
+    Format put → Format get → Legal sz op → op ≢ 0 → d < 32 → n < 32 → t < 31 → r < 32 →
+    let a = address put s sz n in
+    let written = store s sz d a in
+    let value = unpack_lane op (mod_at sz) (read s.r d % mod_at sz) in
+    let end = assign written t value in
+    address get s sz r ≡ a → aligned_sp s n ≡ true → aligned_sp s r ≡ true →
+    s.mem (cell a) < W → a % (2 ^ sz) ≡ 0 →
+    allowed m false (cell a) ≡ true → allowed m true (cell a) ≡ true →
+    At m s.pc (code put sz 0 d n) → At m (wrap (s.pc + 4)) (code get sz op t r) →
+    (run m 2 s ≡ Next end) × (end.r t ≡ value) × (end.sp ≡ s.sp) ×
+    (end.pc ≡ wrap (s.pc + 8)) × ((b : ℕ) → b ≢ cell a → end.mem b ≡ s.mem b)
+same_address put get m s sz op d n t r p g legal load hd hn ht hr eq first second
+        bound aligned writable readable st ld =
+    let a = address put s sz n in
+    let u = store s sz d a in
+    let ok : Legal sz 0 = (legal.0, omega, λ _. omega) in
+    let fields = roundtrip m s sz d n t a op legal.0 ht load first bound aligned writable readable in
+    let begin = execute put m s sz 0 d n p ok hd hn st ∙ fields.0 in
+    let same = unchanged get s sz r d a ∙ eq in
+    let sp1 : aligned_sp u n ≡ true = first in
+    let sp2 : aligned_sp u r ≡ true = second in
+    let alias : narrow m u sz op t r (address get u sz r) ≡ narrow m u sz op t n a =
+        rw (same, sp2, sp1) refl in
+    let finish = execute get m u sz op t r g legal (omega) hr ld ∙ alias ∙ fields.1 in
+    (compose m 1 s u _ begin finish, fields.2, refl, omega, fields.5)
