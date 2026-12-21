@@ -22,15 +22,21 @@ addend i = rela file (3 * i + 2)
 
 -- Keep the three real cells, including r_info which the machine does
 -- not itself load. Require R_AARCH64_RELATIVE with symbol index zero.
-abbrev pub slot : ℕ → Bool
-slot i =
-    let a = first + 24 * i in
+abbrev header : ℕ → Bool
+header i =
     let d = dest i in
     let v = addend i in
     eqb (rela file (3 * i + 1)) 1027 &&
     leb (va file 3) d && leb (d + 8) (va file 3 + filesz file 3) &&
     eqb (d % 8) 0 && eqb (read64 file d) 0 &&
-    ltb v (va file 3 + memsz file 3) &&
+    ltb v (va file 3 + memsz file 3)
+
+abbrev pub slot : ℕ → Bool
+slot i =
+    let a = first + 24 * i in
+    let d = dest i in
+    let v = addend i in
+    header i &&
     allowed map true a && allowed map true (a + 16) && allowed map false (bias + d) &&
     leb (first + 24 * count) (bias + d) && ltb (bias + d) W && ltb v W &&
     eqb (ready.mem a) d && eqb (ready.mem (a + 8)) 1027 && eqb (ready.mem (a + 16)) v
@@ -72,22 +78,47 @@ pub apart : (i j : ℕ) → i < j → j < count → dest i + 8 ≤ dest j
 apart i j lo hi = increasing dest count
     (λ k ok. grind_qf only (select next (count - 1) k ascending ok)) j i lo hi
 
+-- Split the conjunction on abstract inputs. Running grind_qf directly
+-- on each field of a concrete slot can normalize the ELF lookup tree
+-- and the complete pre-loop state nine times for the same index.
+abbrev pub Facts : Bool → Bool → Bool → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+Facts r s w stop ptr v x y z d =
+    (r ≡ true) × (s ≡ true) × (w ≡ true) × (stop ≤ ptr) × (ptr < W) × (v < W) ×
+    (x ≡ d) × (y ≡ 1027) × (z ≡ v)
+
+pub unpack : (h r s w : Bool) (stop ptr v x y z d : ℕ) →
+    h && r && s && w && leb stop ptr && ltb ptr W && ltb v W &&
+    eqb x d && eqb y 1027 && eqb z v ≡ true → Facts r s w stop ptr v x y z d
+unpack h r s w stop ptr v x y z d ok =
+    (grind_qf, grind_qf, grind_qf, grind_qf, grind_qf, grind_qf, grind_qf, grind_qf, grind_qf)
+
+pub facts : (i : ℕ) → i < count →
+    let a = first + 24 * i in
+    Facts (allowed map true a) (allowed map true (a + 16)) (allowed map false (bias + dest i))
+        (first + 24 * count) (bias + dest i) (addend i)
+        (ready.mem a) (ready.mem (a + 8)) (ready.mem (a + 16)) (dest i)
+facts i ok =
+    let a = first + 24 * i in
+    unpack (header i) (allowed map true a) (allowed map true (a + 16)) (allowed map false (bias + dest i))
+        (first + 24 * count) (bias + dest i) (addend i)
+        (ready.mem a) (ready.mem (a + 8)) (ready.mem (a + 16)) (dest i) (checked i ok)
+
 abbrev pub table : Table map
 table = record {
     start = first; count = count; offsets = dest; addends = addend; limit = omega;
-    read0 = λ k ok. grind_qf only (checked k ok);
-    read16 = λ k ok. grind_qf only (checked k ok);
-    writable = λ k ok. grind_qf only (checked k ok);
-    separate = λ k ok. grind_qf only (checked k ok);
+    read0 = λ k ok. (facts k ok).0;
+    read16 = λ k ok. (facts k ok).1;
+    writable = λ k ok. (facts k ok).2;
+    separate = λ k ok. (facts k ok).3;
     distinct = λ i j lo hi same. omega (apart i j lo hi);
-    fits = λ k ok. grind_qf only (checked k ok);
-    word = λ k ok. grind_qf only (checked k ok);
+    fits = λ k ok. (facts k ok).4;
+    word = λ k ok. (facts k ok).5;
 }
 
 pub initial : At map code table ready 0
 initial = record {
     position = reached.1; bias = reached.2; cursor = reached.3; end = reached.4;
-    offset = λ k ok. grind_qf only (checked k ok);
-    kind = λ k ok. grind_qf only (checked k ok);
-    addend = λ k ok. grind_qf only (checked k ok);
+    offset = λ k ok. (facts k ok).6;
+    kind = λ k ok. (facts k ok).7;
+    addend = λ k ok. (facts k ok).8;
 }

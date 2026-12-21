@@ -413,6 +413,16 @@ python3 tests/arm64_elf/machine.py --case boot --elf "$APP" --report boot.json
 核对重定位表，并按 [Script](../compiler/backend/arm64/proofs/src/Script.antt) 的单参数、
 固定加载地址和六次约定系统调用应答，证明入口到该目标的执行。裸地址可由 `--main-offset` 指定。
 
+0.20.0 的 [Entries.antt](../compiler/backend/arm64/proofs/boot/src/Entries.antt) 先对抽象输入拆出九项重定位条件，
+再将结论用于具体 ELF 的每个表项，避免证明策略反复展开文件和启动状态。表项类型、顺序、读写权限与初值检查仍然保留。
+可为上面的 `--case boot` 添加 `--negative`，检查篡改跳转或末条重定位类型后是否被拒绝。
+
+本次使用 0.20.0 的 `--unproved -O3 --whole-program --no-fallback` 编译配套 Sculta Rattle 原生建模程序。
+两个宿主生成相同的 605,032 字节 ELF，SHA-256 为 `d2c5d0a05898dfca9dbd4606401c313ef883ee1f02cd85f99195c3bb112db0b1`。
+AnTT 另行检查了 316 个启动指令位置、从 `0x7d170` 到 `sculta::main` 的 `0x10030` 的 25 次相对重定位和 465 步执行。
+两项定向变异均被拒绝。相同证明也通过了下文 835 次重定位的旧程序。启动检查的结论仅适用于指定文件和上述前提，
+不能推及优化器、数值转换或几何算法。
+
 第五版证明 `aarch64-v0.19.2-proofs.5` 继续使用同一份 SDK。
 在 `rattle/` 中运行下列命令即可重建并检查带全部系统调用入口的增量链接程序。
 三次构建采用同一个合约样例。复验包已提供 `elf/syscalls`，可用 `--elf elf/syscalls` 代替 `--sdk "$SDK"`。
@@ -444,7 +454,7 @@ python3 tests/arm64_elf/machine.py --case buffers --sdk "$SDK" --report buffers.
 - 返回 255 的合约、MIR 解释、原生执行和两个文件的一致性检查均通过。翻转立即数的一位会使
   `Instance.exact_word` 失败。另对 0 和 128 做了原生执行检查。
 - 两个取小再选择的程序通过了源码合约、MIR 解释、机器码证明与原生执行，分别在 312 和 314 步后请求退出，状态码为 42 和 0。
-- 在 Sculta-Rattle `e231cde` 的新 ARM64 原生 CLI 入口 `0xa32a0` 检查了 316 个启动指令位置。
+- 在 0.19.2 配套的 Sculta-Rattle `e231cde` ARM64 原生 CLI 入口 `0xa32a0` 检查了 316 个启动指令位置。
   旧 CLI 未通过，新 CLI 通过。替入一条使用 `w18` 的指令也被拒绝。
   `boot` 另外证明从该入口经 835 条相对重定位到 `sculta::main` 的 `0xa0fb0` 共 7,755 步。
   `constants` 核对了启动辅助函数中的两处实际常量装入。上述检查不覆盖建模算法。
