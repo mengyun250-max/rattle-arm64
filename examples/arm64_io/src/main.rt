@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Check actual calls through the compiler's ARM64 Linux runtime. Do not
+//! depend on descriptor allocation order or open any network connection.
+#![dialect(Rust)]
+
+use std::os::linux;
+
+fn number(x: &[u8], i: usize) -> u32 {
+    u32::from_le_bytes([x[i], x[i + 1], x[i + 2], x[i + 3]])
+}
+
+fn main() -> u8 {
+    // Rattle presents the x86-64 Linux layout even when the kernel uses
+    // different flag bits, nlink width, mode offset and directory records.
+    let dir = linux::open(b".\0", 0x30100, 0); // NOCTTY | DIRECTORY | NOFOLLOW
+    if dir < 0 { return 1; }
+    let fd = dir as u32;
+    let mut info = [0; 144];
+    if linux::fstat(fd, &mut info) != 0 || number(&info, 24) & 0xf000 != 0x4000 { return 2; }
+    if number(&info, 16) == 0 || number(&info, 20) != 0 { return 3; }
+    if linux::fcntl_getfl(fd, 3) & 0x30000 != 0x30000 { return 4; }
+    let mut rows = [0; 1024];
+    let n = linux::getdents(fd, &mut rows, 1024);
+    if n < 24 || n > 1024 { return 5; }
+    let mut start = 0;
+    while start < n as usize {
+        if start + 20 > n as usize { return 6; }
+        let size = (number(&rows, start + 16) & 65535) as usize;
+        if size < 20 || start + size > n as usize || rows[start + 18] == 0 { return 7; }
+        start += size;
+    }
+    if unsafe { linux::close(fd) } != 0 { return 8; }
+
+    let mut ends = [0; 8];
+    if linux::pipe(&mut ends) != 0 { return 9; }
+    let reader = number(&ends, 0);
+    let writer = number(&ends, 4);
+    if unsafe { linux::dup2(reader, reader) } != reader as isize { return 10; }
+    let queue = linux::epoll_create(1);
+    if queue < 0 { return 11; }
+    let ep = queue as u32;
+    // The kernel stores the cookie at offset 8. Rattle's packed event uses 4.
+    let interest = [1u8, 0, 0, 0, 0x58, 0xdb, 4, 2, 3, 7, 0xd1, 0xfb];
+    if linux::epoll_ctl_add(ep, 1, reader, Some(&interest)) != 0 { return 12; }
+    let mut ready = [0; 12];
+    if linux::epoll_wait(ep, &mut ready, 1, 0) != 0 { return 13; }
+    if linux::write(writer, b"x") != 1 { return 14; }
+    let mut pollfd = [0u8; 8];
+    pollfd[..4].copy_from_slice(&reader.to_le_bytes());
+    pollfd[4] = 1;
+    if linux::poll(&mut pollfd, 1, 0) != 1 || pollfd[6] != 1 { return 15; }
+    if linux::epoll_wait(ep, &mut ready, 1, 0) != 1 || ready != interest { return 16; }
+    let mut byte = [0u8; 1];
+    if linux::read(reader, &mut byte) != 1 || byte != [b'x'] { return 17; }
+    if linux::epoll_ctl_del(ep, 2, reader) != 0 { return 18; }
+    unsafe {
+        linux::close(reader);
+        linux::close(writer);
+        linux::close(ep);
+    }
+    let mut stamp = [0; 8];
+    if linux::time(&mut stamp) <= 0 || number(&stamp, 0) == 0 { return 19; }
+    0
+}

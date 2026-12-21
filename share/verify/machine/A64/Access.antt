@@ -1,0 +1,87 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Normal little-endian memory with unaligned scalar loads permitted.
+-- All participating cells must be readable, including the second
+-- aligned cell of a crossing load. No wraparound is used to recover it.
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌
+from native.Bool use eqb
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌
+from std.Path use refl, ◌≡◌
+from A64.Word use W
+from A64.Byte use get, store, base, eight
+from A64.Machine use State, Map, Bank, Result, Next, Fault, forward, assign, put, read,
+    allowed, unit8
+
+abbrev pub blend : ℕ → ℕ → ℕ → ℕ
+blend x y unit = x / unit + y % unit * (W / unit)
+
+abbrev pub Splice : ℕ → ℕ → ℕ → Type 0
+Splice x y unit = (blend x y unit < W) ×
+    (blend x y unit % (W / unit) ≡ x / unit) ×
+    (blend x y unit / (W / unit) ≡ y % unit)
+
+pub little : (x y a : ℕ) → x < W → Splice x y (unit8 a)
+little x y a bounded = eight (λ i. Splice x y (2 ^ (8 * i))) a
+    (omega, omega, omega) (omega, omega, omega) (omega, omega, omega) (omega, omega, omega)
+    (omega, omega, omega) (omega, omega, omega) (omega, omega, omega) (omega, omega, omega)
+
+abbrev pub scalar : Bank → ℕ → ℕ
+scalar mem a = blend (mem (base a)) (mem (base a + 8)) (unit8 a)
+
+pub aligned : (mem : Bank) (a : ℕ) → a % 8 ≡ 0 → scalar mem a ≡ mem a
+aligned mem a ok =
+    let b : base a ≡ a = omega in
+    let u : unit8 a ≡ 1 = rw ok refl in
+    rw (b, u) omega
+
+abbrev pub load64 : Map → State → ℕ → ℕ → Result
+load64 m s d a =
+    cond (allowed m true (base a) && (eqb (a % 8) 0 || allowed m true (base a + 8)))
+        (Next (assign s d (scalar s.mem a))) Fault
+
+pub crossing : (m : Map) (s : State) (d a : ℕ) → 0 < a % 8 →
+    allowed m true (base a + 8) ≡ false → load64 m s d a ≡ Fault
+crossing m s d a offset denied =
+    let cross : eqb (a % 8) 0 ≡ false = grind_qf only (offset) in
+    rw (denied, cross) (grind_qf)
+
+abbrev pub byte : Map → State → Bool → ℕ → ℕ → Result
+byte m s load d a =
+    cond (allowed m load (base a))
+        (Next (cond load (assign s d (get s.mem a))
+            (record (forward s) { mem = store s.mem a (read s.r d) }))) Fault
+
+abbrev pub half : Map → State → ℕ → ℕ → Result
+half m s d a =
+    cond (eqb (a % 2) 0 && allowed m true (base a))
+        (Next (assign s d (s.mem (base a) / unit8 a % 65536))) Fault
+
+abbrev pub pick : ℕ → ℕ → ℕ
+pick x a = x / unit8 a % 4294967296
+
+abbrev pub replace : ℕ → ℕ → ℕ → ℕ
+replace x a value = cond (eqb (a % 8) 0)
+    (x / 4294967296 * 4294967296 + value % 4294967296)
+    (x % 4294967296 + value % 4294967296 * 4294967296)
+
+-- The low W register is zero-extended on LDAR. STLR replaces the
+-- selected half of the cell and never writes the neighbor.
+pub bottom : (x v a : ℕ) → x < W → a % 8 ≡ 0 →
+    (pick (replace x a v) a ≡ v % 4294967296) ×
+    (replace x a v / 4294967296 ≡ x / 4294967296) × (replace x a v < W)
+bottom x v a bounded lo =
+    let unit : unit8 a ≡ 1 = rw lo refl in
+    rw (unit, lo) (omega, omega, omega)
+
+pub top : (x v a : ℕ) → a % 8 ≡ 4 →
+    (pick (replace x a v) a ≡ v % 4294967296) ×
+    (replace x a v % 4294967296 ≡ x % 4294967296) × (replace x a v < W)
+top x v a hi =
+    let unit : unit8 a ≡ 4294967296 = rw hi refl in
+    rw (unit, hi) (omega, omega, omega)
+
+abbrev pub word : Map → State → Bool → ℕ → ℕ → Result
+word m s load d a =
+    let x = s.mem (base a) in
+    cond (eqb (a % 4) 0 && allowed m load (base a))
+        (Next (cond load (assign s d (pick x a))
+            (record (forward s) { mem = put s.mem (base a) (replace x a (read s.r d)) }))) Fault

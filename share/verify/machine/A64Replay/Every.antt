@@ -1,0 +1,45 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, zero, suc
+from std.List use []
+from std.Path use subst, ◌≡◌
+from RattleDenotation.Operations use Invocation
+from RattleDenotation.Program use Program
+from RattleMachine.Machine use MayEnd, returned
+from A64.Machine use Map, State, Result, Next, Svc, Brk, Fault, step, run, iterate
+from A64Check.Correct use byte
+from A64Check.Exit use Clean
+from A64Check.Finish use find
+from A64Replay.Progress use Only, Agrees
+from A64Replay.Silent use all_prefixes
+from A64.Script use memory, after_guard
+use A64.Script as ABI
+from A64Check.Exit use Exits
+
+-- Remove the validator's search parameter from the resulting guarantee.
+-- The budget is arbitrary. A premature stop is observed as a prefix, a
+-- delivered SVC is a clean exit, and a trap or a fault cannot come first.
+abbrev pub Every : Program → Invocation → ABI.Program → Type 0
+Every mir entry p = Only mir entry (memory p 6) (after_guard p)
+
+pub every : (mir : Program) (entry : Invocation) (p : ABI.Program) (fuel x : ℕ) →
+    Exits p fuel x → MayEnd mir entry (returned (byte x)) [] → Every mir entry p
+every mir entry p fuel x target source =
+    let h = target.1 in
+    all_prefixes mir entry (memory p 6) (after_guard p) h.1 h.0 h.3 h.4 (rw h.5 source)
+
+-- Running past a trap gives Fault in 'iterate'. Thus the equality only
+-- needs to be recovered when the caller actually reached the SVC.
+pub found : (m : Map) (n : ℕ) (r : Result) (k : ℕ) (t : State) →
+    iterate m n r ≡ Svc k t → (find m n r).1 ≡ Svc k t
+found m zero r k t h = h
+found m (suc n) (Next s) k t h = found m n (step m s) k t h
+found m (suc n) (Svc j u) k t h = grind_qf
+found m (suc n) (Brk j u) k t h = grind_qf
+found m (suc n) Fault k t h = grind_qf
+
+pub observed : (mir : Program) (entry : Invocation) (p : ABI.Program) (n k : ℕ) (t : State) →
+    Every mir entry p → run (memory p 6) n (after_guard p) ≡ Svc k t →
+    (k ≡ 0) × Clean t × MayEnd mir entry (returned (byte (t.r 0))) []
+observed mir entry p n k t all run_to =
+    let e = found (memory p 6) n (Next (after_guard p)) k t run_to in
+    subst (Agrees mir entry) e (all n)

@@ -1,0 +1,46 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The optimized instruction sequence runs from arbitrary initial state.
+-- Placed asks only for its exact file words at accessible PC addresses.
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌, ◌*◌, ◌+◌
+from native.Bool use eqb
+from std.Bool use false
+from std.Logic use ◌≢◌
+from std.Path use refl, ◌≡◌
+from A64.Machine use Bank, State, Map, Next, run, read
+from A64.Word use W, wrap
+from A64.MovePlan use Code, count, Placed, Correct
+from A64.MoveCost use inverted, moves, bounds, optimized
+from A64.ContractImage use image as contract
+from A64.MinimumImage use image as minimum
+from A64.WideImage use image as wide
+
+abbrev pub Places : ℕ → ℕ → Code → Type 0
+Places d x p = (m : Map) (s : State) → Placed m s.pc p →
+    (u : State) × (run m (count p) s ≡ Next u) × (u.r d ≡ x) ×
+    (u.pc ≡ wrap (s.pc + 4 * count p)) × (u.sp ≡ s.sp) × (u.mem ≡ s.mem) ×
+    (u.nzcv ≡ s.nzcv) × ((r : ℕ) → r ≢ d → u.r r ≡ s.r r)
+
+pub all_u64 : (d x : ℕ) → d < 31 → x < W → Places d x (moves d x)
+all_u64 d x rd ok m s at =
+    let proof = optimized d x rd ok m s at in
+    let not_empty : eqb (count (moves d x)) 0 ≡ false = grind_qf only (bounds d x).0 in
+    let value : read proof.0.r d ≡ x =
+            let moved = proof.7 in
+            grind_qf only (not_empty, moved) in
+    let reg : proof.0.r d ≡ x = grind_qf only (value, rd) in
+    (proof.0, proof.1, reg, proof.2, proof.3, proof.4, proof.5, proof.6)
+
+-- Nonvacuous witnesses from actual linked byte tables, including a
+-- shifted MOVN, and the two one-instruction fallback encodings.
+abbrev pub sample : Bank → Map
+sample image = record { image = image; base = 0x4000; low = 0; high = 0; extra = λ _ _. false }
+
+pub linked : Placed (sample contract) (0x4000 + 0xc02c) (moves 6 7) ×
+    Placed (sample minimum) (0x4000 + 0xc0c0) (moves 1 10) ×
+    Placed (sample contract) (0x4000 + 0xc164) (moves 8 0xfffffeffffffffff) ×
+    Placed (sample wide) (0x4000 + 0xedcc) (moves 5 0) ×
+    Placed (sample wide) (0x4000 + 0x1132c) (moves 6 0xffffffffffffffff)
+linked = (
+    (omega, (refl, omega, omega, refl)), (omega, (refl, omega, omega, refl)),
+    (omega, (refl, omega, omega, refl)), (omega, (refl, omega, omega, refl)),
+    (omega, (refl, omega, omega, refl)))

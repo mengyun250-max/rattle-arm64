@@ -1,0 +1,128 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Concrete kernel-checked traces through the RATTLE_STACK_BYTES parser,
+-- argv/envp copy, and stack guard. The input characters are little endian.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌
+from std.Path use refl, ◌≡◌
+from A64.Word use W
+from A64.Machine use State, Result, Bank, put, Svc, Brk, run
+from A64.Trace use initial, initial_memory, memory, memory_to, failed, Stops
+from A64.Script use bias, sp, reply, Mmap, captured
+
+abbrev pub variable : ℕ
+variable = 0x80001100
+
+-- The first sixteen ASCII bytes are RATTLE_S and TACK_BYT.
+-- The last word starts with ES= followed by up to five digits.
+abbrev pub seed : ℕ → Bank
+seed tail =
+    let a = put initial_memory (sp + 24) variable in
+    let b = put a variable 0x535f454c54544152 in
+    let c = put b (variable + 8) 0x5459425f4b434154 in
+    put c (variable + 16) tail
+
+mod _ (tail digits : ℕ) where
+  abbrev begin : State
+  begin = record initial { mem = seed tail }
+
+  abbrev one : Result
+  one = run (memory 0) 50 begin
+
+  abbrev s1 : State
+  s1 = captured one
+
+  abbrev limits : State
+  limits = record (reply s1 0) { mem = put (put s1.mem (sp - 112) 0x800000) (sp - 104) (W - 1) }
+
+  abbrev two : Result
+  two = run (memory 1) 14 limits
+
+  abbrev s2 : State
+  s2 = captured two
+
+  abbrev Before : Type 0
+  Before = (one ≡ Svc 0 s1) × (s1.r 8 ≡ 261) × (s1.r 0 ≡ 0) × (s1.r 1 ≡ 3) ×
+      (s1.r 2 ≡ 0) × (s1.r 3 ≡ sp - 112) × Mmap two 0xc1e4 16384
+
+  -- Each extra digit costs ten instructions in the decimal parse, three
+  -- in the string-length loop and three more in the copy loop.
+  abbrev three : Result
+  three = run (memory 2) (181 + 13 * digits) (reply s2 0x20000000)
+
+  abbrev s3 : State
+  s3 = captured three
+
+  abbrev four : Result
+  four = run (memory 3) (134 + 3 * digits) (reply s3 0x21000000)
+
+  abbrev s4 : State
+  s4 = captured four
+
+  abbrev five : Result
+  five = run (memory 4) 13 (reply s4 0)
+
+  abbrev s5 : State
+  s5 = captured five
+
+  abbrev Ready : ℕ → Type 0
+  Ready size = Before × Mmap three 0xc3d4 (58 + digits) ×
+      (four ≡ Svc 0 s4) × (s4.r 8 ≡ 134) × (s4.r 0 ≡ 13) × (s4.r 1 ≡ sp - 144) ×
+      (s4.r 2 ≡ 0) × (s4.r 3 ≡ 8) × (s4.mem (sp - 144) ≡ 1) ×
+      (s4.mem 0x21000000 ≡ 0x21000020) × (s4.mem 0x21000010 ≡ 0x21000025) ×
+      Mmap five 0xc4b4 (0x1d000 + size)
+
+  abbrev six : ℕ → Result
+  six end = run (memory_to end 5) 11 (reply s5 0x30000000)
+
+  abbrev s6 : ℕ → State
+  s6 end = captured (six end)
+
+  abbrev Protect : ℕ → Type 0
+  Protect end = (six end ≡ Svc 0 (s6 end)) × ((s6 end).r 8 ≡ 226) ×
+      ((s6 end).r 0 ≡ 0x30000000) × ((s6 end).r 1 ≡ 0x4000) × ((s6 end).r 2 ≡ 0)
+
+  abbrev finish : ℕ → ℕ → Result
+  finish end steps = run (memory_to end 6) steps (reply (s6 end) 0)
+
+  abbrev pub Runs : ℕ → ℕ → Type 0
+  Runs size end =
+      let s = captured (finish end 57) in
+      Ready size × Protect end × (finish end 57 ≡ Svc 0 s) ×
+      (s.pc ≡ bias + 0xc134) × (s.r 8 ≡ 94) × (s.r 0 ≡ 7) ×
+      (s.sp ≡ 0x3001d000 + size) × (s.r 27 ≡ 0x3001d000) × (s.r 18 ≡ 0x12345678)
+
+  abbrev pub Insufficient : Type 0
+  Insufficient =
+      let s = failed (finish 0x30020000 49) in
+      Ready 16 × Protect 0x30020000 × (finish 0x30020000 49 ≡ Brk 0 s) ×
+      (s.pc ≡ bias + 0xc540) × (s.sp ≡ 0x3001d000) × (s.r 18 ≡ 0x12345678)
+
+-- "65536" and the exact 96-byte boundary both return seven.
+pub override_64k : Runs 0x36333535363d5345 5 65536 0x30030000
+override_64k =
+    (((refl, refl, refl, refl, refl, refl, (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl)),
+     (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl),
+     refl, refl, refl, refl, refl, refl, refl, refl, refl,
+     (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl)),
+     (refl, refl, refl, refl, refl), refl, refl, refl, refl, refl, refl, refl)
+
+pub exact_fit : Runs 0x36393d5345 2 96 0x30020000
+exact_fit =
+    (((refl, refl, refl, refl, refl, refl, (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl)),
+     (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl),
+     refl, refl, refl, refl, refl, refl, refl, refl, refl,
+     (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl)),
+     (refl, refl, refl, refl, refl), refl, refl, refl, refl, refl, refl, refl)
+
+-- "1" rounds to 16 bytes. Saving FP/LR is possible, the frame is not.
+pub undersized : Insufficient 0x313d5345 1
+undersized =
+    (((refl, refl, refl, refl, refl, refl, (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl)),
+     (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl),
+     refl, refl, refl, refl, refl, refl, refl, refl, refl,
+     (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl)),
+     (refl, refl, refl, refl, refl), refl, refl, refl, refl)
+
+-- "0" is rejected before allocating argv/envp.
+pub zero_size : Before 0x303d5345 1 × Stops (run (memory 2) 184 (reply (s2 0x303d5345 1) 0x20000000))
+zero_size = ((refl, refl, refl, refl, refl, refl, (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl)),
+             (refl, refl, refl, refl, refl, refl, refl))

@@ -1,0 +1,41 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ
+from std.Bool use true
+from std.Path use ◌≡◌
+from A64.Machine use Next
+from A64.Script use Program, memory, begin, limits, reply, s2, s3, s4, s5, after_guard
+from A64Check.Exit use observe
+from A64Check.Reserved use audit, Safe, path
+
+-- Cover every fetched instruction. The six kernel replies are the only
+-- transitions outside this relation. Their values are bound by Started.
+mod _ (p : Program) (fuel : ℕ) where
+    abbrev pub Audited : Type 0
+    Audited =
+        (audit (memory p 0) 50 (Next (begin p)) ≡ true) ×
+        (audit (memory p 1) 14 (Next (limits p)) ≡ true) ×
+        (audit (memory p 2) 52 (Next (reply (s2 p) 0x20000000)) ≡ true) ×
+        (audit (memory p 3) 67 (Next (reply (s3 p) 0x21000000)) ≡ true) ×
+        (audit (memory p 4) 13 (Next (reply (s4 p) 0)) ≡ true) ×
+        (audit (memory p 5) 11 (Next (reply (s5 p) 0x30000000)) ≡ true) ×
+        (audit (memory p 6) (observe p fuel).0 (Next (after_guard p)) ≡ true)
+
+    abbrev pub Protected : Type 0
+    Protected =
+        Safe (memory p 0) 50 (Next (begin p)) ((begin p).r 18) ×
+        Safe (memory p 1) 14 (Next (limits p)) ((limits p).r 18) ×
+        Safe (memory p 2) 52 (Next (reply (s2 p) 0x20000000)) ((reply (s2 p) 0x20000000).r 18) ×
+        Safe (memory p 3) 67 (Next (reply (s3 p) 0x21000000)) ((reply (s3 p) 0x21000000).r 18) ×
+        Safe (memory p 4) 13 (Next (reply (s4 p) 0)) ((reply (s4 p) 0).r 18) ×
+        Safe (memory p 5) 11 (Next (reply (s5 p) 0x30000000)) ((reply (s5 p) 0x30000000).r 18) ×
+        Safe (memory p 6) (observe p fuel).0 (Next (after_guard p)) ((after_guard p).r 18)
+
+    pub protect : Audited → Protected
+    protect h =
+        (path (memory p 0) 50 (begin p) h.0,
+         path (memory p 1) 14 (limits p) h.1,
+         path (memory p 2) 52 (reply (s2 p) 0x20000000) h.2,
+         path (memory p 3) 67 (reply (s3 p) 0x21000000) h.3,
+         path (memory p 4) 13 (reply (s4 p) 0) h.4,
+         path (memory p 5) 11 (reply (s5 p) 0x30000000) h.5,
+         path (memory p 6) (observe p fuel).0 (after_guard p) h.6)

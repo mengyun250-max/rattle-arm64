@@ -1,0 +1,195 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Android reserves x18 and its W alias. Reject unsupported instructions
+-- and every explicit GPR operand naming it, even if it is only read.
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌*◌, ◌<◌
+from native.Bool use eqb
+from std.Bool use Bool, true, false, not, ◌&&◌
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+from A64.Decode use decode, Inst,
+    Bad, Nop, Direct, Conditional, CompareZero, TestBit, Indirect,
+    Return, Page, MoveZ, MoveK, MoveR, Offset, ArithI, RegOp,
+    AddScaled, CarryOp, CondCmp, SelectX, CmpImm, Select01, InsertByte,
+    ExtractByte, MaskByte, PairSP, SaveSP, Unscaled, Scaled, ReadFlags,
+    FlipBit29, WriteFlags, MoveN, OrImm, OrRight, SumFlags, Indexed, RegOffset,
+    BytePost, StorePost, Left3, Increment, TestLow, RoundMask, LoadByte, Narrow, NarrowReg,
+    CmpWord, SubWord, Mul, ExtendAdd, WideAdd, Supervisor, Breakpoint
+from A64.Machine use Map, State, Result, Next, Svc, Brk, Fault, Bank, execute, fetch, step
+from A64.Frame use Entry, space, fetch_at
+from A64.ContractImage use image as contract
+from A64.MinimumImage use image as minimum
+from A64.WideImage use image as wide
+
+abbrev pub free : ℕ → Bool
+free i = not (eqb i 18)
+
+abbrev pub avoids : Inst → Bool
+avoids Bad = false
+avoids Nop = true
+avoids (Direct link i) = true
+avoids (Conditional c i) = true
+avoids (CompareZero x nz d i) = free d
+avoids (TestBit nz d bit i) = free d
+avoids (Indirect link n) = free n
+avoids (Return n) = free n
+avoids (Page d i) = free d
+avoids (MoveZ d i u) = free d
+avoids (MoveK d i u) = free d
+avoids (MoveR x d m) = free d && free m
+avoids (Offset sub d n i) = free d && free n
+avoids (ArithI wide sub flags d n i) = free d && free n
+avoids (RegOp sub f d n m) = free d && free n && free m
+avoids (AddScaled d n m) = free d && free n && free m
+avoids (CarryOp sub f d n m) = free d && free n && free m
+avoids (CondCmp n m k c) = free n && free m
+avoids (SelectX d n m c) = free d && free n && free m
+avoids (CmpImm n i) = free n
+avoids (Select01 d c) = free d
+avoids (InsertByte d n) = free d && free n
+avoids (ExtractByte d n) = free d && free n
+avoids (MaskByte d n) = free d && free n
+avoids (PairSP load d e i) = free d && free e
+avoids (SaveSP d e i) = free d && free e
+avoids (Unscaled load d n i) = free d && free n
+avoids (Scaled load d n i) = free d && free n
+avoids (ReadFlags d) = free d
+avoids (FlipBit29 d n) = free d && free n
+avoids (WriteFlags d) = free d
+avoids (MoveN d i u) = free d
+avoids (OrImm d n v) = free d && free n
+avoids (OrRight d n m) = free d && free n && free m
+avoids (SumFlags n i) = free n
+avoids (RegOffset load d n m) = free d && free n && free m
+avoids (Indexed d n m) = free d && free n && free m
+avoids (BytePost load d n) = free d && free n
+avoids (StorePost d n) = free d && free n
+avoids (Left3 d n) = free d && free n
+avoids (Increment d n m c) = free d && free n && free m
+avoids (TestLow n) = free n
+avoids (RoundMask d n) = free d && free n
+avoids (LoadByte d n i) = free d && free n
+avoids (Narrow sz op d n scale i) = free d && free n
+avoids (NarrowReg sz op d n m how scale) = free d && free n && free m
+avoids (CmpWord sub n i) = free n
+avoids (SubWord d n i) = free d && free n
+avoids (Mul d n m) = free d && free n && free m
+avoids (WideAdd d n m) = free d && free n && free m
+avoids (ExtendAdd d n m) = free d && free n && free m
+avoids (Supervisor k) = true
+avoids (Breakpoint k) = true
+
+abbrev pub scan : Bank → ℕ → ℕ → Bool
+scan image a zero = true
+scan image a (suc n) = avoids (decode (image a)) && scan image (a + 4) n
+
+-- All 256 instructions, including the error and environment paths.
+pub allocator : scan contract 0xc140 256 ≡ true
+allocator = refl
+
+pub program : (scan contract 0xc010 13 ≡ true) × (scan contract 0xc050 59 ≡ true) ×
+    (scan contract 0xc540 1 ≡ true)
+program = (refl, refl, refl)
+
+pub select_min : (scan minimum 0xc010 31 ≡ true) × (scan minimum 0xc0a0 30 ≡ true) ×
+    (scan minimum 0xc120 58 ≡ true) × (scan minimum 0xc210 256 ≡ true) ×
+    (scan minimum 0xc610 1 ≡ true)
+select_min = (refl, refl, refl, refl, refl)
+
+pub wide_and_syscall : (scan wide 0xf120 28 ≡ true) × (scan wide 0xf1d0 28 ≡ true) ×
+    (scan wide 0x1120c 1 ≡ true) × (scan wide 0x112bc 1 ≡ true) ×
+    (scan wide 0x114c0 58 ≡ true) × (scan wide 0x115b0 256 ≡ true) ×
+    (scan wide 0x119b0 1 ≡ true) × (scan wide 0x12040 7 ≡ true)
+wide_and_syscall = (refl, refl, refl, refl, refl, refl, refl, refl)
+
+-- Fault has no architectural successor. All other outputs, including
+-- the actual machine state at SVC or BRK, must carry the original x18.
+abbrev pub observed : State → Result → ℕ
+observed s (Next t) = t.r 18
+observed s (Svc i t) = t.r 18
+observed s (Brk i t) = t.r 18
+observed s Fault = s.r 18
+
+pub preserve : (map : Map) (s : State) (op : Inst) → avoids op ≡ true →
+    observed s (execute map s op) ≡ s.r 18
+preserve map s Bad ok = refl
+preserve map s Nop ok = refl
+preserve map s (Direct link i) ok = grind_qf
+preserve map s (Conditional c i) ok = refl
+preserve map s (CompareZero x nz d i) ok = refl
+preserve map s (TestBit nz d bit i) ok = refl
+preserve map s (Indirect link n) ok = grind_qf
+preserve map s (Return n) ok = refl
+preserve map s (Page d i) ok = grind_qf
+preserve map s (MoveZ d i u) ok = grind_qf
+preserve map s (MoveK d i u) ok = grind_qf
+preserve map s (MoveR x d m) ok = grind_qf
+preserve map s (Offset sub d n i) ok = grind_qf
+preserve map s (ArithI wide sub flags d n i) ok = grind_qf
+preserve map s (RegOp sub f d n m) ok = grind_qf
+preserve map s (AddScaled d n m) ok = grind_qf
+preserve map s (CarryOp sub f d n m) ok = grind_qf
+preserve map s (CondCmp n m k c) ok = refl
+preserve map s (SelectX d n m c) ok = grind_qf
+preserve map s (CmpImm n i) ok = refl
+preserve map s (Select01 d c) ok = grind_qf
+preserve map s (InsertByte d n) ok = grind_qf
+preserve map s (ExtractByte d n) ok = grind_qf
+preserve map s (MaskByte d n) ok = grind_qf
+preserve map s (PairSP load d e i) ok = grind_qf
+preserve map s (SaveSP d e i) ok = grind_qf
+preserve map s (Unscaled load d n i) ok = grind_qf
+preserve map s (Scaled load d n i) ok = grind_qf
+preserve map s (ReadFlags d) ok = grind_qf
+preserve map s (FlipBit29 d n) ok = grind_qf
+preserve map s (WriteFlags d) ok = refl
+preserve map s (MoveN d i u) ok = grind_qf
+preserve map s (OrImm d n v) ok = grind_qf
+preserve map s (OrRight d n m) ok = grind_qf
+preserve map s (SumFlags n i) ok = refl
+preserve map s (RegOffset load d n m) ok = grind_qf
+preserve map s (Indexed d n m) ok = grind_qf
+preserve map s (BytePost load d n) ok = grind_qf
+preserve map s (StorePost d n) ok = grind_qf
+preserve map s (Left3 d n) ok = grind_qf
+preserve map s (Increment d n m c) ok = grind_qf
+preserve map s (TestLow n) ok = refl
+preserve map s (RoundMask d n) ok = grind_qf
+preserve map s (LoadByte d n i) ok = grind_qf
+preserve map s (Narrow sz op d n scale i) ok = grind_qf
+preserve map s (NarrowReg sz op d n m how scale) ok = grind_qf
+preserve map s (CmpWord sub n i) ok = refl
+preserve map s (SubWord d n i) ok = grind_qf
+preserve map s (Mul d n m) ok = grind_qf
+preserve map s (WideAdd d n m) ok = grind_qf
+preserve map s (ExtendAdd d n m) ok = grind_qf
+preserve map s (Supervisor k) ok = refl
+preserve map s (Breakpoint k) ok = refl
+
+pub checked : (image : Bank) (a count index : ℕ) → index < count → scan image a count ≡ true →
+    avoids (decode (image (a + 4 * index))) ≡ true
+checked image a zero index bound ok = grind_qf
+checked image a (suc n) zero bound ok =
+    let at : a + 4 * 0 ≡ a = omega in
+    rw at (grind_qf)
+checked image a (suc n) (suc i) bound ok =
+    let tail : scan image (a + 4) n ≡ true = grind_qf in
+    let at : a + 4 * suc i ≡ a + 4 + 4 * i = omega in
+    rw at (checked image (a + 4) n i (omega) tail)
+
+-- The register guarantee is independent of the initial register values,
+-- path, stack contents and data permissions. SVC does not model the kernel.
+pub allocator_effect : (map : Map) (s : State) (i : ℕ) → i < 256 →
+    observed s (execute map s (decode (contract (0xc140 + 4 * i)))) ≡ s.r 18
+allocator_effect map s i valid =
+    preserve map s (decode (contract (0xc140 + 4 * i)))
+        (checked contract 0xc140 256 i valid allocator)
+
+-- Reject a real LDRB W18,[X15] emitted by the earlier host toolchain.
+pub previous : avoids (decode 0x394001f2) ≡ false
+previous = refl
+
+pub allocator_step : (e : Entry) (s : State) (i : ℕ) → i < 256 →
+    s.pc ≡ e.bias + (0xc140 + 4 * i) → observed s (step (space e) s) ≡ s.r 18
+allocator_step e s i valid pc =
+    let word : fetch (space e) s.pc ≡ decode (contract (0xc140 + 4 * i)) =
+            ap (fetch (space e)) pc ∙ fetch_at contract e (0xc140 + 4 * i) (omega) (omega) in
+    ap (λ op. observed s (execute (space e) s op)) word ∙ allocator_effect (space e) s i valid

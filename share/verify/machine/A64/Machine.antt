@@ -1,0 +1,317 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Single-threaded EL0 fragment. Code is immutable, data are aligned 8-byte
+-- cells with explicit bounds. A load cannot silently read a missing cell.
+from Prim.Native.Nat use ℕ, bit_xor, bit_and, bit_or, ◌^◌, suc, zero, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌
+from native.Bool use eqb, leb
+from std.Bool use Bool, false, true, cond, not, beq, ◌&&◌, ◌||◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from A64.Word use W, H, wrap, signed_add
+from A64.Relocation use keep
+from A64.Flags use Flags, holds, arithmetic, add_word, as_bit, cmp
+from A64.Decode use Inst, Bad, Nop, Direct, Conditional, CompareZero, TestBit, Indirect, Return,
+    Page, MoveZ, MoveK, MoveR, Offset, ArithI, RegOp, CarryOp, SelectX, CondCmp, CmpImm, Select01, InsertByte, ExtractByte,
+    MaskByte, PairSP, SaveSP, AddScaled, Unscaled, Scaled,
+    ReadFlags, FlipBit29, WriteFlags, MoveN, OrImm, OrRight, SumFlags, Indexed, RegOffset,
+    BytePost, StorePost, Left3, Increment, TestLow, RoundMask, LoadByte, Narrow, NarrowReg,
+    CmpWord, SubWord, Mul, ExtendAdd, WideAdd, Supervisor, Breakpoint, set, decode
+
+abbrev pub Bank : Type 0
+Bank = ℕ → ℕ
+
+abbrev pub put : Bank → ℕ → ℕ → Bank
+put bank index value = λ k. cond (eqb index k) value (bank k)
+
+-- In the ELF theorem all input registers and memory cells are 64-bit words.
+-- X31 reads zero except in the explicitly SP-using instruction formats.
+abbrev pub read : Bank → ℕ → ℕ
+read r i = cond (eqb i 31) 0 (r i)
+
+abbrev pub write : Bank → ℕ → ℕ → Bank
+write r i x = cond (eqb i 31) r (put r i x)
+
+pub record State : Type 0 where
+    pub pc : ℕ
+    pub sp : ℕ
+    pub r : Bank
+    pub nzcv : Flags
+    pub mem : Bank
+
+pub record Map : Type 0 where
+    pub image : Bank
+    pub base : ℕ
+    pub low : ℕ
+    pub high : ℕ
+    pub extra : Bool → ℕ → Bool                 -- other mapped cells by load/store
+
+pub data Result : Type 0 where
+    Next : State → Result
+    Svc : ℕ → State → Result
+    Brk : ℕ → State → Result
+    Fault : Result
+
+abbrev pub cell : Map → ℕ → Bool
+cell map a = eqb (a % 8) 0 && leb map.low a && leb (a + 8) map.high && leb (a + 8) W
+
+-- Extra permissions describe known data outside the managed stack.
+-- They never bypass alignment, address width, or fetch permission.
+abbrev pub allowed : Map → Bool → ℕ → Bool
+allowed map load a = cell map a ||
+    (eqb (a % 8) 0 && leb (a + 8) W && map.extra load a)
+
+abbrev pub aligned_sp : State → ℕ → Bool
+aligned_sp s n = not (eqb n 31) || eqb (s.sp % 16) 0
+
+abbrev pub base_reg : State → ℕ → ℕ
+base_reg s i = cond (eqb i 31) s.sp (s.r i)
+
+abbrev pub forward : State → State
+forward s = record s { pc = wrap (s.pc + 4) }
+
+abbrev pub assign : State → ℕ → ℕ → State
+assign s i x = record (forward s) { r = write s.r i x }
+
+abbrev pub jump : State → Bool → ℕ → Result
+jump s link target = Next (record s {
+    pc = target;
+    r = cond link (put s.r 30 (wrap (s.pc + 4))) s.r;
+})
+
+abbrev pub branch : State → Bool → ℕ → ℕ → Result
+branch s take imm half =
+    Next (record s { pc = cond take (signed_add s.pc imm half 4) (wrap (s.pc + 4)) })
+
+abbrev pub move_pair : Map → State → Bool → ℕ → ℕ → ℕ → Result
+move_pair map s load d e updated =
+    let a = cond load s.sp updated in
+    let b = wrap (a + 8) in
+    let ok = aligned_sp s 31 && allowed map load a && allowed map load b in
+    let out = record (forward s) { sp = updated } in
+    let stored = put (put s.mem a (read s.r d)) b (read s.r e) in
+    let loaded = write (write s.r d (s.mem a)) e (s.mem b) in
+    cond ok (Next (cond load (record out { r = loaded }) (record out { mem = stored }))) Fault
+
+abbrev pub transfer : Map → State → Bool → ℕ → ℕ → ℕ → Result
+transfer map s load d n a =
+    cond (aligned_sp s n && allowed map load a)
+        (Next (cond load (assign s d (s.mem a))
+            (record (forward s) { mem = put s.mem a (read s.r d) }))) Fault
+
+abbrev pub compute : State → Bool → Bool → Bool → ℕ → ℕ → ℕ → Result
+compute s sub flags carry d n m =
+    let x = read s.r n in
+    let y = cond sub (W - 1 - read s.r m) (read s.r m) in
+    let out = assign s d (add_word H x y carry) in
+    Next (record out { nzcv = cond flags (arithmetic H x y carry) s.nzcv })
+
+abbrev pub pack : Flags → ℕ
+pack f = as_bit f.n * 0x80000000 + as_bit f.z * 0x40000000 +
+    as_bit f.c * 0x20000000 + as_bit f.v * 0x10000000
+
+abbrev pub unpack : ℕ → Flags
+unpack n = record { n = set n 31; z = set n 30; c = set n 29; v = set n 28 }
+
+abbrev pub width : Bool → ℕ → ℕ
+width x value = cond x value (value % 4294967296)
+
+-- Byte transfers use the very same little-endian cells as 64-bit loads.
+-- A store replaces exactly the selected byte. In this fragment mappings
+-- are in complete aligned cells, even on a byte access.
+abbrev pub unit8 : ℕ → ℕ
+unit8 a = 2 ^ (8 * (a % 8))
+
+abbrev pub extract8 : ℕ → ℕ → ℕ
+extract8 x unit = x / unit % 256
+
+abbrev pub insert8 : ℕ → ℕ → ℕ → ℕ
+insert8 x value unit = x % unit + (value % 256 + x / (unit * 256) * 256) * unit
+
+-- A byte, halfword or word occupies a lane of an aligned 64-bit
+-- little-endian cell. Loads test execute-independent data permissions.
+abbrev pub pick : ℕ → ℕ → ℕ → ℕ
+pick old unit modulus = old / unit % modulus
+
+abbrev pub deposit : ℕ → ℕ → ℕ → ℕ → ℕ
+deposit old value unit modulus =
+    old % unit + (value % modulus + old / (unit * modulus) * modulus) * unit
+
+abbrev pub extend_to : ℕ → ℕ → ℕ → ℕ
+extend_to cap modulus x = cond (leb (modulus / 2) x) (cap - modulus + x) x
+
+abbrev pub unpack_lane : ℕ → ℕ → ℕ → ℕ
+unpack_lane op modulus x =
+    cond (eqb op 2) (extend_to W modulus x)
+        (cond (eqb op 3) (extend_to 4294967296 modulus x) x)
+
+abbrev pub narrow : Map → State → ℕ → ℕ → ℕ → ℕ → ℕ → Result
+narrow map s sz op d n a =
+    let load = not (eqb op 0) in
+    let size = 2 ^ sz in
+    let modulus = 256 ^ size in
+    let base = a / 8 * 8 in
+    let unit = unit8 a in
+    let old = s.mem base in
+    let value = unpack_lane op modulus (pick old unit modulus) in
+    let changed = deposit old (read s.r d) unit modulus in
+    cond (aligned_sp s n && eqb (a % size) 0 && allowed map load base)
+        (Next (cond load (assign s d value)
+            (record (forward s) { mem = put s.mem base changed }))) Fault
+
+abbrev pub index_value : ℕ → ℕ → ℕ
+index_value how x =
+    cond (eqb how 2) (x % 4294967296)
+        (cond (eqb how 6) (extend_to W 4294967296 (x % 4294967296)) x)
+
+abbrev pub post_byte : Map → State → Bool → ℕ → ℕ → Result
+post_byte map s load d n =
+    let a = read s.r n in
+    let base = a / 8 * 8 in
+    let v = s.mem base in
+    let next = assign s n (wrap (a + 1)) in
+    let u = unit8 a in
+    cond (allowed map load base)
+        (Next (cond load (record next { r = write next.r d (extract8 v u) })
+            (record next { mem = put s.mem base (insert8 v (read s.r d) u) }))) Fault
+
+-- The exception state records the PC of the trapping instruction. No
+-- assumption about kernel services or host exits is included in this model.
+abbrev pub execute : Map → State → Inst → Result
+execute map s Bad = Fault
+execute map s Nop = Next (forward s)
+execute map s (Direct link imm) = jump s link (signed_add s.pc imm 33554432 4)
+execute map s (Conditional c imm) = branch s (holds s.nzcv c) imm 262144
+execute map s (CompareZero x nz t imm) =
+    branch s (beq (not nz) (eqb (width x (read s.r t)) 0)) imm 262144
+execute map s (TestBit nz t i imm) = branch s (beq nz (set (read s.r t) i)) imm 8192
+execute map s (Indirect link n) = jump s link (read s.r n)
+execute map s (Return n) = jump s false (read s.r n)
+execute map s (Page d imm) = Next (assign s d (signed_add (s.pc / 4096 * 4096) imm 1048576 4096))
+execute map s (MoveZ d imm unit) = Next (assign s d (imm * unit))
+execute map s (MoveK d imm unit) = Next (assign s d (keep (read s.r d) imm unit))
+execute map s (MoveR x d m) = Next (assign s d (width x (read s.r m)))
+execute map s (Offset sub d n imm) =
+    let src = base_reg s n in
+    let v = wrap (cond sub (src + W - imm) (src + imm)) in
+    Next (cond (eqb d 31) (record (forward s) { sp = v }) (assign s d v))
+execute map s (ArithI wide sub flags d n i) =
+    let half = cond wide H 2147483648 in
+    let x = width wide (base_reg s n) in
+    let y = cond sub (half + half - 1 - i) i in
+    let v = add_word half x y sub in
+    let out = assign s d v in
+    Next (cond flags (record out { nzcv = arithmetic half x y sub })
+        (cond (eqb d 31) (record (forward s) { sp = v }) out))
+execute map s (RegOp sub flags d n m) = compute s sub flags sub d n m
+execute map s (AddScaled d n m) =
+    Next (assign s d (wrap (read s.r n + 8 * read s.r m)))
+execute map s (CarryOp sub flags d n m) = compute s sub flags s.nzcv.c d n m
+execute map s (CondCmp n m flags c) =
+    Next (record (forward s) { nzcv = cond (holds s.nzcv c)
+        (cmp (read s.r n) (read s.r m)) (unpack (flags * 268435456)) })
+execute map s (SelectX d n m c) =
+    Next (assign s d (cond (holds s.nzcv c) (read s.r n) (read s.r m)))
+execute map s (CmpImm n imm) = Next (record (forward s) { nzcv = cmp (base_reg s n) imm })
+execute map s (Select01 d c) = Next (assign s d (cond (holds s.nzcv c) 0 1))
+execute map s (InsertByte d n) = Next (assign s d (read s.r d / 256 * 256 + read s.r n % 256))
+execute map s (ExtractByte d n) = Next (assign s d (read s.r n % 256))
+execute map s (MaskByte d n) = Next (assign s d (read s.r n % 256))
+execute map s (PairSP load d e imm) = move_pair map s load d e (signed_add s.sp imm 64 8)
+execute map s (SaveSP d e imm) =
+    let a = signed_add s.sp imm 64 8 in
+    let b = wrap (a + 8) in
+    let valid = aligned_sp s 31 && allowed map false a && allowed map false b in
+    let data_out = put (put s.mem a (read s.r d)) b (read s.r e) in
+    cond valid (Next (record (forward s) { mem = data_out })) Fault
+execute map s (Unscaled load d n imm) = transfer map s load d n (signed_add (base_reg s n) imm 256 1)
+execute map s (Scaled load d n imm) = transfer map s load d n (wrap (base_reg s n + 8 * imm))
+execute map s (ReadFlags d) = Next (assign s d (pack s.nzcv))
+execute map s (FlipBit29 d n) = Next (assign s d (bit_xor (read s.r n % 4294967296) 0x20000000))
+execute map s (WriteFlags d) = Next (record (forward s) { nzcv = unpack (read s.r d) })
+execute map s (MoveN d i u) = Next (assign s d (W - 1 - i * u))
+execute map s (OrImm d n v) = Next (assign s d (bit_or (read s.r n) v))
+execute map s (OrRight d n m) = Next (assign s d (bit_or (read s.r n) (read s.r m / 1099511627776)))
+execute map s (SumFlags n i) = Next (record (forward s) { nzcv = arithmetic H (base_reg s n) i false })
+execute map s (RegOffset load d n m) = transfer map s load d n (wrap (base_reg s n + read s.r m))
+execute map s (Indexed d n m) = transfer map s true d n (wrap (base_reg s n + 8 * read s.r m))
+execute map s (BytePost load d n) = post_byte map s load d n
+execute map s (StorePost d n) =
+    let a = read s.r n in
+    cond (allowed map false a)
+        (Next (record (assign s n (wrap (a + 8))) { mem = put s.mem a (read s.r d) })) Fault
+execute map s (Left3 d n) = Next (assign s d (wrap (read s.r n * 8)))
+execute map s (Increment d n m c) =
+    Next (assign s d (cond (holds s.nzcv c) (read s.r n) (wrap (read s.r m + 1))))
+execute map s (TestLow n) =
+    Next (record (forward s) {
+        nzcv = record { n = false; z = eqb (read s.r n % 2) 0; c = false; v = false };
+    })
+execute map s (RoundMask d n) = Next (assign s d (bit_and (read s.r n) 0x7fffffffff0))
+execute map s (LoadByte d n i) =
+    let a = wrap (base_reg s n + i) in
+    cond (aligned_sp s n && allowed map true (a / 8 * 8))
+        (Next (assign s d (extract8 (s.mem (a / 8 * 8)) (unit8 a)))) Fault
+execute map s (Narrow sz op d n scaled i) =
+    let x = base_reg s n in
+    let a = cond scaled (wrap (x + i * 2 ^ sz)) (signed_add x i 256 1) in
+    narrow map s sz op d n a
+execute map s (NarrowReg sz op d n m how scale) =
+    let index = index_value how (read s.r m) * cond scale (2 ^ sz) 1 in
+    narrow map s sz op d n (wrap (base_reg s n + index))
+execute map s (CmpWord sub n i) =
+    let x = base_reg s n % 4294967296 in
+    let y = cond sub (4294967295 - i) i in
+    Next (record (forward s) { nzcv = arithmetic 2147483648 x y sub })
+execute map s (SubWord d n i) =
+    Next (assign s d ((base_reg s n + 4294967296 - i) % 4294967296))
+execute map s (Mul d n m) = Next (assign s d (wrap (read s.r n * read s.r m)))
+execute map s (WideAdd d n m) =
+    let v = wrap (base_reg s n + read s.r m) in
+    Next (cond (eqb d 31) (record (forward s) { sp = v }) (assign s d v))
+execute map s (ExtendAdd d n m) = Next (assign s d (wrap (base_reg s n + read s.r m % 4294967296)))
+execute map s (Supervisor k) = Svc k s
+execute map s (Breakpoint k) = Brk k s
+
+-- An unmapped address returns word zero (Bad). No execution is silently
+-- accepted past a trap, an unsupported encoding or a bad memory access.
+abbrev pub fetch : Map → ℕ → Inst
+fetch map pc = cond (eqb (pc % 4) 0 && leb map.base pc && leb (pc + 4) W)
+    (decode (map.image (pc - map.base))) Bad
+
+abbrev pub step : Map → State → Result
+step map s = execute map s (fetch map s.pc)
+
+abbrev pub iterate : Map → ℕ → Result → Result
+iterate map zero result = result
+iterate map (suc n) (Next s) = iterate map n (step map s)
+iterate map (suc n) _ = Fault
+
+abbrev pub run : Map → ℕ → State → Result
+run map n s = iterate map n (Next s)
+
+pub compose : (map : Map) (n : ℕ) (s t : State) (out : Result) →
+    step map s ≡ Next t → run map n t ≡ out → run map (suc n) s ≡ out
+compose map n s t out h k = ap (iterate map n) h ∙ k
+
+fault : (map : Map) (n : ℕ) → iterate map n Fault ≡ Fault
+fault map zero = refl
+fault map (suc n) = refl
+
+pub sequence : (map : Map) (m n : ℕ) (r : Result) →
+    iterate map (m + n) r ≡ iterate map n (iterate map m r)
+sequence map zero n r = ap (λ k. iterate map k r) (omega)
+sequence map (suc m) n (Next s) =
+    let plus : suc m + n ≡ suc (m + n) = omega in
+    rw plus (sequence map m n (step map s))
+sequence map (suc m) n (Svc i s) =
+    let plus : suc m + n ≡ suc (m + n) = omega in
+    rw plus (sym (fault map n))
+sequence map (suc m) n (Brk i s) =
+    let plus : suc m + n ≡ suc (m + n) = omega in
+    rw plus (sym (fault map n))
+sequence map (suc m) n Fault =
+    let plus : suc m + n ≡ suc (m + n) = omega in
+    rw plus (sym (fault map n))
+
+pub chain : (map : Map) (m n : ℕ) (s t : State) (out : Result) →
+    run map m s ≡ Next t → run map n t ≡ out → run map (m + n) s ≡ out
+chain map m n s t out h k =
+    sequence map m n (Next s) ∙ ap (iterate map n) h ∙ k

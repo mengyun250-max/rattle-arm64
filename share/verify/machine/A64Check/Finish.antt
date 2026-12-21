@@ -1,0 +1,24 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Wheel only until the first trap, fault or system call. The finite
+-- fuel is a search bound. Replay always uses the exact instruction count.
+from Prim.Native.Nat use ℕ, zero, suc, ◌≤◌, ◌+◌
+from std.Path use refl, ◌≡◌
+from A64.Machine use Map, State, Result, Next, Svc, Brk, Fault, step, run, iterate
+
+abbrev pub find : Map → ℕ → Result → ℕ × Result
+find m zero r = (0, r)
+find m (suc n) (Next s) =
+    let tail = find m n (step m s) in (suc tail.0, tail.1)
+find m (suc n) (Svc k s) = (0, Svc k s)
+find m (suc n) (Brk k s) = (0, Brk k s)
+find m (suc n) Fault = (0, Fault)
+
+pub exact : (m : Map) (fuel : ℕ) (r : Result) →
+    let answer = find m fuel r in
+    (answer.0 ≤ fuel) × (iterate m answer.0 r ≡ answer.1)
+exact m zero r = (omega, refl)
+exact m (suc n) (Next s) =
+    let h = exact m n (step m s) in (omega h.0, h.1)
+exact m (suc n) (Svc k s) = (omega, refl)
+exact m (suc n) (Brk k s) = (omega, refl)
+exact m (suc n) Fault = (omega, refl)

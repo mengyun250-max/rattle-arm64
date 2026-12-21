@@ -1,0 +1,427 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- _start after the allocator returns. The caller's SP is separate from
+-- the managed stack. The descriptor is read from the PIE, not a symbol.
+from Prim.Native.Nat use ℕ, ◌/◌, ◌*◌, ◌+◌, ◌-◌, ◌≤◌, ◌<◌
+from native.Bool use eqb
+from std.Bool use Bool, true, false, ◌&&◌, ◌||◌
+from std.Logic use ◌≢◌
+from std.Path use refl, ◌≡◌
+from A64.Word use W, H, wrap, signed_add
+from A64.Flags use cmp, holds, add_word
+from A64.Decode use Direct, CompareZero, Conditional, Offset, Scaled, MoveZ, MoveK,
+    MoveR, Page, RegOp, Breakpoint
+from A64.Machine use Bank, Map, State, Svc, Brk, Next, put, allowed, run, step, compose, chain
+from A64.Frame use Entry, Fits, Tight, at_word, space, pc_ok, advance, overflow
+from A64.ContractImage use offset, info, addend
+from A64.Body use request
+from A64.Verdict use normal, short_stack
+
+-- R_AARCH64_RELATIVE has symbol index zero and type 1027. This loader
+-- specializes to relative entries and does not inspect r_info at runtime.
+pub descriptor : (offset ≡ 0x18000) × (info ≡ 1027) × (addend ≡ 0xc010)
+descriptor = (refl, refl, refl)
+
+abbrev pub static : ℕ → Bool → ℕ → Bool
+static b load a =
+    (load && (eqb a (b + 0x4000) || eqb a (b + 0x4008) || eqb a (b + 0x4010))) ||
+    eqb a (b + 0x18000) || eqb a (b + 0x1c000) || eqb a (b + 0x1c008)
+
+abbrev pub loaded : Entry → Bank
+loaded e =
+    let f = put e.stack (e.bias + 0x4000) offset in
+    let g = put f (e.bias + 0x4008) info in
+    put g (e.bias + 0x4010) addend
+
+abbrev pub layout : Entry → Entry
+layout e = record e { extra = static e.bias }
+
+abbrev pub env : Entry → Map
+env e = space (layout e)
+
+-- The declared addresses are distinct and aligned even under ASLR.
+pub ro : (e : Entry) →
+    (allowed (env e) true (e.bias + 0x4000) ≡ true) ×
+    (allowed (env e) true (e.bias + 0x4010) ≡ true) ×
+    (allowed (env e) false (e.bias + 0x4000) ≡ false) ×
+    (allowed (env e) false (e.bias + 0x4008) ≡ false) ×
+    (allowed (env e) false (e.bias + 0x4010) ≡ false)
+ro e = (grind_qf (pc_ok e, e.page), grind_qf (pc_ok e, e.page),
+        grind_qf (e.separate), grind_qf (e.separate), grind_qf (e.separate))
+
+pub rw_cells : (e : Entry) →
+    (allowed (env e) false (e.bias + 0x18000) ≡ true) ×
+    (allowed (env e) false (e.bias + 0x1c000) ≡ true) ×
+    (allowed (env e) false (e.bias + 0x1c008) ≡ true)
+rw_cells e = (grind_qf (pc_ok e, e.page), grind_qf (pc_ok e, e.page), grind_qf (pc_ok e, e.page))
+
+mod _ (e : Entry) (old_sp : ℕ) (bank : Bank) (word64 : (i : ℕ) → bank i < W)
+      (setting : bank 23 ≡ e.bias + 0x1c000) where
+  -- x0 is the top of the allocation, x1 the stack limit. The AAPCS64
+  -- callee has preserved x23, pointing to the runtime settings.
+  abbrev pub start : State
+  start = record {
+      pc = e.bias + 0xc0b4; sp = wrap old_sp; mem = loaded e; nzcv = e.flags;
+      r = put (put bank 0 e.top) 1 (e.regs 27);
+  }
+
+  abbrev at : State → ℕ → State
+  at s a = record s { pc = e.bias + a }
+
+  abbrev set_reg : State → ℕ → ℕ → ℕ → State
+  set_reg s a n value = record (at s a) { r = put s.r n value }
+
+  abbrev sbc : State
+  sbc = at start 0xc0bc
+
+  success : step (env e) start ≡ Next sbc
+  success =
+      let nonzero : eqb e.top 0 ≡ false = grind_qf (e.reserved) in
+      let to : signed_add (e.bias + 0xc0b4) 2 262144 4 ≡ e.bias + 0xc0bc = omega (pc_ok e) in
+      at_word (layout e) start 0xc0b4 (CompareZero true true 0 2) _ refl refl (omega) refl
+          (rw (nonzero, to) refl)
+
+  abbrev sc0 : State
+  sc0 = set_reg sbc 0xc0c0 9 (e.bias + 0x1c080)
+
+  settings : step (env e) sbc ≡ Next sc0
+  settings =
+      let value : wrap (e.bias + 0x1c000 + 128) ≡ e.bias + 0x1c080 = omega (pc_ok e) in
+      at_word (layout e) sbc 0xc0bc (Offset false 9 23 128) _ refl refl (omega) refl
+          (rw (setting, value, advance e 0xc0bc (omega)) refl)
+
+  abbrev sc4 : State
+  sc4 = record (at sc0 0xc0c4) { mem = put sc0.mem (e.bias + 0x1c000) (e.bias + 0x1c080) }
+
+  init_data : step (env e) sc0 ≡ Next sc4
+  init_data =
+      let addr : wrap (e.bias + 0x1c000 + 8 * 0) ≡ e.bias + 0x1c000 = omega (pc_ok e) in
+      at_word (layout e) sc0 0xc0c0 (Scaled false 9 23 0) _ refl refl (omega) refl
+          (rw (setting, addr, (rw_cells e).1, advance e 0xc0c0 (omega)) refl)
+
+  abbrev sc8 : State
+  sc8 = set_reg sc4 0xc0c8 10 0
+
+  size0 : step (env e) sc4 ≡ Next sc8
+  size0 =
+      at_word (layout e) sc4 0xc0c4 (MoveZ 10 0 1) _ refl refl (omega) refl
+          (rw (advance e 0xc0c4 (omega)) refl)
+
+  abbrev scc : State
+  scc = set_reg sc8 0xc0cc 10 0x10000000
+
+  size1 : step (env e) sc8 ≡ Next scc
+  size1 =
+      at_word (layout e) sc8 0xc0c8 (MoveK 10 4096 65536) _ refl refl (omega) refl
+          (rw (advance e 0xc0c8 (omega)) refl)
+
+  abbrev sd0 : State
+  sd0 = set_reg scc 0xc0d0 10 0x10000000
+
+  size2 : step (env e) scc ≡ Next sd0
+  size2 =
+      at_word (layout e) scc 0xc0cc (MoveK 10 0 4294967296) _ refl refl (omega) refl
+          (rw (advance e 0xc0cc (omega)) refl)
+
+  abbrev sd4 : State
+  sd4 = set_reg sd0 0xc0d4 10 0x10000000
+
+  size3 : step (env e) sd0 ≡ Next sd4
+  size3 =
+      at_word (layout e) sd0 0xc0d0 (MoveK 10 0 281474976710656) _ refl refl (omega) refl
+          (rw (advance e 0xc0d0 (omega)) refl)
+
+  abbrev sd8 : State
+  sd8 = record (at sd4 0xc0d8) { mem = put sd4.mem (e.bias + 0x1c008) 0x10000000 }
+
+  init_size : step (env e) sd4 ≡ Next sd8
+  init_size =
+      let addr : wrap (e.bias + 0x1c000 + 8 * 1) ≡ e.bias + 0x1c008 = omega (pc_ok e) in
+      at_word (layout e) sd4 0xc0d4 (Scaled false 10 23 1) _ refl refl (omega) refl
+          (rw (setting, addr, (rw_cells e).2, advance e 0xc0d4 (omega)) refl)
+
+  abbrev sdc : State
+  sdc = set_reg sd8 0xc0dc 22 (wrap old_sp)
+
+  original_sp : step (env e) sd8 ≡ Next sdc
+  original_sp =
+      let id : wrap (wrap old_sp + 0) ≡ wrap old_sp = omega in
+      at_word (layout e) sd8 0xc0d8 (Offset false 22 31 0) _ refl refl (omega) refl
+          (rw (id, advance e 0xc0d8 (omega)) refl)
+
+  abbrev se0 : State
+  se0 = record (at sdc 0xc0e0) { sp = e.top }
+
+  switch_sp : step (env e) sdc ≡ Next se0
+  switch_sp =
+      let id : wrap (e.top + 0) ≡ e.top = omega (e.lower_half) in
+      at_word (layout e) sdc 0xc0dc (Offset false 31 0 0) _ refl refl (omega) refl
+          (rw (id, advance e 0xc0dc (omega)) refl)
+
+  abbrev se4 : State
+  se4 = set_reg se0 0xc0e4 27 (e.regs 27)
+
+  limit : step (env e) se0 ≡ Next se4
+  limit =
+      at_word (layout e) se0 0xc0e0 (MoveR true 27 1) _ refl refl (omega) refl
+          (rw (advance e 0xc0e0 (omega)) refl)
+
+  abbrev se8 : State
+  se8 = set_reg se4 0xc0e8 28 0
+
+  zero_tls : step (env e) se4 ≡ Next se8
+  zero_tls =
+      at_word (layout e) se4 0xc0e4 (MoveZ 28 0 1) _ refl refl (omega) refl
+          (rw (advance e 0xc0e4 (omega)) refl)
+
+  abbrev sec : State
+  sec = set_reg se8 0xc0ec 29 0
+
+  zero_fp : step (env e) se8 ≡ Next sec
+  zero_fp =
+      at_word (layout e) se8 0xc0e8 (MoveZ 29 0 1) _ refl refl (omega) refl
+          (rw (advance e 0xc0e8 (omega)) refl)
+
+  abbrev sf0 : State
+  sf0 = set_reg sec 0xc0f0 9 e.bias
+
+  bias_page : step (env e) sec ≡ Next sf0
+  bias_page =
+      let addr : signed_add ((e.bias + 0xc0ec) / 4096 * 4096) 0x1ffff4 1048576 4096 ≡ e.bias =
+              omega (pc_ok e, e.page) in
+      at_word (layout e) sec 0xc0ec (Page 9 0x1ffff4) _ refl refl (omega) refl
+          (rw (addr, advance e 0xc0ec (omega)) refl)
+
+  abbrev sf4 : State
+  sf4 = set_reg sf0 0xc0f4 9 e.bias
+
+  bias_low : step (env e) sf0 ≡ Next sf4
+  bias_low =
+      let addr : wrap (e.bias + 0) ≡ e.bias = omega (pc_ok e) in
+      at_word (layout e) sf0 0xc0f0 (Offset false 9 9 0) _ refl refl (omega) refl
+          (rw (addr, advance e 0xc0f0 (omega)) refl)
+
+  abbrev sf8 : State
+  sf8 = set_reg sf4 0xc0f8 10 (e.bias + 0x4000)
+
+  first_page : step (env e) sf4 ≡ Next sf8
+  first_page =
+      let addr : signed_add ((e.bias + 0xc0f4) / 4096 * 4096) 0x1ffff8 1048576 4096 ≡ (e.bias + 0x4000) =
+              omega (pc_ok e, e.page) in
+      at_word (layout e) sf4 0xc0f4 (Page 10 0x1ffff8) _ refl refl (omega) refl
+          (rw (addr, advance e 0xc0f4 (omega)) refl)
+
+  abbrev sfc : State
+  sfc = set_reg sf8 0xc0fc 10 (e.bias + 0x4000)
+
+  first_low : step (env e) sf8 ≡ Next sfc
+  first_low =
+      let addr : wrap ((e.bias + 0x4000) + 0) ≡ (e.bias + 0x4000) = omega (pc_ok e) in
+      at_word (layout e) sf8 0xc0f8 (Offset false 10 10 0) _ refl refl (omega) refl
+          (rw (addr, advance e 0xc0f8 (omega)) refl)
+
+  abbrev s100 : State
+  s100 = set_reg sfc 0xc100 11 (e.bias + 0x4000)
+
+  limit_address_page : step (env e) sfc ≡ Next s100
+  limit_address_page =
+      let addr : signed_add ((e.bias + 0xc0fc) / 4096 * 4096) 0x1ffff8 1048576 4096 ≡ (e.bias + 0x4000) =
+              omega (pc_ok e, e.page) in
+      at_word (layout e) sfc 0xc0fc (Page 11 0x1ffff8) _ refl refl (omega) refl
+          (rw (addr, advance e 0xc0fc (omega)) refl)
+
+  abbrev s104 : State
+  s104 = set_reg s100 0xc104 11 (e.bias + 0x4018)
+
+  limit_address_low : step (env e) s100 ≡ Next s104
+  limit_address_low =
+      let addr : wrap ((e.bias + 0x4000) + 24) ≡ (e.bias + 0x4018) = omega (pc_ok e) in
+      at_word (layout e) s100 0xc100 (Offset false 11 11 24) _ refl refl (omega) refl
+          (rw (addr, advance e 0xc100 (omega)) refl)
+
+  -- The loop visits 0xc104 twice. On its first visit the table has one
+  -- entry left, so B.EQ must *not* take the branch to main yet.
+
+  abbrev s108 : State
+  s108 = record (at s104 0xc108) { nzcv = cmp (e.bias + 0x4000) (e.bias + 0x4018) }
+
+  test : step (env e) s104 ≡ Next s108
+  test =
+      at_word (layout e) s104 0xc104 (RegOp true true 31 10 11) _ refl refl (omega) refl
+          (rw (advance e 0xc104 (omega)) refl)
+
+  abbrev s10c : State
+  s10c = at s108 0xc10c
+
+  enter : step (env e) s108 ≡ Next s10c
+  enter =
+      let flag : holds s108.nzcv 0 ≡ false = grind_qf (pc_ok e) in
+      at_word (layout e) s108 0xc108 (Conditional 0 8) _ refl refl (omega) refl
+          (rw (flag, advance e 0xc108 (omega)) refl)
+
+  abbrev s110 : State
+  s110 = set_reg s10c 0xc110 12 offset
+
+  read_offset : step (env e) s10c ≡ Next s110
+  read_offset =
+      let addr : wrap (e.bias + 0x4000 + 8 * 0) ≡ e.bias + 0x4000 = omega (pc_ok e) in
+      let value : s10c.mem (e.bias + 0x4000) ≡ offset = grind_qf in
+      at_word (layout e) s10c 0xc10c (Scaled true 12 10 0) _ refl refl (omega) refl
+          (rw (addr, (ro e).0, value, advance e 0xc10c (omega)) refl)
+
+  abbrev s114 : State
+  s114 = set_reg s110 0xc114 13 addend
+
+  read_addend : step (env e) s110 ≡ Next s114
+  read_addend =
+      let addr : wrap (e.bias + 0x4000 + 8 * 2) ≡ e.bias + 0x4010 = omega (pc_ok e) in
+      let value : s110.mem (e.bias + 0x4010) ≡ addend = grind_qf in
+      at_word (layout e) s110 0xc110 (Scaled true 13 10 2) _ refl refl (omega) refl
+          (rw (addr, (ro e).1, value, advance e 0xc110 (omega)) refl)
+
+  abbrev s118 : State
+  s118 = set_reg s114 0xc118 12 (e.bias + 0x18000)
+
+  target : step (env e) s114 ≡ Next s118
+  target =
+      let addr : add_word H offset e.bias false ≡ e.bias + 0x18000 = omega (pc_ok e) in
+      at_word (layout e) s114 0xc114 (RegOp false false 12 12 9) _ refl refl (omega) refl
+          (rw (addr, advance e 0xc114 (omega)) refl)
+
+  abbrev s11c : State
+  s11c = set_reg s118 0xc11c 13 (e.bias + 0xc010)
+
+  pointer : step (env e) s118 ≡ Next s11c
+  pointer =
+      let addr : add_word H addend e.bias false ≡ e.bias + 0xc010 = omega (pc_ok e) in
+      at_word (layout e) s118 0xc118 (RegOp false false 13 13 9) _ refl refl (omega) refl
+          (rw (addr, advance e 0xc118 (omega)) refl)
+
+  abbrev s120 : State
+  s120 = record (at s11c 0xc120) { mem = put s11c.mem (e.bias + 0x18000) (e.bias + 0xc010) }
+
+  relocate : step (env e) s11c ≡ Next s120
+  relocate =
+      let addr : wrap (e.bias + 0x18000 + 8 * 0) ≡ e.bias + 0x18000 = omega (pc_ok e) in
+      at_word (layout e) s11c 0xc11c (Scaled false 13 12 0) _ refl refl (omega) refl
+          (rw (addr, (rw_cells e).0, advance e 0xc11c (omega)) refl)
+
+  abbrev s124 : State
+  s124 = set_reg s120 0xc124 10 (e.bias + 0x4018)
+
+  next_entry : step (env e) s120 ≡ Next s124
+  next_entry =
+      let addr : wrap (e.bias + 0x4000 + 24) ≡ e.bias + 0x4018 = omega (pc_ok e) in
+      at_word (layout e) s120 0xc120 (Offset false 10 10 24) _ refl refl (omega) refl
+          (rw (addr, advance e 0xc120 (omega)) refl)
+
+  abbrev back : State
+  back = at s124 0xc104
+
+  loop_back : step (env e) s124 ≡ Next back
+  loop_back =
+      let to : signed_add (e.bias + 0xc124) 0x3fffff8 33554432 4 ≡ e.bias + 0xc104 = omega (pc_ok e) in
+      at_word (layout e) s124 0xc124 (Direct false 0x3fffff8) _ refl refl (omega) refl
+          (rw (to) refl)
+
+  abbrev done : State
+  done = record (at back 0xc108) { nzcv = cmp (e.bias + 0x4018) (e.bias + 0x4018) }
+
+  retest : step (env e) back ≡ Next done
+  retest =
+      at_word (layout e) back 0xc104 (RegOp true true 31 10 11) _ refl refl (omega) refl
+          (rw (advance e 0xc104 (omega)) refl)
+
+  abbrev ready : State
+  ready = at done 0xc128
+
+  leave : step (env e) done ≡ Next ready
+  leave =
+      let flag : holds done.nzcv 0 ≡ true = grind_qf (pc_ok e) in
+      let to : signed_add (e.bias + 0xc108) 8 262144 4 ≡ e.bias + 0xc128 = omega (pc_ok e) in
+      at_word (layout e) done 0xc108 (Conditional 0 8) _ refl refl (omega) refl
+          (rw (flag, to) refl)
+
+  pub relocated : run (env e) 30 start ≡ Next ready
+  relocated =
+      compose (env e) 29 _ _ _ success (
+      compose (env e) 28 _ _ _ settings (
+      compose (env e) 27 _ _ _ init_data (
+      compose (env e) 26 _ _ _ size0 (
+      compose (env e) 25 _ _ _ size1 (
+      compose (env e) 24 _ _ _ size2 (
+      compose (env e) 23 _ _ _ size3 (
+      compose (env e) 22 _ _ _ init_size (
+      compose (env e) 21 _ _ _ original_sp (
+      compose (env e) 20 _ _ _ switch_sp (
+      compose (env e) 19 _ _ _ limit (
+      compose (env e) 18 _ _ _ zero_tls (
+      compose (env e) 17 _ _ _ zero_fp (
+      compose (env e) 16 _ _ _ bias_page (
+      compose (env e) 15 _ _ _ bias_low (
+      compose (env e) 14 _ _ _ first_page (
+      compose (env e) 13 _ _ _ first_low (
+      compose (env e) 12 _ _ _ limit_address_page (
+      compose (env e) 11 _ _ _ limit_address_low (
+      compose (env e) 10 _ _ _ test (
+      compose (env e) 9 _ _ _ enter (
+      compose (env e) 8 _ _ _ read_offset (
+      compose (env e) 7 _ _ _ read_addend (
+      compose (env e) 6 _ _ _ target (
+      compose (env e) 5 _ _ _ pointer (
+      compose (env e) 4 _ _ _ relocate (
+      compose (env e) 3 _ _ _ next_entry (
+      compose (env e) 2 _ _ _ loop_back (
+      compose (env e) 1 _ _ _ retest (leave)))))))))))))))))))))))))))))
+
+  pub regs : (i : ℕ) → ready.r i < W
+  regs i = grind_qf (word64 i, e.reg64 27, pc_ok e, e.lower_half)
+
+  pub stack : (i : ℕ) → ready.mem i < W
+  stack i = grind_qf (e.data64 i, pc_ok e)
+
+  abbrev pub handoff : Entry
+  handoff = record (layout e) {
+      regs = ready.r; stack = ready.mem; flags = ready.nzcv; reg64 = regs; data64 = stack;
+      reserved = e.reserved; separate = e.separate;
+  }
+
+  pub normal_path : Fits e → run (env e) 46 start ≡ Svc 0 (request handoff)
+  normal_path fits = chain (env e) 30 16 _ _ _ relocated (normal handoff fits)
+
+  pub short_path : Tight e → run (env e) 38 start ≡ Brk 0 (overflow handoff)
+  short_path tight = chain (env e) 30 8 _ _ _ relocated (short_stack handoff tight)
+
+  -- Separate the actual managed stack from the statics and verify that
+  -- relocation survives the call. Also frame all unrelated memory.
+  abbrev pub Exit : Type 0
+  Exit = (s : State) × (run (env e) 46 start ≡ Svc 0 s) ×
+      (s.pc ≡ e.bias + 0xc134) × (s.r 8 ≡ 94) × (s.r 0 ≡ 7) ×
+      (s.sp ≡ e.top) × (s.r 18 ≡ bank 18) × (s.r 22 ≡ wrap old_sp) ×
+      (s.r 27 ≡ e.regs 27) ×
+      (s.mem (e.bias + offset) ≡ e.bias + addend) ×
+      (s.mem (e.bias + 0x1c000) ≡ e.bias + 0x1c080) ×
+      (s.mem (e.bias + 0x1c008) ≡ 0x10000000) ×
+      ((a : ℕ) → a ≢ e.bias + 0x18000 → a ≢ e.bias + 0x1c000 → a ≢ e.bias + 0x1c008 →
+          a ≢ e.top - 8 → a ≢ e.top - 16 → a ≢ e.top - 40 → s.mem a ≡ loaded e a)
+
+  pub exit7 : Fits e → e.bias + 0x1c010 ≤ e.regs 27 → Exit
+  exit7 fits apart =
+      (request handoff, normal_path fits, refl, refl, refl, refl, refl, refl, refl,
+       grind_qf (e.separate, e.reserved), grind_qf (e.reserved), grind_qf (e.reserved),
+       λ a b c d f g h. grind_qf)
+
+-- A null result from __a64_start branches around all writes and main.
+pub null_stack : (e : Entry) (s : State) → s.pc ≡ e.bias + 0xc0b4 → s.r 0 ≡ 0 →
+    run (space e) 3 s ≡ Brk 0 (record s { pc = e.bias + 0xc540 })
+null_stack e s pc zero =
+    let u = record s { pc = e.bias + 0xc0b8 } in
+    let t = record s { pc = e.bias + 0xc540 } in
+    let fail : step (space e) s ≡ Next u =
+            at_word e s 0xc0b4 (CompareZero true true 0 2) _ pc refl (omega) refl
+                (rw (zero, pc, advance e 0xc0b4 (omega)) refl) in
+    let to : signed_add (e.bias + 0xc0b8) 0x122 33554432 4 ≡ e.bias + 0xc540 = omega (pc_ok e) in
+    let jump : step (space e) u ≡ Next t =
+            at_word e u 0xc0b8 (Direct false 0x122) _ refl refl (omega) refl (rw to refl) in
+    let halt : step (space e) t ≡ Brk 0 t =
+            at_word e t 0xc540 (Breakpoint 0) _ refl refl (omega) refl refl in
+    compose (space e) 2 _ _ _ fail (compose (space e) 1 _ _ _ jump halt)

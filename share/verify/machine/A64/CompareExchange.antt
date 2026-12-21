@@ -1,0 +1,149 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- 0x12590: LDAXR X16,[X3] / CMP X16,X6,UXTX / B.NE / STLXR W15,X0,[X3]
+--          CBNZ W15,0x12590 / CLREX. Analyze a single attempt without
+-- assuming equality, success of the comparison, or progress under contention.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌%◌, ◌<◌
+from native.Bool use eqb, leb, ltb
+from std.Bool use true, false, ◌&&◌
+from std.Logic use ◌≢◌
+from std.Path use refl, ◌≡◌
+from A64.Word use W, wrap, signed_add
+from A64.Flags use cmp, holds
+from A64.Decode use decode
+from A64.Machine use State, Map, allowed, put
+from A64.Frame use Entry, area, pc_ok, advance
+from A64.WideImage use image
+from A64.Monitor use Event, Go
+from A64.Sdk use step, run, dispatch, compose
+
+abbrev pub env : Entry → Map
+env = area image
+
+at : (e : Entry) (s : State) (mark a word : ℕ) (out : Event) →
+    s.pc ≡ e.bias + a → a % 4 ≡ 0 → a < 0x18000 →
+    image a ≡ word → word < 4294967296 →
+    dispatch (env e) s mark word (decode word) ≡ out → step (env e) s mark ≡ out
+at e s mark a word out pc align hi inst small exec =
+    let ok : eqb (s.pc % 4) 0 && leb e.bias s.pc && leb (s.pc + 4) W ≡ true =
+            grind_qf (pc_ok e, e.page) in
+    let addr : s.pc - e.bias ≡ a = omega in
+    let good : ltb word 4294967296 ≡ true = grind_qf only (small) in
+    let valid : eqb (s.pc % 4) 0 && leb e.bias s.pc && leb (s.pc + 4) W &&
+            ltb word 4294967296 ≡ true = rw (ok, good) refl in
+    rw (addr, inst, valid) exec
+
+mod _ (e : Entry) (s : State) (pc : s.pc ≡ e.bias + 0x12590)
+      (readable : allowed (env e) true (s.r 3) ≡ true)
+      (bounded : s.mem (s.r 3) < W) (expected : s.r 6 < W) where
+  abbrev addr : ℕ
+  addr = s.r 3
+
+  abbrev old : ℕ
+  old = s.mem addr
+
+  abbrev s94 : State
+  s94 = record s { pc = e.bias + 0x12594; r = put s.r 16 old }
+
+  acquire : step (env e) s W ≡ Go s94 addr
+  acquire =
+      let next : wrap (s.pc + 4) ≡ e.bias + 0x12594 = omega (pc_ok e) in
+      at e s W 0x12590 0xc85ffc70 _ pc refl (omega) refl (omega) (rw (readable, next) refl)
+
+  abbrev s98 : State
+  s98 = record s94 { pc = e.bias + 0x12598; nzcv = cmp old (s.r 6) }
+
+  compare : step (env e) s94 addr ≡ Go s98 addr
+  compare =
+      at e s94 addr 0x12594 0xeb26621f _ refl refl (omega) refl (omega)
+          (rw (advance e 0x12594 (omega)) refl)
+
+  abbrev skip : State
+  skip = record s98 { pc = e.bias + 0x125a4 }
+
+  mismatch : old ≢ s.r 6 → step (env e) s98 addr ≡ Go skip addr
+  mismatch ne =
+      let take : holds s98.nzcv 1 ≡ true = grind_qf only (ne, bounded, expected) in
+      let to : signed_add (e.bias + 0x12598) 3 262144 4 ≡ e.bias + 0x125a4 = omega (pc_ok e) in
+      at e s98 addr 0x12598 0x54000061 _ refl refl (omega) refl (omega) (rw (take, to) refl)
+
+  abbrev store : State
+  store = record s98 { pc = e.bias + 0x1259c }
+
+  equal : old ≡ s.r 6 → step (env e) s98 addr ≡ Go store addr
+  equal same =
+      let fall : holds s98.nzcv 1 ≡ false = grind_qf only (same, bounded, expected) in
+      at e s98 addr 0x12598 0x54000061 _ refl refl (omega) refl (omega)
+          (rw (fall, advance e 0x12598 (omega)) refl)
+
+  clear : (u : State) (mark : ℕ) → u.pc ≡ e.bias + 0x125a4 →
+      step (env e) u mark ≡ Go (record u { pc = e.bias + 0x125a8 }) W
+  clear u mark pos =
+      let next : wrap (u.pc + 4) ≡ e.bias + 0x125a8 = omega (pc_ok e) in
+      at e u mark 0x125a4 0xd5033f5f _ pos refl (omega) refl (omega) (rw next refl)
+
+  pub different : old ≢ s.r 6 →
+      (u : State) × (run (env e) 4 (Go s W) ≡ Go u W) ×
+      (u.pc ≡ e.bias + 0x125a8) × (u.mem ≡ s.mem) × (u.r 16 ≡ old) ×
+      ((i : ℕ) → i ≢ 16 → u.r i ≡ s.r i)
+  different ne =
+      (record skip { pc = e.bias + 0x125a8 },
+       compose (env e) 3 _ _ _ _ acquire (compose (env e) 2 _ _ _ _ compare (
+       compose (env e) 1 _ _ _ _ (mismatch ne) (clear skip addr refl))),
+       refl, refl, refl, λ i h. grind_qf only (h))
+
+  abbrev wrote : State
+  wrote = record store {
+      pc = e.bias + 0x125a0;
+      r = put store.r 15 0;
+      mem = put s.mem addr (s.r 0);
+  }
+
+  write_ok : allowed (env e) false addr ≡ true →
+      step (env e) store addr ≡ Go wrote W
+  write_ok writable =
+      let match_addr : eqb addr addr ≡ true = grind_qf in
+      at e store addr 0x1259c 0xc80ffc60 _ refl refl (omega) refl (omega)
+          (rw (match_addr, writable, advance e 0x1259c (omega)) refl)
+
+  abbrev after : State
+  after = record wrote { pc = e.bias + 0x125a4 }
+
+  passed : step (env e) wrote W ≡ Go after W
+  passed =
+      at e wrote W 0x125a0 0x35ffff8f _ refl refl (omega) refl (omega)
+          (rw (advance e 0x125a0 (omega)) refl)
+
+  pub exchange : old ≡ s.r 6 → allowed (env e) false addr ≡ true →
+      (u : State) × (run (env e) 6 (Go s W) ≡ Go u W) ×
+      (u.pc ≡ e.bias + 0x125a8) × (u.mem addr ≡ s.r 0) ×
+      ((b : ℕ) → b ≢ addr → u.mem b ≡ s.mem b) ×
+      (u.r 16 ≡ old) × (u.r 15 ≡ 0) × ((i : ℕ) → i ≢ 16 → i ≢ 15 → u.r i ≡ s.r i)
+  exchange same writable =
+      (record after { pc = e.bias + 0x125a8 },
+       compose (env e) 5 _ _ _ _ acquire (compose (env e) 4 _ _ _ _ compare (
+       compose (env e) 3 _ _ _ _ (equal same) (compose (env e) 2 _ _ _ _ (write_ok writable) (
+       compose (env e) 1 _ _ _ _ passed (clear after W refl))))),
+       refl, grind_qf, λ b h. grind_qf only (h), refl, refl, λ i x y. grind_qf only (x, y))
+
+  -- Model an interrupted attempt by clearing only the reservation after
+  -- the comparison. STLXR reports failure and CBNZ retries the LDAXR.
+  abbrev failed : State
+  failed = record store { pc = e.bias + 0x125a0; r = put store.r 15 1 }
+
+  lost : step (env e) store W ≡ Go failed W
+  lost =
+      let diff : eqb W addr ≡ false = grind_qf only (readable) in
+      at e store W 0x1259c 0xc80ffc60 _ refl refl (omega) refl (omega)
+          (rw (diff, advance e 0x1259c (omega)) refl)
+
+  pub retry : old ≡ s.r 6 →
+      (run (env e) 3 (Go s W) ≡ Go store addr) ×
+      (u : State) × (run (env e) 2 (Go store W) ≡ Go u W) ×
+      (u.pc ≡ e.bias + 0x12590) × (u.mem ≡ s.mem) × (u.r 15 ≡ 1)
+  retry same =
+      let again = record failed { pc = e.bias + 0x12590 } in
+      let to : signed_add (e.bias + 0x125a0) 0x7fffc 262144 4 ≡ e.bias + 0x12590 = omega (pc_ok e) in
+      let jump : step (env e) failed W ≡ Go again W =
+              at e failed W 0x125a0 0x35ffff8f _ refl refl (omega) refl (omega) (rw to refl) in
+      (compose (env e) 2 _ _ _ _ acquire (compose (env e) 1 _ _ _ _ compare (equal same)), again,
+       compose (env e) 1 _ _ _ _ lost jump, refl, refl, refl)

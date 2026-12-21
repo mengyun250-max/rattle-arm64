@@ -1,0 +1,84 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The 64-bit logical-immediate mask (DecodeBitMasks, immediate=true).
+-- Each valid element is a nonempty, nonfull run of ones rotated right,
+-- replicated to fill X. The top immr bits are ignored for small elements.
+from Prim.Native.Nat use ℕ, ◌^◌, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌
+from native.Bool use leb, ltb, eqb
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.Path use refl, ◌≡◌
+from A64.Word use W, wrap
+
+-- The high bit of N:NOT(imms) identifies the element width. Below
+-- two there is no legal element, checked explicitly in valid.
+abbrev pub combined : ℕ → ℕ
+combined f = f / 4096 % 2 * 64 + (63 - f % 64)
+
+abbrev pub width : ℕ → ℕ
+width f =
+    let top = combined f in
+    cond (leb 64 top) 64 (cond (leb 32 top) 32 (cond (leb 16 top) 16
+        (cond (leb 8 top) 8 (cond (leb 4 top) 4 2))))
+
+abbrev pub ones : ℕ → ℕ
+ones f = f % 64 % width f + 1
+
+abbrev pub rotation : ℕ → ℕ
+rotation f = f / 64 % 64 % width f
+
+abbrev pub valid : ℕ → Bool
+valid f = ltb f 8192 && leb 2 (combined f) && ltb (ones f) (width f)
+
+abbrev pub expand : ℕ → ℕ → ℕ → ℕ
+expand e n r =
+    let unit = 2 ^ e in
+    let mask = 2 ^ n - 1 in
+    let rotated = mask / (2 ^ r) + (mask % (2 ^ r)) * (2 ^ (e - r)) in
+    wrap (rotated * ((W - 1) / (unit - 1)))
+
+abbrev pub value : ℕ → ℕ
+value f = expand (width f) (ones f) (rotation f)
+
+pub bounded : (f : ℕ) → value f < W
+bounded f = omega
+
+-- The prefix occupies the high part of imms, except at 64 where the
+-- single N bit is set. The caller passes the run length, not imms.
+abbrev pub field : ℕ → ℕ → ℕ → ℕ
+field e n r = cond (eqb e 64) 4096 (64 - 2 * e) + 64 * r + (n - 1)
+
+abbrev pub Fields : ℕ → ℕ → ℕ → Type 0
+Fields e n r =
+    let f = field e n r in
+    (f < 8192) × (valid f ≡ true) × (width f ≡ e) × (ones f ≡ n) × (rotation f ≡ r % e)
+
+pub bits2 : (n r : ℕ) → 0 < n → n < 2 → r < 64 → Fields 2 n r
+bits2 n r pos small rot = (omega, grind_qf, grind_qf, grind_qf, grind_qf)
+
+pub bits4 : (n r : ℕ) → 0 < n → n < 4 → r < 64 → Fields 4 n r
+bits4 n r pos small rot = (omega, grind_qf, grind_qf, grind_qf, grind_qf)
+
+pub bits8 : (n r : ℕ) → 0 < n → n < 8 → r < 64 → Fields 8 n r
+bits8 n r pos small rot = (omega, grind_qf, grind_qf, grind_qf, grind_qf)
+
+pub bits16 : (n r : ℕ) → 0 < n → n < 16 → r < 64 → Fields 16 n r
+bits16 n r pos small rot = (omega, grind_qf, grind_qf, grind_qf, grind_qf)
+
+pub bits32 : (n r : ℕ) → 0 < n → n < 32 → r < 64 → Fields 32 n r
+bits32 n r pos small rot = (omega, grind_qf, grind_qf, grind_qf, grind_qf)
+
+pub bits64 : (n r : ℕ) → 0 < n → n < 64 → r < 64 → Fields 64 n r
+bits64 n r pos small rot = (omega, grind_qf, grind_qf, grind_qf, grind_qf)
+
+
+pub round_trip : (e n r : ℕ) → Fields e n r →
+    value (field e n r) ≡ expand e n (r % e)
+round_trip e n r ok = rw (ok.3, ok.4, ok.2) refl
+
+-- Exactly the eight reserved imms:N combinations, independent of immr.
+pub reserved : (f : ℕ) → f < 8192 →
+    valid f ≡ cond (eqb (f / 4096) 1) (ltb (f % 64) 63)
+        (cond (ltb (f % 64) 32) (ltb (f % 64) 31)
+        (cond (ltb (f % 64) 48) (ltb (f % 64) 47)
+        (cond (ltb (f % 64) 56) (ltb (f % 64) 55)
+        (cond (ltb (f % 64) 60) (ltb (f % 64) 59) (eqb (f % 64) 60)))))
+reserved f small = grind_qf

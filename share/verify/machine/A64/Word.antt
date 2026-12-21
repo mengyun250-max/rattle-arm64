@@ -1,0 +1,43 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from native.Bool use ltb
+from std.Bool use cond
+from std.Path use ◌≡◌
+
+-- The ISA reads four consecutive instruction bytes in little-endian order.
+abbrev pub W : ℕ
+W = 18446744073709551616
+
+abbrev pub H : ℕ
+H = 9223372036854775808
+
+abbrev pub wrap : ℕ → ℕ
+wrap n = n % W
+
+abbrev pub bytes : ℕ → ℕ → ℕ → ℕ → ℕ
+bytes a b c d = a + 256 * (b + 256 * (c + 256 * d))
+
+abbrev pub little : ℕ → ℕ
+little w = bytes (w % 256) (w / 256 % 256) (w / 65536 % 256) (w / 16777216 % 256)
+
+pub fetch32 : (w : ℕ) → w < 4294967296 → little w ≡ w
+fetch32 w ok = omega
+
+pub bytes_bounded : (a b c d : ℕ) → a < 256 → b < 256 → c < 256 → d < 256 →
+    bytes a b c d < 4294967296
+bytes_bounded a b c d ha hb hc hd = omega
+
+-- The sign bit is half of the modulus, unit is the byte stride.
+-- Evaluate with unbounded naturals, then apply A64 modular address arithmetic.
+abbrev pub signed_add : ℕ → ℕ → ℕ → ℕ → ℕ
+signed_add base field half unit =
+    wrap (base + unit * field + W - cond (ltb field half) 0 (unit * (half + half)))
+
+pub add_small : (x : ℕ) → x < W → wrap x ≡ x
+add_small x ok = omega
+
+pub plus_zero : (x : ℕ) → x < W → wrap (x + 0) ≡ x
+plus_zero x ok = omega
+
+pub wrap_sub : (x d : ℕ) → x < W → d ≤ x → wrap (x + W - d) ≡ x - d
+wrap_sub x d hi lo = omega

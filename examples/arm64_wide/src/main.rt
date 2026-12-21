@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: Apache-2.0
+#![dialect(Rust)]
+
+pub fn plus(x: u128, y: u128) -> u128 { x.wrapping_add(y) }
+pub fn minus(x: u128, y: u128) -> u128 { x.wrapping_sub(y) }
+
+fn main() -> u8 {
+    let x = 0xffffffffffffffffu128;
+    if plus(x, 1) != (1u128 << 64) { return 1; }
+    if minus(1u128 << 64, 1) != x { return 2; }
+    7
+}

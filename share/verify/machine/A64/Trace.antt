@@ -1,0 +1,102 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- A closed execution of the linked contract PIE, including the allocator.
+-- Script specifies argv = ["/app"], envp = [] and the six kernel replies.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
+from std.Bool use false
+from std.Path use refl, ◌≡◌
+from A64.Word use W
+from A64.Machine use Map, State, Result, Bank, Svc, Brk, run
+from A64.ContractImage use offset, addend, file, length
+from A64.Script use Program, bias, sp, Started, after_guard, begin, ram, mapped, captured,
+    reply, s1, s2, s3, s4, s5, s6, Mmap
+
+abbrev pub program : Program
+program = record { file = file; length = length; rw_bytes = 16; embedded = λ _. false }
+
+abbrev pub initial : State
+initial = begin program
+
+abbrev pub initial_memory : Bank
+initial_memory = ram program
+
+abbrev pub memory_to : ℕ → ℕ → Map
+memory_to = mapped program
+
+abbrev pub memory : ℕ → Map
+memory = memory_to 0x30820000
+
+pub startup : Started program
+startup = (
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl),
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl),
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl),
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl,
+     refl, refl, refl, refl, refl, refl, refl, refl),
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl),
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl))
+
+abbrev seven : Result
+seven = run (memory 6) 57 (after_guard program)
+
+abbrev final : State
+final = captured seven
+
+pub exit_group : (seven ≡ Svc 0 final) × (final.pc ≡ bias + 0xc134) ×
+    (final.r 8 ≡ 94) × (final.r 0 ≡ 7) × (final.r 6 ≡ 7) ×
+    (final.sp ≡ 0x3081d000) × (final.r 27 ≡ 0x3001d000) ×
+    (final.r 18 ≡ 0x12345678) × (final.r 22 ≡ sp - 96) ×
+    (final.mem (bias + offset) ≡ bias + addend) ×
+    (final.mem (bias + 0x1c000) ≡ bias + 0x1c080) ×
+    (final.mem (bias + 0x1c008) ≡ 0x10000000)
+exit_group = (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl)
+
+-- The type includes all syscall arguments, no event or result is skipped.
+pub from_entry : Started program ×
+    (seven ≡ Svc 0 final) × (final.r 8 ≡ 94) × (final.r 0 ≡ 7) ×
+    (50 + 14 + 52 + 67 + 13 + 11 + 57 ≡ 264)
+from_entry = (startup, exit_group.0, exit_group.2, exit_group.3, refl)
+
+-- Selected error returns at the same boundaries. The failure runs share
+-- the previously checked prefixes. None merely checks a non-success exit.
+abbrev pub failed : Result → State
+failed (Brk k s) = s
+failed _ = initial
+
+abbrev pub Stops : Result → Type 0
+Stops r =
+    let t = failed r in
+    (r ≡ Brk 0 t) × (t.pc ≡ bias + 0xc540) × (t.r 0 ≡ 0) × (t.r 1 ≡ 0) ×
+    (t.sp ≡ sp - 96) × (t.r 18 ≡ 0x12345678) × (t.mem (bias + offset) ≡ 0)
+
+pub no_exit_stack : Stops (run (memory 1) 11 (reply (s2 program) (W - 12)))
+no_exit_stack = (refl, refl, refl, refl, refl, refl, refl)
+
+pub no_arguments : Stops (run (memory 2) 10 (reply (s3 program) (W - 12)))
+no_arguments = (refl, refl, refl, refl, refl, refl, refl)
+
+pub no_sigaction : Stops (run (memory 3) 8 (reply (s4 program) (W - 1)))
+no_sigaction = (refl, refl, refl, refl, refl, refl, refl)
+
+pub no_stack : Stops (run (memory 4) 15 (reply (s5 program) (W - 12)))
+no_stack = (refl, refl, refl, refl, refl, refl, refl)
+
+abbrev unmap : Result
+unmap = run (memory 5) 10 (reply (s6 program) (W - 13))
+
+abbrev cleanup : State
+cleanup = captured unmap
+
+pub no_protection : (unmap ≡ Svc 0 cleanup) ×
+    (cleanup.pc ≡ bias + 0xc508) × (cleanup.r 8 ≡ 215) ×
+    (cleanup.r 0 ≡ 0x30000000) × (cleanup.r 1 ≡ 0x81d000) ×
+    Stops (run (memory 4) 13 (reply cleanup 0))
+no_protection = (refl, refl, refl, refl, refl, (refl, refl, refl, refl, refl, refl, refl))
+
+-- prlimit64 may fail. The checked-in program then chooses its 8 MiB
+-- fallback and continues to the first mmap with exactly that setting.
+abbrev fallback : Result
+fallback = run (memory 1) 14 (reply (s1 program) (W - 1))
+
+pub no_limit : Mmap fallback 0xc1e4 16384 ×
+    ((captured fallback).mem (bias + 0x1c010) ≡ 0x800000)
+no_limit = ((refl, refl, refl, refl, refl, refl, refl, refl, refl, refl), refl)

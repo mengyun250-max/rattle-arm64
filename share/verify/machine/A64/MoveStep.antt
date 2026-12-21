@@ -1,0 +1,54 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Every word is obtained through data.rt::move_wide's masked fields.
+-- An initial MOVZ/MOVN is a halfword replacement in an implicit zero or
+-- all-ones register, regardless of the actual old register contents.
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌*◌, ◌^◌, ◌-◌
+from std.Bool use Bool, true, false, cond
+from std.Path use ap, refl, ◌≡◌, ◌∙◌
+from A64.Word use W, little
+from A64.Machine use Map, State, Next, execute, assign, read
+from A64.Decode use decode
+from A64.Relocation use keep
+from A64.MoveWide use raw, decode_n, movn, movz, movk
+from A64.Immediate use decode_z, decode_k
+
+abbrev pub place : ℕ → ℕ
+place j = 2 ^ (16 * j)
+
+abbrev pub base : Bool → ℕ
+base b = cond b (W - 1) 0
+
+abbrev pub move : Bool → Bool → ℕ → ℕ → ℕ → ℕ
+move b empty d i j =
+    little (cond empty
+        (cond b (raw 0 d (65535 - i) j) (raw 0x40000000 d i j))
+        (raw 0x60000000 d i j))
+
+pub zero_lane : (j i : ℕ) → j < 4 → i < 65536 →
+    i * place j ≡ keep 0 i (place j)
+zero_lane zero i hj hi = omega
+zero_lane (suc zero) i hj hi = omega
+zero_lane (suc (suc zero)) i hj hi = omega
+zero_lane (suc (suc (suc zero))) i hj hi = omega
+zero_lane (suc (suc (suc (suc k)))) i hj hi = omega
+
+pub ones_lane : (j i : ℕ) → j < 4 → i < 65536 →
+    W - 1 - (65535 - i) * place j ≡ keep (W - 1) i (place j)
+ones_lane zero i hj hi = omega
+ones_lane (suc zero) i hj hi = omega
+ones_lane (suc (suc zero)) i hj hi = omega
+ones_lane (suc (suc (suc zero))) i hj hi = omega
+ones_lane (suc (suc (suc (suc k)))) i hj hi = omega
+
+
+pub execute_move : (m : Map) (s : State) (b empty : Bool) (d i j : ℕ) →
+    d < 31 → i < 65536 → j < 4 →
+    execute m s (decode (move b empty d i j)) ≡
+    Next (assign s d (keep (cond empty (base b) (read s.r d)) i (place j)))
+execute_move m s false true d i j hd hi hj =
+    rw (movz d i j (omega) hi hj, decode_z d i j (omega) hi hj, zero_lane j i hj hi) refl
+execute_move m s true true d i j hd hi hj =
+    let n = 65535 - i in
+    rw (movn d n j (omega) (omega) hj, decode_n d n j (omega) (omega) hj, ones_lane j i hj hi) refl
+execute_move m s b false d i j hd hi hj =
+    rw (movk d i j (omega) hi hj, decode_k d i j (omega) hi hj) refl

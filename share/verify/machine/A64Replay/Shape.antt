@@ -1,0 +1,27 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+-- The structural check from Rattle.mir.specs.Internal.Sound through
+-- "accepts", separated from the serialization contracts so no backend
+-- fixture or std implementation is required at translation time.
+from Prim.Native.Nat use ℕ, suc, zero
+from std.Bool use Bool, false
+from native.List use length
+from Rattle.mir.specs.Internal.Parser use Bytes
+from Rattle.mir.specs.Internal.Shape use Kind, Shape, Test, accepts_all
+use Rattle.mir.specs.Internal.Shapes
+
+abbrev pub element_of : Kind → Shape
+element_of Kind.statements = Shapes.statement
+element_of Kind.constants = Shapes.constant
+
+abbrev pub sound_within : (depth : ℕ) → Test
+sound_within zero _ _ = false
+sound_within (suc depth) kind packed =
+    accepts_all (element_of kind) (λ kind inner. sound_within depth kind inner) packed
+
+-- Each element is accepted, at every depth.
+abbrev pub is_sound : Test
+is_sound kind packed = sound_within (suc (length packed.bytes)) kind packed
+
+abbrev pub accepts : Shape → Bytes → Bool
+accepts shape = shape.accepts is_sound

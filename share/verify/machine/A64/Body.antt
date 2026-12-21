@@ -1,0 +1,113 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The taken path through main and the three linked instructions after RET.
+from Prim.Native.Nat use ◌%◌, ◌+◌, ◌-◌, ◌*◌
+from std.Bool use true, false
+from std.Path use refl, ◌≡◌
+from A64.Word use wrap, signed_add
+from A64.Decode use Offset, MoveZ, Unscaled, PairSP, Return, MaskByte, Supervisor
+from A64.Machine use Bank, State, Next, Svc, step, cell, put
+from A64.Literal use Form, original, decoded
+from A64.Frame use Entry, space, advance, at_pc, fixed, layout, Fits, allowed, saved, link_slot,
+    frame_ok, link_ok
+
+abbrev pub body : Entry → State
+body e = record (allowed e) { pc = e.bias + 0xc02c; sp = e.top - 96 }
+
+pub reserve : (f : Form) (e : Entry) → step (layout f e) (allowed e) ≡ Next (body e)
+reserve f e =
+    let addr : wrap (e.top - 96 + 0) ≡ e.top - 96 = omega e.lower_half in
+    fixed f e (allowed e) 0xc028 (Offset false 31 6 0) _ refl refl (omega) refl refl
+        (rw (addr, advance e 0xc028 (omega)) refl)
+
+abbrev pub materialized : Form → Entry → State
+materialized f e = record (body e) { pc = e.bias + 0xc030; r = put (body e).r 6 f.n }
+
+pub value : (f : Form) (e : Entry) → step (layout f e) (body e) ≡ Next (materialized f e)
+value f e = at_pc f.code e (body e) 0xc02c (MoveZ 6 f.n 1) _ refl refl (omega) (decoded f)
+    (let scale : f.n * 1 ≡ f.n = omega in rw (scale, advance e 0xc02c (omega)) refl)
+
+-- The slot is addressed at FP - 24, using a signed nine-bit byte offset.
+pub slot : (e : Entry) → signed_add (e.top - 16) 488 256 1 ≡ e.top - 40
+slot e = omega (e.lower_half, e.reserved, e.separate)
+
+pub slot_ok : (e : Entry) → Fits e → cell (space e) (e.top - 40) ≡ true
+slot_ok e safe = grind_qf (e.aligned, e.separate, e.lower_half)
+
+abbrev pub written : Form → Entry → Bank
+written f e = put (saved e) (e.top - 40) f.n
+
+abbrev pub stored : Form → Entry → State
+stored f e = record (materialized f e) { pc = e.bias + 0xc034; mem = written f e }
+
+pub store : (f : Form) (e : Entry) → Fits e → step (layout f e) (materialized f e) ≡ Next (stored f e)
+store f e safe = fixed f e (materialized f e) 0xc030 (Unscaled false 6 29 488) _ refl refl (omega) refl refl
+    (rw (slot e, slot_ok e safe, advance e 0xc030 (omega)) refl)
+
+-- No assumption on previous stack contents. Prove non-aliasing with both
+-- saved words and read back the new value through actual memory operations.
+pub read_value : (f : Form) (e : Entry) → written f e (e.top - 40) ≡ f.n
+read_value f e = grind_qf
+
+pub read_frame : (f : Form) (e : Entry) → written f e (e.top - 16) ≡ e.regs 29
+read_frame f e = grind_qf (e.separate, e.reserved)
+
+pub read_link : (f : Form) (e : Entry) → written f e (e.top - 8) ≡ e.bias + 0xc12c
+read_link f e = grind_qf (e.separate, e.reserved)
+
+abbrev pub loaded : Form → Entry → State
+loaded f e = record (stored f e) { pc = e.bias + 0xc038; r = put (stored f e).r 6 f.n }
+
+pub load : (f : Form) (e : Entry) → Fits e → step (layout f e) (stored f e) ≡ Next (loaded f e)
+load f e safe = fixed f e (stored f e) 0xc034 (Unscaled true 6 29 488) _ refl refl (omega) refl refl
+    (rw (slot e, slot_ok e safe, read_value f e, advance e 0xc034 (omega)) refl)
+
+abbrev pub closing : Form → Entry → State
+closing f e = record (loaded f e) { pc = e.bias + 0xc03c; sp = e.top - 16 }
+
+pub release : (f : Form) (e : Entry) → step (layout f e) (loaded f e) ≡ Next (closing f e)
+release f e =
+    let sp : wrap (e.top - 16 + 0) ≡ e.top - 16 = omega e.lower_half in
+    fixed f e (loaded f e) 0xc038 (Offset false 31 29 0) _ refl refl (omega) refl refl
+        (rw (sp, advance e 0xc038 (omega)) refl)
+
+abbrev pub restored : Form → Entry → State
+restored f e = record (closing f e) {
+    pc = e.bias + 0xc040;
+    sp = e.top;
+    r = put (put (closing f e).r 29 (e.regs 29)) 30 (e.bias + 0xc12c);
+}
+
+pub pop : (f : Form) (e : Entry) → step (layout f e) (closing f e) ≡ Next (restored f e)
+pop f e =
+    let top : signed_add (e.top - 16) 2 64 8 ≡ e.top = omega (e.reserved, e.lower_half) in
+    let align : (e.top - 16) % 16 ≡ 0 = omega (e.aligned, e.reserved) in
+    fixed f e (closing f e) 0xc03c (PairSP true 29 30 2) _ refl refl (omega) refl refl
+        (rw (link_slot e, align, frame_ok e, link_ok e, read_frame f e, read_link f e, top,
+             advance e 0xc03c (omega)) refl)
+
+abbrev pub returned : Form → Entry → State
+returned f e = record (restored f e) { pc = e.bias + 0xc12c }
+
+pub ret : (f : Form) (e : Entry) → step (layout f e) (restored f e) ≡ Next (returned f e)
+ret f e = fixed f e (restored f e) 0xc040 (Return 30) _ refl refl (omega) refl refl refl
+
+abbrev pub masked : Form → Entry → State
+masked f e = record (returned f e) { pc = e.bias + 0xc130; r = put (returned f e).r 0 f.n }
+
+pub mask : (f : Form) (e : Entry) → step (layout f e) (returned f e) ≡ Next (masked f e)
+mask f e = fixed f e (returned f e) 0xc12c (MaskByte 0 6) _ refl refl (omega) refl refl
+    (let small : f.n % 256 ≡ f.n = omega f.fits in rw (small, advance e 0xc12c (omega)) refl)
+
+abbrev pub outcome : Form → Entry → State
+outcome f e = record (masked f e) { pc = e.bias + 0xc134; r = put (masked f e).r 8 94 }
+
+pub syscall : (f : Form) (e : Entry) → step (layout f e) (masked f e) ≡ Next (outcome f e)
+syscall f e = fixed f e (masked f e) 0xc130 (MoveZ 8 94 1) _ refl refl (omega) refl refl
+    (rw (advance e 0xc130 (omega)) refl)
+
+pub trap : (f : Form) (e : Entry) → step (layout f e) (outcome f e) ≡ Svc 0 (outcome f e)
+trap f e = fixed f e (outcome f e) 0xc134 (Supervisor 0) _ refl refl (omega) refl refl refl
+
+
+abbrev pub request : Entry → State
+request = outcome original

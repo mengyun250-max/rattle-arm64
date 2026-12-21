@@ -1,0 +1,137 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Including the guard inside __a64_start, the argc rejection route is
+-- closed from the ELF entry all the way to the trap, without a kernel call.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.Bool use leb
+from std.Bool use false, true, cond
+from std.Path use refl, ◌≡◌
+from A64.Word use signed_add
+from A64.Flags use Flags, cmp, holds
+from A64.Decode use MoveZ, RegOp, CondCmp, Conditional, MoveR, Return
+from A64.Machine use State, Next, Brk, put, run, step, compose, chain
+from A64.Frame use Entry, at_word, advance, pc_ok
+from A64.Process use Initial, window, env, entry, called, to_helper
+from A64.Startup use null_stack
+
+abbrev pub maximum : ℕ
+maximum = 268435456
+
+abbrev fallback : Flags
+fallback = record { n = false; z = false; c = true; v = false }
+
+mod _ (p : Initial) where
+  abbrev e : Entry
+  e = window p
+
+  abbrev count : ℕ
+  count = p.mem p.sp
+
+  abbrev at : State → ℕ → State
+  at s a = record s { pc = p.bias + a }
+
+  abbrev set_reg : State → ℕ → ℕ → ℕ → State
+  set_reg s a n value = record (at s a) { r = put s.r n value }
+
+  abbrev pub accepted : Type 0
+  accepted = count ≤ maximum
+
+  abbrev pub excessive : Type 0
+  excessive = maximum < count
+
+  abbrev s144 : State
+  s144 = set_reg (called p) 0xc144 8 maximum
+
+  maximum_argc : step (env p) (called p) ≡ Next s144
+  maximum_argc =
+      at_word e (called p) 0xc140 (MoveZ 8 4096 65536) _ refl refl (omega) refl
+          (rw (advance e 0xc140 (omega)) refl)
+
+  abbrev s148 : State
+  s148 = record (at s144 0xc148) { nzcv = cmp count maximum }
+
+  compare_argc : step (env p) s144 ≡ Next s148
+  compare_argc =
+      at_word e s144 0xc144 (RegOp true true 31 0 8) _ refl refl (omega) refl
+          (rw (advance e 0xc144 (omega)) refl)
+
+  abbrev s14c : State
+  s14c = set_reg s148 0xc14c 8 0x10000000000
+
+  maximum_stack : step (env p) s148 ≡ Next s14c
+  maximum_stack =
+      at_word e s148 0xc148 (MoveZ 8 256 4294967296) _ refl refl (omega) refl
+          (rw (advance e 0xc148 (omega)) refl)
+
+  -- CCMP compares the reserve with 1 TiB only when the count fits.
+  -- Otherwise NZCV := 0010, so LS is false.
+  abbrev decision : Flags
+  decision = cond (leb count maximum) (cmp 0x19000 0x10000000000) fallback
+
+  abbrev s150 : State
+  s150 = record (at s14c 0xc150) { nzcv = decision }
+
+  compare_reserve : step (env p) s14c ≡ Next s150
+  compare_reserve =
+      let ls : holds (cmp count maximum) 9 ≡ leb count maximum = grind_qf (p.data64 p.sp) in
+      at_word e s14c 0xc14c (CondCmp 6 8 2 9) _ refl refl (omega) refl
+          (rw (ls, advance e 0xc14c (omega)) refl)
+
+  prefix : run (env p) 4 (called p) ≡ Next s150
+  prefix = compose (env p) 3 _ _ _ maximum_argc (compose (env p) 2 _ _ _ compare_argc (
+      compose (env p) 1 _ _ _ maximum_stack compare_reserve))
+
+  abbrev pub body : State
+  body = at s150 0xc160
+
+  pub enter : accepted → run (env p) 30 (entry p) ≡ Next body
+  enter small =
+      let yes_ls : holds decision 9 ≡ true = grind_qf in
+      let to : signed_add (p.bias + 0xc150) 4 262144 4 ≡ p.bias + 0xc160 = omega (pc_ok e) in
+      let path : step (env p) s150 ≡ Next body =
+              at_word e s150 0xc150 (Conditional 9 4) _ refl refl (omega) refl (rw (yes_ls, to) refl) in
+      chain (env p) 25 5 _ _ _ (to_helper p) (chain (env p) 4 1 _ _ _ prefix path)
+
+  abbrev s154 : State
+  s154 = at s150 0xc154
+
+  reject : excessive → step (env p) s150 ≡ Next s154
+  reject large =
+      let no_ls : holds decision 9 ≡ false = grind_qf in
+      at_word e s150 0xc150 (Conditional 9 4) _ refl refl (omega) refl
+          (rw (no_ls, advance e 0xc150 (omega)) refl)
+
+  abbrev s158 : State
+  s158 = set_reg s154 0xc158 0 0
+
+  null_top : step (env p) s154 ≡ Next s158
+  null_top =
+      at_word e s154 0xc154 (MoveR true 0 31) _ refl refl (omega) refl
+          (rw (advance e 0xc154 (omega)) refl)
+
+  abbrev s15c : State
+  s15c = set_reg s158 0xc15c 1 0
+
+  null_limit : step (env p) s158 ≡ Next s15c
+  null_limit =
+      at_word e s158 0xc158 (MoveR true 1 31) _ refl refl (omega) refl
+          (rw (advance e 0xc158 (omega)) refl)
+
+  abbrev failed : State
+  failed = at s15c 0xc0b4
+
+  return_null : step (env p) s15c ≡ Next failed
+  return_null =
+      at_word e s15c 0xc15c (Return 30) _ refl refl (omega) refl
+          refl
+
+  pub refuse : excessive → (s : State) × (run (env p) 36 (entry p) ≡ Brk 0 s) ×
+      (s.pc ≡ p.bias + 0xc540) × (s.sp ≡ p.sp - 96) × (s.r 0 ≡ 0) × (s.r 1 ≡ 0) ×
+      (s.r 18 ≡ p.regs 18) × (s.mem ≡ (called p).mem)
+  refuse large =
+      let suffix : run (env p) 4 s150 ≡ Next failed =
+              compose (env p) 3 _ _ _ (reject large) (compose (env p) 2 _ _ _ null_top (
+              compose (env p) 1 _ _ _ null_limit return_null)) in
+      let end : run (env p) 3 failed ≡ Brk 0 (at failed 0xc540) = null_stack e failed refl refl in
+      (at failed 0xc540, chain (env p) 25 11 _ _ _ (to_helper p) (
+          chain (env p) 4 7 _ _ _ prefix (chain (env p) 4 3 _ _ _ suffix end)),
+       refl, refl, refl, refl, refl, refl)

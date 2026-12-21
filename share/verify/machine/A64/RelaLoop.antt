@@ -1,0 +1,298 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The nine-instruction RELATIVE loop emitted in _start. Its stopping
+-- test is equality, so the first and last cursors must differ by 24*n.
+-- Code, input table, output slots, ASLR base and count are parameters.
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌*◌, ◌%◌, ◌<◌, ◌≤◌
+from native.Bool use eqb
+from std.Bool use true, false
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Path use ap, refl, subst, ◌≡◌, ◌∙◌
+from A64.Word use W, H, wrap, signed_add
+from A64.Flags use cmp, eq, holds, add_word
+from A64.Decode use Inst, decode, RegOp, Conditional, Scaled, Offset, Direct
+from A64.Machine use Bank, Map, State, Next, put, allowed, fetch, execute, step, run, compose, chain
+from A64.Frame use Entry, area, pc_ok, fetch_at
+from A64.ContractImage use image as contract
+from A64.MinimumImage use image as minimum
+from A64.WideImage use image as wide
+
+pub record Block (m : Map) (pc : ℕ) : Type 0 where
+    pub room : pc + 36 < W
+    pub i0 : fetch m (pc + 0) ≡ RegOp true true 31 10 11
+    pub i1 : fetch m (pc + 4) ≡ Conditional 0 8
+    pub i2 : fetch m (pc + 8) ≡ Scaled true 12 10 0
+    pub i3 : fetch m (pc + 12) ≡ Scaled true 13 10 2
+    pub i4 : fetch m (pc + 16) ≡ RegOp false false 12 12 9
+    pub i5 : fetch m (pc + 20) ≡ RegOp false false 13 13 9
+    pub i6 : fetch m (pc + 24) ≡ Scaled false 13 12 0
+    pub i7 : fetch m (pc + 28) ≡ Offset false 10 10 24
+    pub i8 : fetch m (pc + 32) ≡ Direct false 0x3fffff8
+
+site : (words : Bank) (e : Entry) (a d : ℕ) (op : Inst) →
+    (a + d) % 4 ≡ 0 → a + d < 0x18000 → decode (words (a + d)) ≡ op →
+    fetch (area words e) (e.bias + a + d) ≡ op
+site words e a d op align small ok =
+    let add : e.bias + a + d ≡ e.bias + (a + d) = omega in
+    ap (fetch (area words e)) add ∙ fetch_at words e (a + d) align small ∙ ok
+
+pub contract_loop : (e : Entry) → Block (area contract e) (e.bias + 0xc104)
+contract_loop e = record {
+    room = omega (pc_ok e);
+    i0 = site contract e 0xc104 0 _ refl (omega) refl;
+    i1 = site contract e 0xc104 4 _ refl (omega) refl;
+    i2 = site contract e 0xc104 8 _ refl (omega) refl;
+    i3 = site contract e 0xc104 12 _ refl (omega) refl;
+    i4 = site contract e 0xc104 16 _ refl (omega) refl;
+    i5 = site contract e 0xc104 20 _ refl (omega) refl;
+    i6 = site contract e 0xc104 24 _ refl (omega) refl;
+    i7 = site contract e 0xc104 28 _ refl (omega) refl;
+    i8 = site contract e 0xc104 32 _ refl (omega) refl;
+}
+
+pub minimum_loop : (e : Entry) → Block (area minimum e) (e.bias + 0xc1d4)
+minimum_loop e = record {
+    room = omega (pc_ok e);
+    i0 = site minimum e 0xc1d4 0 _ refl (omega) refl;
+    i1 = site minimum e 0xc1d4 4 _ refl (omega) refl;
+    i2 = site minimum e 0xc1d4 8 _ refl (omega) refl;
+    i3 = site minimum e 0xc1d4 12 _ refl (omega) refl;
+    i4 = site minimum e 0xc1d4 16 _ refl (omega) refl;
+    i5 = site minimum e 0xc1d4 20 _ refl (omega) refl;
+    i6 = site minimum e 0xc1d4 24 _ refl (omega) refl;
+    i7 = site minimum e 0xc1d4 28 _ refl (omega) refl;
+    i8 = site minimum e 0xc1d4 32 _ refl (omega) refl;
+}
+
+pub wide_loop : (e : Entry) → Block (area wide e) (e.bias + 0x11574)
+wide_loop e = record {
+    room = omega (pc_ok e);
+    i0 = site wide e 0x11574 0 _ refl (omega) refl;
+    i1 = site wide e 0x11574 4 _ refl (omega) refl;
+    i2 = site wide e 0x11574 8 _ refl (omega) refl;
+    i3 = site wide e 0x11574 12 _ refl (omega) refl;
+    i4 = site wide e 0x11574 16 _ refl (omega) refl;
+    i5 = site wide e 0x11574 20 _ refl (omega) refl;
+    i6 = site wide e 0x11574 24 _ refl (omega) refl;
+    i7 = site wide e 0x11574 28 _ refl (omega) refl;
+    i8 = site wide e 0x11574 32 _ refl (omega) refl;
+}
+
+-- Every destination follows the table and is distinct. No adjacency
+-- of writable cells is required. Addition of a signed addend uses the
+-- same 64-bit modular operation as addition of its raw encoding.
+pub record Table (m : Map) : Type 0 where
+    pub start : ℕ
+    pub count : ℕ
+    pub offsets : Bank
+    pub addends : Bank
+    pub limit : start + 24 * count < W
+    pub read0 : (k : ℕ) → k < count → allowed m true (start + 24 * k) ≡ true
+    pub read16 : (k : ℕ) → k < count → allowed m true (start + 24 * k + 16) ≡ true
+    pub writable : (k : ℕ) → k < count → allowed m false (m.base + offsets k) ≡ true
+    pub separate : (k : ℕ) → k < count → start + 24 * count ≤ m.base + offsets k
+    pub distinct : (i j : ℕ) → i < j → j < count → offsets i ≢ offsets j
+    pub fits : (k : ℕ) → k < count → m.base + offsets k < W
+    pub word : (k : ℕ) → k < count → addends k < W
+
+-- An index describes a complete cursor position, including the
+-- one-past-the-end position of the final compare and taken branch.
+pub record At (m : Map) (pc : ℕ) (t : Table m) (s : State) (k : ℕ) : Type 0 where
+    pub position : s.pc ≡ pc
+    pub bias : s.r 9 ≡ m.base
+    pub cursor : s.r 10 ≡ t.start + 24 * k
+    pub end : s.r 11 ≡ t.start + 24 * t.count
+    pub offset : (i : ℕ) → i < t.count → s.mem (t.start + 24 * i) ≡ t.offsets i
+    pub kind : (i : ℕ) → i < t.count → s.mem (t.start + 24 * i + 8) ≡ 1027
+    pub addend : (i : ℕ) → i < t.count → s.mem (t.start + 24 * i + 16) ≡ t.addends i
+
+instruction : (m : Map) (s : State) (pc : ℕ) (op : Inst) (u : State) →
+    s.pc ≡ pc → fetch m pc ≡ op → execute m s op ≡ Next u → step m s ≡ Next u
+instruction m s pc op u pos word out = ap (execute m s) (ap (fetch m) pos ∙ word) ∙ out
+
+abbrev pub compared : ℕ → State → State
+compared pc s = record s { pc = pc + 4; nzcv = cmp (s.r 10) (s.r 11) }
+
+abbrev pub done : ℕ → State → State
+done pc s = record (compared pc s) { pc = pc + 36 }
+
+pub compare : (m : Map) (pc : ℕ) (b : Block m pc) (s : State) → s.pc ≡ pc →
+    step m s ≡ Next (compared pc s)
+compare m pc b s pos =
+    let advance : wrap (s.pc + 4) ≡ pc + 4 = omega (b.room) in
+    instruction m s _ _ _ (omega) b.i0 (rw advance refl)
+
+pub finish : (m : Map) (pc : ℕ) (b : Block m pc) (t : Table m) (s : State) →
+    At m pc t s t.count → run m 2 s ≡ Next (done pc s)
+finish m pc b t s a =
+    let take : holds (compared pc s).nzcv 0 ≡ true =
+            eq (s.r 10) (s.r 11) (omega (a.cursor, t.limit)) (omega (a.end, t.limit)) ∙
+                (grind_qf only (a.cursor, a.end)) in
+    let to : signed_add (pc + 4) 8 262144 4 ≡ pc + 36 = omega b.room in
+    compose m 1 _ _ _ (compare m pc b s a.position)
+        (instruction m (compared pc s) _ _ _ refl b.i1 (rw (take, to) refl))
+
+abbrev pub address : (m : Map) → Table m → ℕ → ℕ
+address m t k = m.base + t.offsets k
+
+abbrev pub value : (m : Map) → Table m → ℕ → ℕ
+value m t k = wrap (m.base + t.addends k)
+
+mod _ (m : Map) (pc : ℕ) (b : Block m pc) (t : Table m)
+      (s : State) (k : ℕ) (a : At m pc t s k) (ok : k < t.count) where
+  abbrev at : State → ℕ → State
+  at u d = record u { pc = pc + d }
+
+  abbrev reg : State → ℕ → ℕ → ℕ → State
+  reg u d index val = record (at u d) { r = put u.r index val }
+
+  abbrev s8 : State
+  s8 = at (compared pc s) 8
+
+  enter : step m (compared pc s) ≡ Next s8
+  enter =
+      let skip : holds (compared pc s).nzcv 0 ≡ false =
+              eq (s.r 10) (s.r 11) (omega (a.cursor, t.limit)) (omega (a.end, t.limit)) ∙
+                  (grind_qf only (ok, a.cursor, a.end)) in
+      let next : wrap (pc + 4 + 4) ≡ pc + 8 = omega b.room in
+      instruction m (compared pc s) _ _ _ refl b.i1 (rw (skip, next) refl)
+
+  abbrev s12 : State
+  s12 = reg s8 12 12 (t.offsets k)
+
+  read_offset : step m s8 ≡ Next s12
+  read_offset =
+      let place : wrap (s.r 10 + 8 * 0) ≡ t.start + 24 * k = omega (a.cursor, t.limit) in
+      let next : wrap (pc + 8 + 4) ≡ pc + 12 = omega b.room in
+      instruction m s8 _ _ _ refl b.i2 (rw (place, t.read0 k ok, a.offset k ok, next) refl)
+
+  abbrev s16 : State
+  s16 = reg s12 16 13 (t.addends k)
+
+  read_addend : step m s12 ≡ Next s16
+  read_addend =
+      let place : wrap (s.r 10 + 8 * 2) ≡ t.start + 24 * k + 16 = omega (a.cursor, t.limit) in
+      let next : wrap (pc + 12 + 4) ≡ pc + 16 = omega b.room in
+      instruction m s12 _ _ _ refl b.i3 (rw (place, t.read16 k ok, a.addend k ok, next) refl)
+
+  abbrev s20 : State
+  s20 = reg s16 20 12 (address m t k)
+
+  target : step m s16 ≡ Next s20
+  target =
+      let d : add_word H (t.offsets k) (s.r 9) false ≡ address m t k = omega (a.bias, t.fits k ok) in
+      let next : wrap (pc + 16 + 4) ≡ pc + 20 = omega b.room in
+      instruction m s16 _ _ _ refl b.i4 (rw (d, next) refl)
+
+  abbrev s24 : State
+  s24 = reg s20 24 13 (value m t k)
+
+  pointer : step m s20 ≡ Next s24
+  pointer =
+      let v : add_word H (t.addends k) (s.r 9) false ≡ value m t k = omega a.bias in
+      let next : wrap (pc + 20 + 4) ≡ pc + 24 = omega b.room in
+      instruction m s20 _ _ _ refl b.i5 (rw (v, next) refl)
+
+  abbrev s28 : State
+  s28 = record (at s24 28) { mem = put s.mem (address m t k) (value m t k) }
+
+  update : step m s24 ≡ Next s28
+  update =
+      let place : wrap (address m t k + 8 * 0) ≡ address m t k = omega (t.fits k ok) in
+      let next : wrap (pc + 24 + 4) ≡ pc + 28 = omega b.room in
+      instruction m s24 _ _ _ refl b.i6 (rw (place, t.writable k ok, next) refl)
+
+  abbrev s32 : State
+  s32 = reg s28 32 10 (t.start + 24 * suc k)
+
+  increment : step m s28 ≡ Next s32
+  increment =
+      let addr : wrap (s.r 10 + 24) ≡ t.start + 24 * suc k = omega (a.cursor, t.limit) in
+      let next : wrap (pc + 28 + 4) ≡ pc + 32 = omega b.room in
+      instruction m s28 _ _ _ refl b.i7 (rw (addr, next) refl)
+
+  abbrev pub back : State
+  back = record s32 { pc = pc }
+
+  again : step m s32 ≡ Next back
+  again =
+      let to : signed_add (pc + 32) 0x3fffff8 33554432 4 ≡ pc = omega b.room in
+      instruction m s32 _ _ _ refl b.i8 (rw to refl)
+
+  pub relocate : run m 9 s ≡ Next back
+  relocate =
+      compose m 8 _ _ _ (compare m pc b s a.position) (compose m 7 _ _ _ enter (
+      compose m 6 _ _ _ read_offset (compose m 5 _ _ _ read_addend (
+      compose m 4 _ _ _ target (compose m 3 _ _ _ pointer (
+      compose m 2 _ _ _ update (compose m 1 _ _ _ increment again)))))))
+
+  pub next_record : At m pc t back (suc k)
+  next_record = record {
+      position = refl; cursor = refl; bias = a.bias; end = a.end;
+      offset = λ i h. grind_qf only (h, t.separate k ok, a.offset i h);
+      kind = λ i h. grind_qf only (h, t.separate k ok, a.kind i h);
+      addend = λ i h. grind_qf only (h, t.separate k ok, a.addend i h);
+  }
+
+  pub not_modified : (i : ℕ) → i ≢ 10 → i ≢ 12 → i ≢ 13 → back.r i ≡ s.r i
+  not_modified i x y z = grind_qf only (x, y, z)
+
+  pub last_write : back.mem (address m t k) ≡ value m t k
+  last_write = grind_qf only (refl_equal (address m t k))
+    where
+      refl_equal : (x : ℕ) → eqb x x ≡ true
+      refl_equal x = grind_qf
+
+  pub other_cell : (addr : ℕ) → addr ≢ address m t k → back.mem addr ≡ s.mem addr
+  other_cell addr elsewhere = grind_qf only (elsewhere)
+
+pub record Applied (m : Map) (pc : ℕ) (t : Table m) (s : State) (k remaining : ℕ) (u : State) : Type 0 where
+    pub path : run m (9 * remaining + 2) s ≡ Next u
+    pub position : u.pc ≡ pc + 36
+    pub sp : u.sp ≡ s.sp
+    pub equal : holds u.nzcv 0 ≡ true
+    pub cursor : u.r 10 ≡ t.start + 24 * t.count
+    pub registers : (i : ℕ) → i ≢ 10 → i ≢ 12 → i ≢ 13 → u.r i ≡ s.r i
+    pub patched : (i : ℕ) → k ≤ i → i < t.count → u.mem (address m t i) ≡ value m t i
+    pub untouched : (addr : ℕ) →
+        ((i : ℕ) → k ≤ i → i < t.count → addr ≢ address m t i) → u.mem addr ≡ s.mem addr
+
+pub apply_rest : (n : ℕ) (m : Map) (pc : ℕ) → Block m pc → (t : Table m) (s : State) (k : ℕ) →
+    At m pc t s k → k + n ≡ t.count → (u : State) × Applied m pc t s k n u
+apply_rest zero m pc b t s k at end =
+    let last : k ≡ t.count = omega in
+    let a : At m pc t s t.count = subst (At m pc t s) last at in
+    (done pc s, record {
+        path = finish m pc b t s a; position = refl; sp = refl; cursor = a.cursor;
+        equal = eq (s.r 10) (s.r 11) (omega (a.cursor, t.limit)) (omega (a.end, t.limit)) ∙
+            (grind_qf only (a.cursor, a.end));
+        registers = λ i x y z. refl;
+        patched = λ i lo hi. omega;
+        untouched = λ addr elsewhere. refl;
+    })
+apply_rest (suc n) m pc b t s k at end =
+    let ok : k < t.count = omega in
+    let w = back m pc b t s k at ok in
+    let tail = apply_rest n m pc b t w (suc k) (next_record m pc b t s k at ok) (omega) in
+    let count : 9 * suc n + 2 ≡ 9 + (9 * n + 2) = omega in
+    (tail.0, record {
+        path = ap (λ steps. run m steps s) count ∙
+            chain m 9 (9 * n + 2) s w _ (relocate m pc b t s k at ok) tail.1.path;
+        position = tail.1.position; sp = tail.1.sp; cursor = tail.1.cursor; equal = tail.1.equal;
+        registers = λ i x y z. tail.1.registers i x y z ∙ not_modified m pc b t s k at ok i x y z;
+        patched = λ i lo hi.
+            let cases : (i ≡ k) ⊎ (suc k ≤ i) = omega in
+            elim cases [
+                inl first ↦ rw first (
+                    tail.1.untouched (address m t k)
+                        (λ j later h. omega (t.distinct k j (omega) h)) ∙
+                    last_write m pc b t s k at ok)
+              | inr after ↦ tail.1.patched i after hi
+            ];
+        untouched = λ addr diff.
+            tail.1.untouched addr (λ i lo hi. diff i (omega) hi) ∙
+            other_cell m pc b t s k at ok addr (diff k (omega) ok);
+    })
+
+pub apply_all : (m : Map) (pc : ℕ) → Block m pc → (t : Table m) (s : State) →
+    At m pc t s 0 → (u : State) × Applied m pc t s 0 t.count u
+apply_all m pc b t s at = apply_rest t.count m pc b t s 0 at (omega)

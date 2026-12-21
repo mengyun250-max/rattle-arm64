@@ -1,0 +1,64 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Single-threaded fragment for the SDK. MARK=W denotes no reservation.
+-- Addresses are identity-mapped for this purpose. On the traced path a
+-- matching exclusive reservation survives until STLXR (no interrupts,
+-- spurious failures or other observers). This is not a weak-memory model.
+from Prim.Native.Nat use ℕ
+from native.Bool use eqb
+from std.Bool use true, false, cond
+from std.Logic use ◌≢◌
+from std.Path use refl, ◌≡◌
+from A64.Word use W
+from A64.Machine use State, Map, Result, Next, Fault, Svc, Brk, allowed,
+    put, read, assign
+
+pub data Event : Type 0 where
+    Go : State → ℕ → Event
+    Trap : ℕ → State → Event
+    Halt : ℕ → State → Event
+    Fail : Event
+
+abbrev pub lift : ℕ → Result → Event
+lift mark (Next s) = Go s mark
+lift mark (Svc n s) = Trap n s
+lift mark (Brk n s) = Halt n s
+lift mark Fault = Fail
+
+abbrev pub reserve : Map → State → ℕ → ℕ → Event
+reserve m s d a =
+    cond (allowed m true a) (Go (assign s d (s.mem a)) a) Fail
+
+abbrev pub saved : State → ℕ → ℕ → ℕ → State
+saved s status d a =
+    record (assign s status 0) { mem = put s.mem a (read s.r d) }
+
+abbrev pub commit : Map → State → ℕ → ℕ → ℕ → ℕ → Event
+commit m s mark status d a =
+    cond (eqb mark a)
+        (cond (allowed m false a) (Go (saved s status d a) W) Fail)
+        (Go (assign s status 1) W)
+
+pub acquired : (m : Map) (s : State) (d a : ℕ) → allowed m true a ≡ true →
+    reserve m s d a ≡ Go (assign s d (s.mem a)) a
+acquired m s d a readable = rw readable refl
+
+pub mismatch : (m : Map) (s : State) (mark status d a : ℕ) → mark ≢ a →
+    commit m s mark status d a ≡ Go (assign s status 1) W
+mismatch m s mark status d a diff =
+    let no : eqb mark a ≡ false = grind_qf in
+    rw no refl
+
+pub denied : (m : Map) (s : State) (status d a : ℕ) → allowed m false a ≡ false →
+    commit m s a status d a ≡ Fail
+denied m s status d a bad =
+    let hit : eqb a a ≡ true = grind_qf in
+    rw (hit, bad) refl
+
+pub success : (m : Map) (s : State) (status d a : ℕ) → status ≢ 31 → allowed m false a ≡ true →
+    (commit m s a status d a ≡ Go (saved s status d a) W) ×
+    ((saved s status d a).r status ≡ 0) ×
+    ((saved s status d a).mem a ≡ read s.r d) ×
+    ((b : ℕ) → b ≢ a → (saved s status d a).mem b ≡ s.mem b)
+success m s status d a reg writable =
+    let hit : eqb a a ≡ true = grind_qf in
+    (rw (hit, writable) refl, grind_qf, grind_qf, λ b diff. grind_qf)

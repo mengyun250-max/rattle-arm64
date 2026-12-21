@@ -1,0 +1,76 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The Rattle evaluator is upstream's proof-producing scheduler. It
+-- handles calls, choices, loops and world steps, including memory. No
+-- foreign response or source return value is supplied by the emitter.
+from Prim.Native.Nat use ℕ
+from std.List use []
+from std.Option use some
+from std.Bool use true
+from std.Path use ◌≡◌
+from RattleLanguage.Syntax use int, u8
+from RattleLanguage.Types use scalar
+from RattleDenotation.Operations use Invocation, call
+from RattleMachine.Machine use MayEnd, returned
+from RattleMachineTests.Script use no_scripts
+from RattleMachineTests.Run use by_running, first_memory, ending_from
+from A64.Machine use Bank, State, run, Svc
+from A64.Script use memory, after_guard
+from A64Check.Exit use Clean
+from A64Replay.Every use every, Every, observed
+from A64.Script use Started
+from A64Check.Correct use byte
+from A64Check.Android use Audited, Protected, protect
+from A64Check.Exit use valid, program, Exits, status, Observed, sound
+from A64Execution.Closed use main
+from A64Replay.Packed use linked, Crates, Calls, AllRead
+
+abbrev pub entry : ℕ → Invocation
+entry id = call (main id) [] (scalar (int u8))
+
+abbrev pub Allowed : ℕ → ℕ → Crates → ℕ → Type 0
+Allowed depth id crates x =
+    (calls : Calls) → MayEnd (linked depth calls crates) (entry id) (returned (byte x)) []
+
+abbrev pub Matches : ℕ → ℕ → Crates → ℕ → Type 0
+Matches depth id crates x =
+    (calls : Calls) →
+        let mir = linked depth calls crates in
+        ending_from mir (no_scripts mir) (entry id) [] (first_memory mir (no_scripts mir)) ≡
+            some (returned (byte x), [])
+
+pub refine : (depth id : ℕ) (crates : Crates) (x : ℕ) →
+    Matches depth id crates x → Allowed depth id crates x
+refine depth id crates x proof calls =
+    let mir = linked depth calls crates in
+    by_running mir (no_scripts mir) (entry id) [] (returned (byte x), []) (proof calls)
+
+abbrev pub Preserved : ℕ → ℕ → Crates → Bank → ℕ → ℕ → Type 0
+Preserved depth id crates file size fuel =
+    AllRead crates × (valid file size ≡ true) ×
+    Protected (program file size) fuel ×
+    ((calls : Calls) → Every (linked depth calls crates) (entry id) (program file size)) ×
+    ((x : ℕ) × Exits (program file size) fuel x × Allowed depth id crates x)
+
+pub checked : (depth id : ℕ) (crates : Crates) (file : Bank) (size fuel : ℕ) →
+    let p = program file size in
+    AllRead crates → valid file size ≡ true → Started p → Observed p fuel → Audited p fuel →
+    Matches depth id crates (status p fuel) → Preserved depth id crates file size fuel
+checked depth id crates file size fuel read elf boot stop audit result =
+    let p = program file size in
+    let target = sound p fuel boot stop in
+    let source = refine depth id crates (status p fuel) result in
+    (read, elf, protect p fuel audit,
+     (λ calls. every (linked depth calls crates) (entry id) p fuel (status p fuel) target (source calls)),
+     (status p fuel, target, source))
+
+-- For any instruction count leading to a system call after startup,
+-- the actual argument to exit_group is a legal MIR result. No assumed
+-- output byte, guessed target duration or prescribed MIR schedule here.
+pub at_exit : (depth id : ℕ) (crates : Crates) (file : Bank) (size fuel n k : ℕ) (s : State) →
+    let p = program file size in
+    Preserved depth id crates file size fuel →
+    run (memory p 6) n (after_guard p) ≡ Svc k s →
+    (calls : Calls) → (k ≡ 0) × Clean s ×
+        MayEnd (linked depth calls crates) (entry id) (returned (byte (s.r 0))) []
+at_exit depth id crates file size fuel n k s h run_to calls =
+    observed (linked depth calls crates) (entry id) (program file size) n k s (h.3 calls) run_to

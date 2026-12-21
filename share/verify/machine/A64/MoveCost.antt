@@ -1,0 +1,93 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Count the skipped halfwords for each starting bit. Match wide_moves
+-- exactly: use MOVZ at a tie and force one word for zero or all ones.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb
+from std.Bool use Bool, true, false, cond
+from std.Path use refl, ap, sym, ◌≡◌, ◌∙◌
+from A64.Flags use as_bit
+from A64.Word use W
+from A64.Machine use read
+from A64.Relocation use keep
+from A64.MoveStep use base
+from A64.MovePlan use Code, Empty, extend, count, Correct, append
+from A64.MoveHalves use skip, advance, skipping, length, body, generated, transfer
+
+abbrev pub hits : Bool → ℕ → ℕ
+hits b x = as_bit (skipping b x 0) + as_bit (skipping b x 1) +
+           as_bit (skipping b x 2) + as_bit (skipping b x 3)
+
+pub bounded : (b : Bool) (x : ℕ) → hits b x ≤ 4
+bounded b x = grind_qf
+
+pub body_count : (b : Bool) (d x : ℕ) → count (body b d x) + hits b x ≡ 4
+body_count b d x =
+    let p = advance b d x 0 Empty in
+    let q = advance b d x 1 p in
+    let r = advance b d x 2 q in
+    rw (length b d x 3 r, length b d x 2 q, length b d x 1 p, length b d x 0 Empty) (grind_qf)
+
+abbrev pub inverted : ℕ → Bool
+inverted x = ltb (hits false x) (hits true x)
+
+abbrev pub complete : Bool → ℕ → Code → Code
+complete b d p = cond (eqb (count p) 0) (extend b d (skip b) 0 p) p
+
+pub size : (b : Bool) (d : ℕ) (p : Code) →
+    count (complete b d p) ≡ cond (eqb (count p) 0) 1 (count p)
+size b d p = zero_case (eqb (count p) 0) refl
+  where
+    zero_case : (q : Bool) → eqb (count p) 0 ≡ q →
+        count (cond q (extend b d (skip b) 0 p) p) ≡ cond q 1 (count p)
+    zero_case true h = grind_qf
+    zero_case false h = refl
+
+pub unchanged : (b : Bool) → keep (base b) (skip b) 1 ≡ base b
+unchanged false = refl
+unchanged true = refl
+
+pub total : (b : Bool) (d x : ℕ) (p : Code) → d < 31 →
+    Correct b d p x → Correct b d (complete b d p) x
+total b d x p rd proof = ensure (eqb (count p) 0) refl
+  where
+    ensure : (q : Bool) → eqb (count p) 0 ≡ q →
+        Correct b d (cond q (extend b d (skip b) 0 p) p) x
+    ensure false h m s at = proof m s at
+    ensure true h m s at =
+        let old = proof m s at.0 in
+        let same : base b ≡ x =
+                sym (ap (λ f. cond f (base b) (read old.0.r d)) h) ∙ old.7 in
+        let fixed : keep x (skip b) 1 ≡ x = rw (← same) (unchanged b) in
+        let small : skip b < 65536 = grind_qf in
+        transfer b d (extend b d (skip b) 0 p) (keep x (skip b) 1) x fixed
+            (append b d (skip b) 0 x p rd small (omega) proof) m s at
+
+abbrev pub strategy : Bool → ℕ → ℕ → Code
+strategy b d x = complete b d (body b d x)
+
+abbrev pub moves : ℕ → ℕ → Code
+moves d x = strategy (inverted x) d x
+
+abbrev pub cost : Bool → ℕ → ℕ
+cost b x = cond (eqb (hits b x) 4) 1 (4 - hits b x)
+
+pub exact : (b : Bool) (d x : ℕ) → count (strategy b d x) ≡ cost b x
+exact b d x = rw (size b d (body b d x)) (grind_qf only (body_count b d x))
+
+pub bounds : (d x : ℕ) → (1 ≤ count (moves d x)) × (count (moves d x) ≤ 4)
+bounds d x = rw (exact (inverted x) d x) (grind_qf only (bounded (inverted x) x),
+                                         grind_qf only (bounded (inverted x) x))
+
+pub best : (d x : ℕ) (b : Bool) → count (moves d x) ≤ count (strategy b d x)
+best d x b = rw (exact (inverted x) d x, exact b d x) (pick (inverted x) refl b)
+  where
+    pick : (q : Bool) → inverted x ≡ q → (r : Bool) → cost q x ≤ cost r x
+    pick false h false = omega
+    pick false h true = grind_qf only (h, bounded false x, bounded true x)
+    pick true h false = grind_qf only (h, bounded false x, bounded true x)
+    pick true h true = omega
+
+pub optimized : (d x : ℕ) → d < 31 → x < W → Correct (inverted x) d (moves d x) x
+optimized d x rd ok =
+    let b = inverted x in
+    total b d x (body b d x) rd (generated b d x rd ok)

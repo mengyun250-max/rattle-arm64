@@ -1,0 +1,79 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The minimum PIE contains two Elf64_Rela records. It passes 7 and 10,
+-- checks the result in main, and selects the successful exit. The separate
+-- Minimum module proves this callee for all u64 argument pairs.
+from Prim.Native.Nat use ◌+◌, ◌-◌
+from std.Bool use true, false
+from std.Path use refl, ◌≡◌
+from A64.Machine use State, Result, Svc, Next, run, chain
+from A64.Elf use relative_table, rela
+from A64.MinimumImage use file, length
+from A64.Script use Program, bias, sp, Started, after_guard, begin, memory, captured
+
+abbrev pub program : Program
+program = record { file = file; length = length; rw_bytes = 32; embedded = λ _. false }
+
+pub descriptor : (relative_table file 2 ≡ true) ×
+    (rela file 0 ≡ 0x18000) × (rela file 1 ≡ 1027) × (rela file 2 ≡ 0xc010) ×
+    (rela file 3 ≡ 0x18010) × (rela file 4 ≡ 1027) × (rela file 5 ≡ 0xc0a0)
+descriptor = (refl, refl, refl, refl, refl, refl, refl)
+
+pub startup : Started program
+startup = (
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl),
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl),
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl),
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl,
+     refl, refl, refl, refl, refl, refl, refl, refl),
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl),
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl))
+
+abbrev state : Result → State
+state (Next s) = s
+state _ = begin program
+
+abbrev before : State
+before = after_guard program
+
+abbrev call : State
+call = state (run (memory program 6) 59 before)
+
+pub main_call : (run (memory program 6) 59 before ≡ Next call) ×
+    (call.pc ≡ bias + 0xc0c4) × (call.r 0 ≡ 7) × (call.r 1 ≡ 10) ×
+    (call.sp ≡ 0x3081d000 - 112) × (call.r 27 ≡ 0x3001d000) ×
+    (call.mem (bias + 0x18000) ≡ bias + 0xc010) ×
+    (call.mem (bias + 0x18010) ≡ bias + 0xc0a0)
+main_call = (refl, refl, refl, refl, refl, refl, refl, refl)
+
+abbrev returned : State
+returned = state (run (memory program 6) 29 call)
+
+pub value : (run (memory program 6) 29 call ≡ Next returned) ×
+    (returned.pc ≡ bias + 0xc0c8) × (returned.r 6 ≡ 7) ×
+    (returned.sp ≡ call.sp) × (returned.r 29 ≡ call.r 29)
+value = (refl, refl, refl, refl, refl)
+
+abbrev request : Result
+request = run (memory program 6) 21 returned
+
+abbrev final : State
+final = captured request
+
+pub exit_group : (request ≡ Svc 0 final) × (final.pc ≡ bias + 0xc204) ×
+    (final.r 8 ≡ 94) × (final.r 0 ≡ 7) × (final.r 6 ≡ 7) ×
+    (final.sp ≡ 0x3081d000) × (final.r 27 ≡ 0x3001d000) ×
+    (final.r 18 ≡ 0x12345678) × (final.r 22 ≡ sp - 96) ×
+    (final.mem (bias + 0x18000) ≡ bias + 0xc010) ×
+    (final.mem (bias + 0x18010) ≡ bias + 0xc0a0) ×
+    (final.mem (bias + 0x1c000) ≡ bias + 0x1c080) ×
+    (final.mem (bias + 0x1c008) ≡ 0x10000000)
+exit_group = (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl)
+
+pub from_entry : Started program ×
+    (run (memory program 6) 109 before ≡ Svc 0 final) ×
+    (final.r 8 ≡ 94) × (final.r 0 ≡ 7) ×
+    (50 + 14 + 52 + 67 + 13 + 11 + 109 ≡ 316)
+from_entry = (startup,
+    chain (memory program 6) 59 50 before call _ main_call.0
+        (chain (memory program 6) 29 21 call returned _ value.0 exit_group.0),
+    exit_group.2, exit_group.3, refl)

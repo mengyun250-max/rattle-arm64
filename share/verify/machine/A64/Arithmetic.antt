@@ -1,0 +1,95 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Exact limb equations for Arm AddWithCarry. The low W bits alone would
+-- not establish correctness of a carry/borrow chain.
+from Prim.Native.Nat use ℕ, ◌/◌, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌
+from native.Bool use leb, ltb
+from std.Bool use Bool, true, false, cond, not, ◌||◌
+from std.Path use refl, ◌≡◌
+from A64.Word use H, W, wrap
+from A64.Flags use arithmetic, add_word, as_bit, signed_key
+
+pub digit : (c : Bool) → as_bit c < 2
+digit true = omega
+digit false = omega
+
+pub complement : (c : Bool) → as_bit c + as_bit (not c) ≡ 1
+complement true = refl
+complement false = refl
+
+pub exact : (x y : ℕ) (c : Bool) → x < W → y < W →
+    W * as_bit (arithmetic H x y c).c + add_word H x y c ≡ x + y + as_bit c
+exact x y c a b = grind_qf (digit c)
+
+-- After shifting each signed operand to [0,W), the exact sum is biased by
+-- W. It is representable as a signed word exactly in [H,H+W).
+pub overflow : (x y : ℕ) (c : Bool) → x < W → y < W →
+    (arithmetic H x y c).v ≡
+    (ltb (signed_key x + signed_key y + as_bit c) H ||
+     leb (W + H) (signed_key x + signed_key y + as_bit c))
+overflow x y c a b = grind_qf (digit c)
+
+pub sbc : (x y : ℕ) (c : Bool) → x < W → y < W →
+    (add_word H x (W - 1 - y) c ≡ wrap (x + W - y - as_bit (not c))) ×
+    ((arithmetic H x (W - 1 - y) c).c ≡ leb (y + as_bit (not c)) x)
+sbc x y c a b = (omega (complement c), grind_qf (complement c))
+
+abbrev pub D : ℕ
+D = W * W
+
+-- Low limb first, following Rattle's register convention.
+abbrev pub join : ℕ → ℕ → ℕ
+join lo hi = lo + W * hi
+
+pub bounded : (lo hi : ℕ) → lo < W → hi < W → join lo hi < D
+bounded lo hi l h = omega
+
+pub split : (x : ℕ) → x < D → join (x % W) (x / W) ≡ x
+split x ok = omega
+
+abbrev pub rhs : Bool → ℕ → ℕ
+rhs sub y = cond sub (W - 1 - y) y
+
+abbrev pub digit_op : Bool → ℕ → ℕ → Bool → ℕ
+digit_op sub x y carry = add_word H x (rhs sub y) carry
+
+abbrev pub flag_op : Bool → ℕ → ℕ → Bool → Bool
+flag_op sub x y carry = (arithmetic H x (rhs sub y) carry).c
+
+-- Record the full precision result BEFORE discarding bit 128. The same
+-- lemma handles ADDS/ADCS and SUBS/SBCS, including a high-limb wrap.
+mod _ (sub : Bool) (a b x y : ℕ) where
+  abbrev pub low : ℕ
+  low = digit_op sub a x sub
+
+  abbrev pub cin : Bool
+  cin = flag_op sub a x sub
+
+  abbrev pub high : ℕ
+  high = digit_op sub b y cin
+
+  abbrev pub cout : Bool
+  cout = flag_op sub b y cin
+
+  abbrev pub full : ℕ
+  full = cond sub (join a b + D - join x y) (join a b + join x y)
+
+  pub double_exact : a < W → b < W → x < W → y < W →
+      join low high + D * as_bit cout ≡ full
+  double_exact ha hb hx hy =
+      let l : W * as_bit cin + low ≡ a + rhs sub x + as_bit sub =
+              exact a (rhs sub x) sub ha (grind_qf) in
+      let h : W * as_bit cout + high ≡ b + rhs sub y + as_bit cin =
+              exact b (rhs sub y) cin hb (grind_qf) in
+      grind_qf only (l, h, ha, hb, hx, hy)
+
+  pub double_word : a < W → b < W → x < W → y < W →
+      join low high ≡ full % D
+  double_word ha hb hx hy =
+      let small : join low high < D = bounded low high (omega) (omega) in
+      omega only (small, double_exact ha hb hx hy)
+
+  pub double_carry : a < W → b < W → x < W → y < W →
+      cout ≡ cond sub (leb (join x y) (join a b)) (leb D (join a b + join x y))
+  double_carry ha hb hx hy =
+      let small : join low high < D = bounded low high (omega) (omega) in
+      grind_qf (small, double_exact ha hb hx hy)

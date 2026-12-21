@@ -1,0 +1,51 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Audit the actual dynamic path, including reads of the platform
+-- register, zero-extending W18 aliases and code reached via indirect calls.
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌
+from std.Bool use Bool, true, false, ◌&&◌
+from std.Path use refl, ◌≡◌, ◌∙◌
+from A64.Machine use Map, State, Result, Next, Svc, Brk, Fault, fetch, step, iterate
+from A64.Platform use avoids, observed, preserve
+
+abbrev pub audit : Map → ℕ → Result → Bool
+audit m zero r = true
+audit m (suc n) (Next s) = avoids (fetch m s.pc) && audit m n (step m s)
+audit m (suc n) _ = false
+
+-- An inspected prefix cannot have already faulted or trapped.  'effect'
+-- is also the guarantee when the last executed instruction is an SVC.
+abbrev pub Safe : Map → ℕ → Result → ℕ → Type 0
+Safe m n r x = (i : ℕ) → i < n →
+    (s : State) × (iterate m i r ≡ Next s) × (s.r 18 ≡ x) ×
+    (avoids (fetch m s.pc) ≡ true) × (observed s (step m s) ≡ x)
+
+abbrev pub Held : ℕ → Result → Type 0
+Held x (Next s) = s.r 18 ≡ x
+Held x (Svc k s) = s.r 18 ≡ x
+Held x (Brk k s) = s.r 18 ≡ x
+Held x Fault = x ≡ x
+
+pub held : (s : State) (r : Result) (x : ℕ) → observed s r ≡ x → Held x r
+held s (Next t) x h = h
+held s (Svc k t) x h = h
+held s (Brk k t) x h = h
+held s Fault x h = refl
+
+pub sound : (m : Map) (n : ℕ) (r : Result) (x : ℕ) →
+    audit m n r ≡ true → Held x r → Safe m n r x
+sound m zero r x checked initial i bound = grind_qf
+sound m (suc n) (Next s) x checked initial zero bound =
+    let a : avoids (fetch m s.pc) ≡ true = grind_qf in
+    (s, refl, initial, a, preserve m s (fetch m s.pc) a ∙ initial)
+sound m (suc n) (Next s) x checked initial (suc i) bound =
+    let a : avoids (fetch m s.pc) ≡ true = grind_qf in
+    let b : audit m n (step m s) ≡ true = grind_qf in
+    let ok = held s (step m s) x (preserve m s (fetch m s.pc) a ∙ initial) in
+    sound m n (step m s) x b ok i (omega)
+sound m (suc n) (Svc k s) x checked initial i bound = grind_qf
+sound m (suc n) (Brk k s) x checked initial i bound = grind_qf
+sound m (suc n) Fault x checked initial i bound = grind_qf
+
+pub path : (m : Map) (n : ℕ) (s : State) →
+    audit m n (Next s) ≡ true → Safe m n (Next s) (s.r 18)
+path m n s ok = sound m n (Next s) (s.r 18) ok refl
