@@ -45,10 +45,10 @@ Verified db ds n id m s args b = valid db ds n id m s args b ≡ true
 mod _ (p : Program) (n id : ℕ) (m : Map) (s : State) (args : List Value) where
   abbrev pub Uniform : Bool → ℕ → Type 0
   Uniform b y =
-      (t : State)
-      → Verified p.functions p.declarations n id m t args b
-      → Arguments (ctx p.declarations) (fn p.functions id) args (entered m t)
-      → ReturnsTo p (request id args) m t (integer true y)
+      (other : Map) (t : State)
+      → Verified p.functions p.declarations n id other t args b
+      → Arguments (ctx p.declarations) (fn p.functions id) args (entered other t)
+      → ReturnsTo p (request id args) other t (integer true y)
 
   pub uniform : (b : Bool)
       → Verified p.functions p.declarations n id m s args b
@@ -63,23 +63,23 @@ mod _ (p : Program) (n id : ℕ) (m : Map) (s : State) (args : List Value) where
         Leaf.ends env f args m (entered m s) (s.sp - 16) (both b.1).1 (frame f m (entered m s) b.0)
           input in
       (h.1, h.2,
-        λ t v arg.
+        λ other t v arg.
           let code = both (both v).1 in
           let stack = both code.1 in
-          direct p f (target id) args (scalar (int u64)) env m t (dest m t.pc) (t.sp - 16) h.0
-            (integer true h.1) (linked p id args a.0) code.0 (both stack.1).0
-            (frame f m (entered m t) stack.0) arg h.3)
+          direct p f (target id) args (scalar (int u64)) env other t (dest other t.pc) (t.sp - 16)
+            h.0 (integer true h.1) (linked p id args a.0) code.0 (both stack.1).0
+            (frame f other (entered other t) stack.0) arg h.3)
   uniform true good input =
       let c = P.choose p.functions n id in
       let root = P.root p.functions n id in
       let h = Chain.total p args c (entered m s) (both good).0 (rw root input) in
       (h.0, h.1,
-        λ t v arg.
-          let a = h.3 m t (both v).1 (rw root arg) in
-          subst (λ k. ReturnsTo p (request k args) m t (integer true h.0)) root a)
+        λ other t v arg.
+          let a = h.3 other t (both v).1 (rw root arg) in
+          subst (λ k. ReturnsTo p (request k args) other t (integer true h.0)) root a)
 
   pub run : (b : Bool)
       → Verified p.functions p.declarations n id m s args b
       → Arguments (ctx p.declarations) (fn p.functions id) args (entered m s)
       → (y : ℕ) × (y < W) × ReturnsTo p (request id args) m s (integer true y)
-  run b good input = let h = uniform b good input in (h.0, h.1, h.2 s good input)
+  run b good input = let h = uniform b good input in (h.0, h.1, h.2 m s good input)

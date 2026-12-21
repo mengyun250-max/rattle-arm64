@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: Apache-2.0
 from A64.Machine use Bank, State
 use A64.Script as ABI
-from A64.Word use W
+from A64.Word use H, W
 from A64Check.Exit use program
 from A64Execution.Closed use blank
 from A64Execution.Complete use may_end
@@ -12,15 +12,16 @@ from A64Semantics.ChainLink use Table, fn
 use A64Semantics.ChainPlan as Plan
 from A64Semantics.ChainProof use total
 use A64Semantics.ChainSpace as Space
-from A64Semantics.ChainWords use Audited, erase, given, prepare
+from A64Semantics.ChainWords use Audited, execute, given, prepare
 from A64Semantics.CountedTotal use AtMost
 from A64Semantics.ForwardSource use request
 from A64Semantics.Invoke use Resumes
 use A64Semantics.MainCall as C
 from A64Semantics.MainPlan use dest, site
-from A64Semantics.Screen use checked
+from A64Semantics.Screen use checked, on_stack
+from A64Semantics.StackView use Span, ceiling, standard
 from A64Semantics.WordInputs use Signature, Words, pack
-from Prim.Native.Nat use ℕ, ◌<◌
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from RattleLanguage.Syntax use Function
 from RattleMachine.Machine use MayEnd, returned
 from native.List use length
@@ -55,6 +56,7 @@ mod _ (d id : ℕ) (crates : Crates) (file : Bank) (size : ℕ) where
       (Plan.safe db (linked d (λ _. none) crates).declarations route ≡ true)
       × (Plan.placed db route (checked image) s.pc s.sp (s.r 27) ≡ true)
       × Signature callee
+      × ((w : Span) → Space.code db route (on_stack image w) s.pc ≡ true)
 
   abbrev pub needed : ℕ
   needed = Space.bytes db route
@@ -65,6 +67,36 @@ mod _ (d id : ℕ) (crates : Crates) (file : Bank) (size : ℕ) where
   pub budget : Certified → Budget
   budget ok = Space.exact db route (checked image) s.pc s.sp (s.r 27) ok.1
 
+  -- Measure the caller at the actual BL. The cutoff concerns the
+  -- checked frames here; it makes no claim about an arbitrary prefix.
+  abbrev pub caller : ℕ
+  caller = standard.top - s.sp
+
+  abbrev pub minimum : ℕ
+  minimum = caller + needed
+
+  abbrev pub fits_at : Span → Type 0
+  fits_at w = Plan.placed db route (on_stack image w) s.pc (w.top - caller) 0x3001d000 ≡ true
+
+  abbrev pub Cutoff : Type 0
+  Cutoff =
+      (w : Span)
+      → (fits_at w → 0x3001d000 + minimum ≤ w.top)
+        × (w.top % 16 ≡ 0 → w.top < H → 0x3001d000 + minimum ≤ w.top → fits_at w)
+
+  pub cutoff : Certified → Cutoff
+  cutoff ok w =
+      let m = on_stack image w in
+      let pc = s.pc in
+      let sp = w.top - caller in
+      let a = Space.required db route (checked image) pc s.sp (s.r 27) ok.1 in
+      let aligned : caller % 16 ≡ 0 = omega (a.0, a.1) in
+      (λ h. omega (Space.required db route m pc sp 0x3001d000 h).4,
+        λ good small room.
+          let fits : Space.Fits m sp 0x3001d000 needed =
+            (omega (aligned, good, room), omega, omega small, omega room, omega room) in
+          Space.install db route m pc sp 0x3001d000 (ok.3 w) fits)
+
   abbrev pub All : Type 0
   All =
       (calls : Calls) (xs : List ℕ)
@@ -73,9 +105,9 @@ mod _ (d id : ℕ) (crates : Crates) (file : Bank) (size : ℕ) where
       → (y : ℕ) × (y < W)
         × AtMost (pack xs) y (Plan.bound db route)
         × MayEnd (linked d calls crates) (request outer (pack xs)) (returned (integer true y)) []
-        × ((before : State)
-            → Space.Fits (checked image) before.sp (before.r 27) needed
-            → Audited (ABI.memory image 6) (prepare s.pc before xs) y)
+        × ((w : Span) (before : State)
+            → Space.Fits (on_stack image w) before.sp (before.r 27) needed
+            → Audited (ABI.mapped image (ceiling w) 6) (prepare s.pc before xs) y)
 
   pub all_words : ((calls : Calls) → C.Linked d id crates (checked image) s calls) → Certified → All
   all_words link ok calls xs count small =
@@ -89,11 +121,11 @@ mod _ (d id : ℕ) (crates : Crates) (file : Bank) (size : ℕ) where
       let v = integer true h.0 in
       let end = may_end p (request (Plan.head route) (pack xs)) v [] blank (link calls).1 base.0 in
       (h.0, h.1, h.2, subst (λ i. MayEnd p (request i (pack xs)) (returned v) []) origin end,
-        λ before fits.
+        λ w before fits.
+          let fresh = on_stack image w in
           let u = prepare s.pc before xs in
-          let code =
-            Space.relocate db route m s.pc s.sp (s.r 27) before.sp (before.r 27) ok.1 fits in
+          let code = Space.install db route fresh s.pc before.sp (before.r 27) (ok.3 w) fits in
           let result =
-            (h.3 m u code (given p.declarations callee s.pc before pc xs ok.2 count small)).1 in
+            (h.3 fresh u code (given p.declarations callee s.pc before pc xs ok.2 count small)).1 in
           let bits : h.0 ≡ result.0 = grind_qf only result.1 in
-          erase image u h.0 (subst (Resumes m u) (sym bits) result.2))
+          execute image w u h.0 (subst (Resumes fresh u) (sym bits) result.2))

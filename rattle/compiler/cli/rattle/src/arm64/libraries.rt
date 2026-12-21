@@ -97,7 +97,7 @@ pub fn fresh(arguments: &Arguments<'_>, structural: bool) -> Result<Project, Str
 {
     let mut project = Project::new();
     // The caller has checked this list against the compiler's own
-    // hashes. Use only the dependencies of the original MIR semantics.
+    // hashes. Structural certificates also use the upstream Linux input loader.
     let (_, files) = crate::proofs::known_logic_of(arguments)?;
     for (word, data) in arguments.logic.iter().zip(files) {
         let (name, folder) = name_and_path(word)?;
@@ -106,7 +106,7 @@ pub fn fresh(arguments: &Arguments<'_>, structural: bool) -> Result<Project, Str
             "std" | "native" | "RattleIntegers" | "RattleTrees" | "RattleIeee"
                 | "RattleLanguage" | "RattleMemory" | "RattleDenotation" | "RattleMachine"
                 | "RattleTypeCheck" | "RattleGuarantees"
-        ) {
+        ) || (structural && name == "RattleLinuxInputs") {
             attach(&mut project, name, folder, data);
         }
     }

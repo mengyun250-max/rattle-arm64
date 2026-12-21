@@ -9,6 +9,7 @@ and ask the standalone kernel to recheck from source, with no cache.
 import hashlib
 import json
 import os
+import re
 import struct
 import subprocess
 from pathlib import Path
@@ -36,8 +37,17 @@ PROCESS_NEEDED = {
                      "entered", "reached", "linked", "route", "inputs", "main_body", "comparison",
                      "taken", "other", "result", "requests", "audit", "start", "same",
                      "open_route", "open_inputs", "open_comparison", "open_taken", "open_other",
-                     "free", "uniform"},
-    "A64Initial.Closed": {"sound"},
+                     "free", "extend", "uniform", "extra_statics", "linux_inputs", "linux_run"},
+    "RattleLinuxInputs.Inputs": {"input_bytes", "linux_loader"},
+    "A64Initial.Loaded": {"Stable", "stable"},
+    "A64Initial.Linux": {"where_at", "mir", "Check", "Prefixes", "Run", "sound", "Basis",
+                         "Standard", "standard", "Certificate", "validate"},
+    "A64Initial.LinuxView": {"every", "same", "View", "sound"},
+    "A64Initial.Closed": {"Extends", "Invocation", "sound"},
+    "A64Initial.Boot": {"Trace", "checked"},
+    "A64Initial.StackPlan": {"bounds", "fits", "allocation", "usable", "requested"},
+    "A64Initial.Vectors": {"Command", "fits", "copied"},
+    "A64Initial.Segment": {"Checked", "sound"},
     "A64Initial.Environment": {"seed", "Requests", "protect"},
     "A64Initial.Outcome": {"Uniform", "allowed", "launch"},
     "A64Initial.Body": {"halt"},
@@ -49,10 +59,10 @@ PROCESS_NEEDED = {
     "A64Semantics.ChainReply": {"total"},
     "A64Semantics.ReplyBound": {"lift"},
     "A64Launch.Layout": {"SafeImage", "checked"},
-    "A64Launch.PlatformRun": {"CleanAt", "Matches"},
+    "A64Launch.PlatformRun": {"CleanOn", "MatchesOn", "CleanAt", "Matches"},
     "A64Semantics.Process": {"sound"},
     "A64Semantics.Construction": {"preserved"},
-    "A64Semantics.Screen": {"exit", "erase", "transfer"},
+    "A64Semantics.Screen": {"exit", "erase", "transfer", "move", "on_stack"},
     "A64Semantics.Dispatch": {"run"},
     "A64Semantics.MainSource": {"source"},
     "A64Semantics.MainExit": {"exit"},
@@ -159,6 +169,13 @@ def raw(rows):
     return list_of(f"({k}, {list_of(map(str, body))})" for k, body in rows)
 
 
+def template_constant(trusted, name):
+    marker = f'const {name}: &str = "' + chr(92) + "\n"
+    if trusted.count(marker) != 1:
+        raise ValueError("unexpected theorem template")
+    return trusted.split(marker, 1)[1].split('";', 1)[0]
+
+
 def render(elf, depth, main, crates, *, mode="replay"):
     if mode not in ("replay", "process", "chain"):
         raise ValueError(f"unknown proof mode: {mode}")
@@ -167,10 +184,7 @@ def render(elf, depth, main, crates, *, mode="replay"):
     trusted = template.read_text(encoding="utf-8")
 
     def constant(name):
-        marker = f'const {name}: &str = "\\\n'
-        if trusted.count(marker) != 1:
-            raise ValueError("unexpected theorem template")
-        return trusted.split(marker, 1)[1].split('";', 1)[0]
+        return template_constant(trusted, name)
 
     imports = constant("IMPORTS")
     statement = constant("STATEMENT")
@@ -187,22 +201,22 @@ def render(elf, depth, main, crates, *, mode="replay"):
             + statement)
 
 
-def stack_bytes(unit):
+def frame_bytes(unit):
     # Normalize the very definition used by the checked frames theorem.
     # No symbol lookup, disassembly, or scan of a sample execution.
     result = subprocess.run(
         [os.environ.get("ANTT", "antt"), "nf", "--no-cache", "--memory-limit", "1920MiB",
-         "--arena-nodes", "48000000", "-j", "2", str(unit), "stack_bytes"],
+         "--arena-nodes", "48000000", "-j", "2", str(unit), "frame_bytes"],
         stdout=subprocess.PIPE, check=True)
-    raw = result.stdout.strip()
-    if not raw.isdigit():
-        raise ValueError("expected a closed stack footprint in bytes")
-    return int(raw)
+    pair = re.fullmatch(rb"\(([0-9]+),\s*([0-9]+)\)", result.stdout.strip())
+    if pair is None:
+        raise ValueError("expected closed stack footprints in bytes")
+    return tuple(map(int, pair.groups()))
 
 
 def replay(elf_path, mir_path, transcript, work, report, negative, check_tree, expect_mismatch,
-           *, mode="replay"):
-    if report and report.exists() and any(p and p.samefile(report) for p in (elf_path, mir_path, transcript)):
+           *, mode="replay", invocation=None):
+    if report and report.exists() and any(p and p.samefile(report) for p in (elf_path, mir_path, transcript, invocation)):
         raise ValueError("report must not overwrite an input")
     elf, mir = elf_path.read_bytes(), mir_path.read_bytes()
     depth, main, crates = decode_mir(mir)
@@ -218,25 +232,40 @@ def replay(elf_path, mir_path, transcript, work, report, negative, check_tree, e
     if structural:
         needed = {**NEEDED, **PROCESS_NEEDED}
         if mode == "chain":
-            needed["A64Candidate"] = needed["A64Candidate"] | {"certified", "stack_bytes", "frames", "all_words"}
-            needed["A64Semantics.ChainWords"] = {"prepare", "erase", "Audited"}
-            needed["A64Semantics.ChainFamily"] = {"Certified", "Budget", "budget", "All", "all_words"}
-            needed["A64Semantics.ChainSpace"] = {"bytes", "required", "relocate", "exact"}
+            needed["A64Candidate"] = needed["A64Candidate"] | {
+                "certified", "stack_bytes", "frame_bytes", "threshold", "frames", "all_words"}
+            needed["A64Semantics.ChainWords"] = {"prepare", "execute", "Audited"}
+            needed["A64Semantics.ChainFamily"] = {
+                "Certified", "Budget", "budget", "minimum", "Cutoff", "cutoff", "All", "all_words"}
+            needed["A64Semantics.ChainSpace"] = {
+                "bytes", "required", "code", "install", "relocate", "exact"}
         config["mounts"].update(A64Lower="../lowering", A64Semantics="../semantics",
-                                A64Launch="../launch", A64Initial="../initial")
+                                A64Launch="../launch", A64Initial="../initial",
+                                RattleLinuxInputs="../../../../../logic/linux/inputs")
+    combined = source
+    if invocation:
+        if not structural:
+            raise ValueError("additional invocations require process or chain")
+        import invocation as startup
+        grammar = template_constant(TEMPLATE.with_name("process.rt").read_text(encoding="utf-8"),
+                                    "GRAMMAR")
+        suffix, details = startup.load(invocation, grammar)
+        combined = startup.IMPORTS + source + suffix
+        needed["A64Candidate"] = needed["A64Candidate"] | startup.REQUIRED
     config["mounts"] = {k: str((root / v).resolve()) for k, v in config["mounts"].items()}
     (work / "antt-project.json").write_text(json.dumps(config), encoding="utf-8")
     src = work / "src"
     src.mkdir()
     unit = src / "Lib.antt"
-    unit.write_text(source, encoding="utf-8")
+    unit.write_text(combined, encoding="utf-8")
     # --declared names only the root library. The checker also validates
     # every dependency in modules and rejects cached or partial admission.
     result = check_tree(src, {"A64Candidate": needed["A64Candidate"]}, ("nat", "char", "string"))
     missing = needed.keys() - {row["name"] for row in result["modules"]}
     if missing:
         raise ValueError(f"incomplete kernel dependency closure: {sorted(missing)}")
-    footprint = stack_bytes(unit) if mode == "chain" else None
+    if mode == "chain":
+        footprint, total = frame_bytes(unit)
     rejected = {}
 
     def bad(label, text, expected):
@@ -261,7 +290,26 @@ def replay(elf_path, mir_path, transcript, work, report, negative, check_tree, e
                 if reference.intersection(failures):
                     raise ValueError(f"{label} must preserve the reference launch: {failures}")
             rejected[label] = failures
-        unit.write_text(source, encoding="utf-8")
+        import invocation as startup
+        wrong = render(startup.clear_bound(elf), depth, main, crates, mode=mode)
+        bad("clear_bound", startup.IMPORTS + wrong + suffix if invocation else wrong, "linux_inputs")
+        expected = {"linux_inputs"}
+        if invocation:
+            expected.update(("contents", "inputs_agree"))
+        if set(rejected["clear_bound"]) != expected:
+            raise ValueError(f"unexpected bounds table failures: {rejected['clear_bound']}")
+        if invocation:
+            extra = []
+            if details["argc"] > 1:
+                extra.append(("constant_argc", startup.constant_argc, "contents"))
+            if details["environment_resized_stack"]:
+                extra.append(("ignore_stack_env", startup.ignore_stack_env, "actual_requests"))
+            for label, alter, expected in extra:
+                wrong = render(alter(elf), depth, main, crates, mode=mode)
+                bad(label, startup.IMPORTS + wrong + suffix, expected)
+                if set(rejected[label]) - startup.REQUIRED:
+                    raise ValueError(f"{label} also invalidated the reference proof: {rejected[label]}")
+        unit.write_text(combined, encoding="utf-8")
     elif negative:
         wrong = bytearray(elf)
         wrong[18:20] = b"\x3e\x00"
@@ -286,7 +334,7 @@ def replay(elf_path, mir_path, transcript, work, report, negative, check_tree, e
             wrong = bytearray(elf)
             struct.pack_into("<I", wrong, code + 28, 0xd2800106)
             bad("return-7-as-8", render(wrong, depth, main, crates), "meaning")
-        unit.write_text(source, encoding="utf-8")
+        unit.write_text(combined, encoding="utf-8")
     result["arm64"] = {
         "machine_sha256": hashlib.sha256(elf).hexdigest(),
         "mir_sha256": hashlib.sha256(mir).hexdigest(),
@@ -301,15 +349,26 @@ def replay(elf_path, mir_path, transcript, work, report, negative, check_tree, e
     }
     if structural:
         result["arm64"]["layout"] = "A64Launch.Layout.SafeImage"
+        result["arm64"]["loaded_mir"] = (
+            "A64Initial.Linux.Standard: linux_loader /app, exact initial memory, "
+            "byte comparison at the call in main, Steps, MayEnd and every prefix")
     if mode == "chain":
         result["arm64"]["stack_bytes"] = footprint
+        result["arm64"]["caller_bytes"] = total - footprint
+        result["arm64"]["frame_bytes"] = total
         result["arm64"]["all_words"] = (
             "A64Semantics.ChainFamily.All: main's actual BL with all u64 vectors of the "
-            "selected arity, verified PC, any admissible SP/x27 with room for these frames, "
+            "selected arity, verified PC, arbitrary stack top and padding, any admissible SP/x27 with room for these frames, "
             "other registers, flags and memory arbitrary")
+    if invocation:
+        details["proof_sha256"] = hashlib.sha256(combined.encode()).hexdigest()
+        result["arm64"]["invocation"] = details
+        print(f"Verified additional launch with argc={details['argc']}, envc={details['envc']}, "
+              f"usable stack={details['usable_stack_bytes']} bytes")
     if report:
         report.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     if mode == "chain":
-        print(f"Verified stack requirement from main's BL: {footprint} bytes")
+        print(f"Verified stack requirement from main's BL: {footprint} bytes, "
+              f"{total} bytes including main")
     print(f"{mode} linked MIR MayEnd and ELF checked: {len(result['modules'])} modules, "
           f"{result['arm64']['functions']} functions, {len(rejected)} mutations rejected")

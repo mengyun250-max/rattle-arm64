@@ -815,21 +815,23 @@ SEMANTICS_REQUIRED = {
     "A64Semantics.ChainReply": {"safe", "bound", "total"},
     "A64Semantics.ChainPlan": {"choose", "root", "bound", "safe", "placed"},
     "A64Semantics.ChainProof": {"Service", "total"},
-    "A64Semantics.ChainSpace": {"bytes", "Fits", "split", "required", "relocate", "Exact", "exact"},
-    "A64Semantics.ChainWords": {"prepare", "given", "Audited", "erase"},
-    "A64Semantics.ChainFamily": {"Certified", "Budget", "budget", "All", "all_words"},
+    "A64Semantics.ChainSpace": {"bytes", "Fits", "split", "required", "code", "extract",
+                                "install", "relocate", "Exact", "exact"},
+    "A64Semantics.ChainWords": {"prepare", "given", "Audited", "execute", "erase"},
+    "A64Semantics.ChainFamily": {"Certified", "Budget", "budget", "minimum", "Cutoff",
+                                 "cutoff", "All", "all_words"},
     "A64Semantics.Dispatch": {"Verified", "Uniform", "uniform", "run"},
     "A64Semantics.Common": {"Across", "value"},
     "A64Semantics.MainCall": {"invoke", "finish"},
     "A64Semantics.Process": {"executes", "sound"},
-    "A64Semantics.StackView": {"same", "one", "all", "runs"},
+    "A64Semantics.StackView": {"Span", "active", "agrees", "single", "same", "one", "all", "runs"},
     "A64Semantics.AtMain": {"bound", "ready"},
     "A64Semantics.MainFrame": {"restored", "expose"},
     "A64Semantics.MainTest": {"code", "evaluate"},
     "A64Semantics.MainSource": {"Shape", "reply", "source"},
     "A64Semantics.MainExit": {"Compare", "Halt", "Branches", "exit"},
     "A64Semantics.Construction": {"Executes", "preserved"},
-    "A64Semantics.Screen": {"guard", "transfer", "erase", "Boot", "exit", "discarded_read"},
+    "A64Semantics.Screen": {"on_stack", "screen", "move", "guard", "transfer", "erase", "Boot", "exit", "discarded_read"},
     "A64Semantics.WordInputs": {"valid", "supplied", "given"},
     "A64Semantics.UpperBound": {"origin", "shared", "sequence", "left", "right"},
     "A64Semantics.BoundStep": {"assigned", "sound"},
@@ -891,7 +893,7 @@ LAUNCH_REQUIRED = {
     "A64Launch.RetagStep": {"commute"},
     "A64Launch.RetagTrace": {"trace", "safe", "length", "at_budget"},
     "A64Launch.RetagBoot": {"Segment", "segment", "respond", "Requests", "requests"},
-    "A64Launch.PlatformRun": {"CleanAt", "Matches", "Launch", "Independent", "all"},
+    "A64Launch.PlatformRun": {"CleanOn", "Follows", "MatchesOn", "CleanAt", "Matches", "Launch", "Independent", "all"},
     "A64Launch.Boundary": {"x_read", "w_read"},
     # --declared lists names in the root project. Require the imported modules too.
     "A64Replay.Sound": set(),
@@ -928,6 +930,59 @@ def verify_launch(work, report, negative):
     if report:
         publish(report, result)
     print(f"A64Launch: accepted {len(modules)} modules, {count} declarations, "
+          "no axioms, holes or cached proof")
+
+
+INITIAL_REQUIRED = {
+    "A64Initial.Environment": {"Input", "seed", "Same", "Requests", "protect"},
+    "A64Initial.Vectors": {"Command", "descriptor", "globals", "inputs", "seed", "fits",
+                            "incoming", "copied", "recorded"},
+    "A64Initial.StackPlan": {"fallback", "requested", "usable", "allocation", "bounds", "fits"},
+    "A64Initial.Segment": {"attempt", "Checked", "sound"},
+    "A64Initial.Boot": {"Requests", "Arguments", "Contents", "Audit", "Trace", "checked"},
+    "A64Initial.Body": {"Located", "Reached", "halt"},
+    "A64Initial.Outcome": {"prefix", "Finishes", "Uniform", "finish", "launch", "allowed"},
+    "A64Initial.Closed": {"Check", "Invocation", "Extends", "sound"},
+    "A64Initial.Loaded": {"Stable", "stable"},
+    "A64Initial.LinuxView": {"every", "same", "BlockAt", "View", "sound"},
+    "A64Initial.Linux": {"where_at", "mir", "Prefixes", "Certificate", "validate", "Check",
+                          "Run", "sound", "Basis", "Standard", "standard"},
+    "A64Initial.Profiles": {"args", "embedded_zero", "fallback", "soft_limit", "override",
+                             "last", "malformed", "no_overlap", "round_up", "reserve"},
+    "RattleGuarantees.Verified": set(),
+    "RattleLinuxInputs.Inputs": set(),
+    "RattleMachine.Statics": set(),
+    "RattleMachine.Machine": set(),
+}
+
+
+def verify_initial(work, report, negative):
+    src = project_files(PROJECT / "initial", work / "initial")
+    result = check_tree(src, INITIAL_REQUIRED, ("nat", "char", "string"))
+    modules = [m for m in result["modules"] if m["name"].startswith("A64Initial")]
+    count = sum(m["counts"]["admitted"] for m in modules)
+    if negative:
+        path = src / "Profiles.antt"
+        text = path.read_text(encoding="utf-8")
+        result["negative"] = {}
+        changes = [
+            ("no_spare_byte", "0) ≡ 49\n", "0) ≡ 48\n", "args"),
+            ("first_setting", "[ key, four ]", "[ four, key ]", "last"),
+            ("no_rounding", "481) ≡ 496", "481) ≡ 481", "round_up"),
+            ("missing_guard", "0x1d1f0", "0x191f0", "reserve"),
+        ]
+        for label, old, new, target in changes:
+            if text.count(old) != 1:
+                raise ValueError(f"cannot locate the profile mutation {label}")
+            path.write_text(text.replace(old, new), encoding="utf-8")
+            failed = expect_mismatch(src, "A64Initial.Profiles")
+            path.write_text(text, encoding="utf-8")
+            if failed != [target]:
+                raise ValueError(f"wrong theorem failed for {label}: {failed}")
+            result["negative"][label] = failed
+    if report:
+        publish(report, result)
+    print(f"A64Initial: accepted {len(modules)} modules, {count} declarations, "
           "no axioms, holes or cached proof")
 
 
@@ -1811,8 +1866,8 @@ def verify(inputs, work, report=None, negative=False, mir_dir=None, crate_dir=No
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--case", choices=[*CASES, "checked", "process", "chain", "layout", *AUTOMATIC, *SCALARS, "semantics", "lowering", "launch", "startup", "boot", "literal", "selection", "constants", "syscalls", "adapters", "buffers", "contracts", "all"], default="contract",
-                        help="replay checked builds or construct process or all-input call chain proofs, check ELF page isolation, x18 independence, allocation and stack lowering, an ELF, startup, entry to main, literal, selection, constant loads, syscall wrappers, compatibility adapters, buffer conversions, both contracts, or all three main examples")
+    parser.add_argument("--case", choices=[*CASES, "checked", "process", "chain", "layout", *AUTOMATIC, *SCALARS, "semantics", "lowering", "launch", "initial", "startup", "boot", "literal", "selection", "constants", "syscalls", "adapters", "buffers", "contracts", "all"], default="contract",
+                        help="replay checked builds or construct process or all-input call chain proofs, check ELF page isolation, x18 independence, Linux inputs, allocation and stack lowering, an ELF, startup, entry to main, literal, selection, constant loads, syscall wrappers, compatibility adapters, buffer conversions, both contracts, or all three main examples")
     inputs_group = parser.add_mutually_exclusive_group()
     inputs_group.add_argument("--elf", type=Path, help="read this already built PIE, never execute it")
     inputs_group.add_argument("--elf-dir", type=Path, help="read PIEs named contract, minimum, wide")
@@ -1824,6 +1879,8 @@ def main():
     parser.add_argument("--caller-id", type=lambda x: int(x, 0), help="verdict MIR item ID of the caller for forward or forward-total")
     parser.add_argument("--function-id", type=lambda x: int(x, 0), help="verdict MIR item ID for automatic integer proofs")
     parser.add_argument("--checked-mir", type=Path, help="verdict --mir of this checked executable")
+    parser.add_argument("--invocation", type=Path,
+                        help="add a process or chain proof for argv, envp and an optional stack_limit_bytes in JSON")
     parser.add_argument("--certificate", type=Path, help="also demand a byte-identical compiler certificate")
     parser.add_argument("--selection-mir", type=Path, help="verdict --mir file for --case selection --elf PIE")
     parser.add_argument("--main-offset", type=lambda n: int(n, 0),
@@ -1841,6 +1898,8 @@ def main():
     parser.add_argument("--negative", action="store_true", help="also check deliberate byte changes")
     args = parser.parse_args()
     refinement = args.case in ("contracts", "all")
+    if args.invocation and args.case not in ("process", "chain"):
+        parser.error("--invocation requires --case process or chain")
     if args.call and args.case != "syscalls":
         parser.error("--call requires --case syscalls")
     if args.main_offset is not None and args.case != "boot":
@@ -1883,16 +1942,17 @@ def main():
         from certificate import replay
         with tempfile.TemporaryDirectory() as tmp:
             replay(args.elf, args.checked_mir, args.certificate, Path(tmp), args.report,
-                   args.negative, check_tree, expect_mismatch, mode="replay" if args.case == "checked" else args.case)
+                   args.negative, check_tree, expect_mismatch, mode="replay" if args.case == "checked" else args.case,
+                   invocation=args.invocation)
         return
     if args.checked_mir or args.certificate:
         parser.error("--checked-mir and --certificate require --case checked, process or chain")
-    if args.case in ("lowering", "semantics", "launch"):
+    if args.case in ("lowering", "semantics", "launch", "initial"):
         if args.elf or args.sdk or args.elf_dir or args.literal_mir:
             parser.error("this proof uses no input executable")
         with tempfile.TemporaryDirectory() as tmp:
             verify_case = {"lowering": verify_lowering, "semantics": verify_semantics,
-                           "launch": verify_launch}[args.case]
+                           "launch": verify_launch, "initial": verify_initial}[args.case]
             verify_case(Path(tmp), args.report, args.negative)
         return
     if args.case == "literal":

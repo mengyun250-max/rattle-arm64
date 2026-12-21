@@ -3,13 +3,14 @@ from A64.Decode use Bad, Inst, decode
 from A64.Machine use
     Brk, Fault, Map, Next, Result, State, Svc, execute, fetch, forward, iterate, step
 from A64.Platform use avoids
-from A64.Script use Program, Started, after_guard, begin, limits, memory, reply, s2, s3, s4, s5
+from A64.Script use
+    Program, Started, after_guard, begin, limits, mapped, memory, reply, s2, s3, s4, s5
 from A64.Word use W
 from A64Check.Android use Protected, protect
 from A64Check.Exit use Clean, Exits
 from A64Check.Finish use find
 from A64Check.Reserved use audit
-from A64Semantics.StackView use live, one
+from A64Semantics.StackView use Span, active, ceiling, single, standard
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌
 from native.Bool use eqb, leb
 from std.Bool use Bool, cond, false, true, ◌&&◌
@@ -21,8 +22,8 @@ from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 abbrev pub inspect : ℕ → ℕ
 inspect w = cond (avoids (decode w)) w 0
 
-abbrev pub checked : Program → Map
-checked p = record (live p) { image = λ a. inspect ((live p).image a) }
+abbrev pub on_stack : Program → Span → Map
+on_stack p w = record (active p w) { image = λ a. inspect ((active p w).image a) }
 
 word : (w : ℕ) (b : Bool) → decode (cond b w 0) ≡ cond b (decode w) Bad
 word w true = refl
@@ -33,24 +34,25 @@ test : (w : ℕ) (b : Bool)
 test w true = word w (avoids (decode w))
 test w false = refl
 
-op : (p : Program) (pc : ℕ)
-    → let i = fetch (memory p 6) pc in fetch (checked p) pc ≡ cond (avoids i) i Bad
-op p pc =
-    test ((live p).image (pc - (live p).base))
-      (eqb (pc % 4) 0 && leb (live p).base pc && leb (pc + 4) W)
+op : (p : Program) (w : Span) (pc : ℕ)
+    → let i = fetch (mapped p (ceiling w) 6) pc in fetch (on_stack p w) pc ≡ cond (avoids i) i Bad
+op p w pc =
+    test ((active p w).image (pc - (active p w).base))
+      (eqb (pc % 4) 0 && leb (active p w).base pc && leb (pc + 4) W)
 
 distribute : (m : Map) (s : State) (i : Inst) (b : Bool)
     → execute m s (cond b i Bad) ≡ cond b (execute m s i) Fault
 distribute m s i true = refl
 distribute m s i false = refl
 
-pub guard : (p : Program) (s : State)
-    → let m = memory p 6 in step (checked p) s ≡ cond (avoids (fetch m s.pc)) (step m s) Fault
-guard p s =
-    let i = fetch (memory p 6) s.pc in
-    ap (execute (checked p) s) (op p s.pc)
-    ∙ distribute (checked p) s i (avoids i)
-    ∙ ap (λ r. cond (avoids i) r Fault) (one p s)
+pub screen : (p : Program) (w : Span) (s : State)
+    → let m = mapped p (ceiling w) 6 in
+      step (on_stack p w) s ≡ cond (avoids (fetch m s.pc)) (step m s) Fault
+screen p w s =
+    let i = fetch (mapped p (ceiling w) 6) s.pc in
+    ap (execute (on_stack p w) s) (op p w s.pc)
+    ∙ distribute (on_stack p w) s i (avoids i)
+    ∙ ap (λ r. cond (avoids i) r Fault) (single p w s)
 
 stuck : (m : Map) (n : ℕ) → iterate m n Fault ≡ Fault
 stuck m zero = refl
@@ -65,24 +67,38 @@ passed m n false r last good h = grind_qf (stuck m n, h, good)
 
 -- No global scan of the file. An arbitrary successful trace on the
 -- screened map is a trace on the unmodified map, including all audits.
+pub move : (p : Program) (w : Span) (n : ℕ) (r last : Result)
+    → last ≢ Fault
+    → iterate (on_stack p w) n r ≡ last
+    → let m = mapped p (ceiling w) 6 in
+      (iterate m n r ≡ last) × (audit m n r ≡ true) × ((find m n r).0 ≡ n)
+move p w zero r last good h = (h, refl, refl)
+move p w (suc n) (Next s) last good h =
+    let m = mapped p (ceiling w) 6 in
+    let b = avoids (fetch m s.pc) in
+    let same = screen p w s in
+    let path = ap (iterate (on_stack p w) n) (sym same) ∙ h in
+    let ok = passed (on_stack p w) n b (step m s) last good path in
+    let t =
+      move p w n (step m s) last good
+        (ap (λ keep. iterate (on_stack p w) n (cond keep (step m s) Fault)) (sym ok) ∙ path) in
+    (t.0, rw ok t.1, ap suc t.2)
+move p w (suc n) Fault last good h = grind_qf
+move p w (suc n) (Brk k s) last good h = grind_qf
+move p w (suc n) (Svc k s) last good h = grind_qf
+
+abbrev pub checked : Program → Map
+checked p = on_stack p standard
+
+pub guard : (p : Program) (s : State)
+    → let m = memory p 6 in step (checked p) s ≡ cond (avoids (fetch m s.pc)) (step m s) Fault
+guard p = screen p standard
+
 pub transfer : (p : Program) (n : ℕ) (r last : Result)
     → last ≢ Fault
     → iterate (checked p) n r ≡ last
     → let m = memory p 6 in (iterate m n r ≡ last) × (audit m n r ≡ true) × ((find m n r).0 ≡ n)
-transfer p zero r last good h = (h, refl, refl)
-transfer p (suc n) (Next s) last good h =
-    let m = memory p 6 in
-    let b = avoids (fetch m s.pc) in
-    let same = guard p s in
-    let path = ap (iterate (checked p) n) (sym same) ∙ h in
-    let ok = passed (checked p) n b (step m s) last good path in
-    let t =
-      transfer p n (step m s) last good
-        (ap (λ keep. iterate (checked p) n (cond keep (step m s) Fault)) (sym ok) ∙ path) in
-    (t.0, rw ok t.1, ap suc t.2)
-transfer p (suc n) Fault last good h = grind_qf
-transfer p (suc n) (Brk k s) last good h = grind_qf
-transfer p (suc n) (Svc k s) last good h = grind_qf
+transfer p = move p standard
 
 pub erase : (p : Program) (n : ℕ) (r : Result) (last : State)
     → iterate (checked p) n r ≡ Svc 0 last

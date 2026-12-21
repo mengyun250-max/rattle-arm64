@@ -1,0 +1,49 @@
+-- SPDX-License-Identifier: Apache-2.0
+use A64Initial.StackPlan as S
+use A64Initial.Vectors as V
+from A64Initial.Vectors use Command, Strings
+from Prim.Native.Nat use ℕ
+from std.Bool use false
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use refl, ◌≡◌
+
+abbrev cmd : Strings → ℕ → Command
+cmd env soft = record { argv = [ [ 47, 97 ], [] ]; envp = env; soft = soft }
+
+abbrev key : List ℕ
+key = [ 82, 65, 84, 84, 76, 69, 95, 83, 84, 65, 67, 75, 95, 66, 89, 84, 69, 83, 61 ]
+
+abbrev four : List ℕ
+four = key ++ [ 52, 49, 57, 52, 51, 48, 52 ]
+
+-- Counts include the empty argument, the two NULL pointers and the
+-- spare byte requested by linux_start, which is outside MIR strings.
+pub args : V.needed (cmd [ [ 65, 61, 48 ] ] 0) ≡ 49
+args = refl
+
+pub embedded_zero : V.fits (cmd [ [ 65, 0, 66 ] ] 0) ≡ false
+embedded_zero = refl
+
+pub fallback : S.requested (cmd [] 0xffffffffffffffff) ≡ 8388608
+fallback = refl
+
+pub soft_limit : S.requested (cmd [] 1048576) ≡ 1048576
+soft_limit = refl
+
+pub override : S.requested (cmd [ four ] 16777216) ≡ 4194304
+override = refl
+
+pub last : S.requested (cmd [ key, four ] 0) ≡ 4194304
+last = refl
+
+pub malformed : S.fits (cmd [ four, key ++ [ 49, 65 ] ] 0) ≡ false
+malformed = refl
+
+pub no_overlap : S.fits (cmd [] 0x50000000) ≡ false
+no_overlap = refl
+
+pub round_up : S.usable (cmd [] 481) ≡ 496
+round_up = refl
+
+pub reserve : S.allocation (cmd [] 496) ≡ 0x1d1f0
+reserve = refl

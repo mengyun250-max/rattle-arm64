@@ -1,0 +1,122 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Machine use Map, Next, State, put, run
+use A64.Script as Ref
+from A64.Script use Program, mapped, reply, sp
+from A64.Word use W
+from A64Initial.Environment use Input, Same
+use A64Initial.Segment as S
+use A64Initial.StackPlan as Stack
+use A64Initial.Vectors as V
+from A64Initial.Vectors use Command, copied, fits, incoming, needed, region, seed
+from A64Semantics.Invoke use bl_at
+from A64Semantics.MainPlan use dest
+from A64Semantics.StackView use ceiling
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌
+from std.Bool use true
+from std.Path use refl, ◌≡◌
+
+-- Independently derive the argument and stack allocations. Check the
+-- actual request at each boundary before using a successful kernel reply.
+mod _ (p : Program) (c : Command) (u : Input) where
+  abbrev pub x : ℕ
+  x = u.registers 18
+
+  abbrev memory : ℕ → Map
+  memory = mapped p (ceiling (Stack.bounds c))
+
+  abbrev first : State
+  first = seed c p u
+
+  abbrev second : State
+  second =
+      let z = S.end (memory 0) first in
+      record (reply z 0) { mem = put (put z.mem (sp - 112) c.soft) (sp - 104) (W - 1) }
+
+  abbrev third : State
+  third = reply (S.end (memory 1) second) 0x20000000
+
+  abbrev want : State
+  want = record (Ref.s3 p) { r = put (Ref.s3 p).r 1 (needed c) }
+
+  abbrev fourth : State
+  fourth = reply (S.end (memory 2) third) region
+
+  abbrev action : State
+  action = S.end (memory 3) fourth
+
+  abbrev fifth : State
+  fifth = reply action 0
+
+  abbrev grant : State
+  grant = record (Ref.s5 p) { r = put (Ref.s5 p).r 1 (Stack.allocation c) }
+
+  abbrev sixth : State
+  sixth = reply (S.end (memory 4) fifth) 0x30000000
+
+  abbrev pub after : State
+  after = reply (S.end (memory 5) sixth) 0
+
+  abbrev pub Requests : Type 0
+  Requests =
+      Same x (S.attempt (memory 0) first).1 (Ref.s1 p)
+      × Same x (S.attempt (memory 1) second).1 (Ref.s2 p)
+      × Same x (S.attempt (memory 2) third).1 want
+      × Same x (S.attempt (memory 3) fourth).1 (Ref.s4 p)
+      × Same x (S.attempt (memory 4) fifth).1 grant
+      × Same x (S.attempt (memory 5) sixth).1 (Ref.s6 p)
+
+  abbrev pub Arguments : Type 0
+  Arguments =
+      let m = memory 0 in
+      let q = V.call m first in
+      (run m 24 first ≡ Next q)
+      × (bl_at m q.pc (dest m q.pc) ≡ true)
+      × (q.r 0 ≡ V.argc c)
+      × (q.r 1 ≡ sp + 8)
+      × (q.r 2 ≡ sp + 8 * (V.argc c + 2))
+      × (q.r 3 ≡ V.descriptor p)
+      × (q.r 4 ≡ V.settings p)
+      × (q.r 5 ≡ 0x800000)
+      × (q.r 6 ≡ 0x19000)
+      × (V.globals p ≡ true)
+
+  abbrev pub Contents : Type 0
+  Contents =
+      (fits c ≡ true)
+      × (Stack.fits c ≡ true)
+      × (incoming c first ≡ true)
+      × (copied c action ≡ true)
+      × (action.mem (sp - 144) ≡ 1)
+      × (action.mem (sp - 136) ≡ 0)
+      × (action.mem (sp - 128) ≡ 0)
+      × (action.mem (sp - 120) ≡ 0)
+      × Arguments
+      × (V.recorded c p action ≡ true)
+      × (action.mem (V.settings p + 16) ≡ Stack.fallback c)
+      × (action.mem (V.settings p + 24) ≡ 0x20000000)
+
+  abbrev pub Audit : Type 0
+  Audit =
+      S.Audit (memory 0) first
+      × S.Audit (memory 1) second
+      × S.Audit (memory 2) third
+      × S.Audit (memory 3) fourth
+      × S.Audit (memory 4) fifth
+      × S.Audit (memory 5) sixth
+
+  abbrev pub Trace : Type 0
+  Trace =
+      S.Checked (memory 0) first x
+      × S.Checked (memory 1) second x
+      × S.Checked (memory 2) third x
+      × S.Checked (memory 3) fourth x
+      × S.Checked (memory 4) fifth x
+      × S.Checked (memory 5) sixth x
+
+  pub checked : Requests → Audit → Trace
+  checked h a = (S.sound (memory 0) first x (Ref.s1 p) refl h.0 a.0,
+      S.sound (memory 1) second x (Ref.s2 p) h.0.10 h.1 a.1,
+      S.sound (memory 2) third x want h.1.10 h.2 a.2,
+      S.sound (memory 3) fourth x (Ref.s4 p) h.2.10 h.3 a.3,
+      S.sound (memory 4) fifth x grant h.3.10 h.4 a.4,
+      S.sound (memory 5) sixth x (Ref.s6 p) h.4.10 h.5 a.5)

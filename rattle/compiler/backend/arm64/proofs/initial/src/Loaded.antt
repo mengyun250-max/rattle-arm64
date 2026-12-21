@@ -1,0 +1,98 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Machine use Bank, Brk, Fault, Map, Next, Result, State, Svc, iterate, step
+from A64.Script use after_guard
+from A64Check.Correct use byte
+from A64Check.Exit use Clean
+from A64Execution.Closed use main
+from A64Execution.Complete use steps
+from A64Execution.Enter use run
+from A64Execution.Solo use single
+from A64Replay.Packed use Calls, Crates, linked
+from A64Replay.Sound use entry
+use A64Semantics.AtMain as Input
+use A64Semantics.Dispatch as D
+from A64Semantics.Invoke use Resumes
+use A64Semantics.MainCall as Call
+from A64Semantics.MainExit use Branches, Halt
+from A64Semantics.MainPlan use forwards
+use A64Semantics.MainSource as Source
+use A64Semantics.Process as C
+from Prim.Native.Nat use suc, zero, ℕ
+from RattleGuarantees.Verified use with_statics
+from RattleLanguage.Syntax use Static, int, u8
+from RattleLanguage.Types use scalar
+from RattleMachine.Machine use Steps, halted, returned
+from RattleMachine.Thread use new_thread
+from RattleMemory.Memory use Memory
+from std.List use List, []
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+-- No instruction may step past an SVC. Two certificates need not
+-- supply the same duration in order to agree on the result.
+unique : (m : Map) (r : Result) (n k : ℕ) (s t : State)
+    → iterate m n r ≡ Svc 0 s
+    → iterate m k r ≡ Svc 0 t
+    → s ≡ t
+unique m r zero zero s t h e = grind_qf only (h, e)
+unique m (Next u) zero (suc k) s t h e = grind_qf only h
+unique m (Next u) (suc n) zero s t h e = grind_qf only e
+unique m (Next u) (suc n) (suc k) s t h e = unique m (step m u) n k s t h e
+unique m (Svc j u) zero (suc k) s t h e = grind_qf only e
+unique m (Svc j u) (suc n) k s t h e = grind_qf only h
+unique m (Brk j u) zero (suc k) s t h e = grind_qf only e
+unique m (Brk j u) (suc n) k s t h e = grind_qf only h
+unique m Fault zero (suc k) s t h e = grind_qf only e
+unique m Fault (suc n) k s t h e = grind_qf only h
+
+mod _ (d id : ℕ) (crates : Crates) where
+  -- This fragment never consults a static. Re-run the structural
+  -- construction with the loaded MIR. Its steps work for any initial memory.
+  abbrev pub Stable : ℕ → Type 0
+  Stable v =
+      (calls : Calls) (more : List Static) (mem : Memory)
+      → Steps (with_statics more (linked d calls crates)) (single mem (new_thread (entry id)))
+          (halted (returned (byte v)) [])
+
+  mod _ (file : Bank) (size : ℕ) where
+    abbrev m : Map
+    m = C.m d id crates file size
+
+    abbrev s : State
+    s = C.s d id crates file size
+
+    pub stable : (v : ℕ)
+        → C.Entered d id crates file size
+        → C.Reached d id crates file size
+        → ((calls : Calls) → C.Linked d id crates file size calls)
+        → C.Route d id crates file size
+        → C.Inputs d id crates file size
+        → C.Body d id crates file size
+        → C.Compare d id crates file size
+        → let test = C.test d id crates file size in
+          Branches Clean m s test.on test.off
+          → Halt Clean m (after_guard (C.p d id crates file size)) v
+          → Stable v
+    stable v entered reached link route inputs shape cmp branches ref calls more mem =
+        let p = with_statics more (linked d calls crates) in
+        let f = Call.fn d id crates m s in
+        let id0 = Call.outer d id crates m s in
+        let ctx = Call.ctx d id crates m s calls in
+        let test = C.test d id crates file size in
+        let arg = Input.ready ctx f (Call.entered d id crates m s) inputs.0 inputs.1 in
+        let h =
+          D.run p (Call.count crates) id0 m s (Call.args d id crates m s) (forwards f) route arg in
+        let a = h.2.1 in
+        let bits : h.0 ≡ a.0 = grind_qf only a.1 in
+        let e =
+          C.to_exit d id crates file size h.0 entered reached shape cmp branches h.1
+            (subst (Resumes m s) (sym bits) a.2) in
+        let t = after_guard (C.p d id crates file size) in
+        let eq = unique m (Next t) e.0 ref.0 e.1 ref.1 e.2 ref.2 in
+        let same = sym e.4 ∙ ap (λ z. z.r 0) eq ∙ ref.4 in
+        let root = Call.root d id crates m s in
+        let body =
+          Source.source p ctx root id0 (Call.xs d id crates m s) test.t test.limit test.on test.off
+            h.0 m s shape h.1 h.2 in
+        let result = byte (Call.status d id crates m s h.0) in
+        let path = run p root (main id) [] (scalar (int u8)) ctx result (link calls).0 body in
+        rw (sym same) (steps p (entry id) result mem path)

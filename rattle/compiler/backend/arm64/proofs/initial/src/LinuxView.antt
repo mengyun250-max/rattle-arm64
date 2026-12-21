@@ -1,0 +1,88 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Byte use get
+from A64.Machine use Bank
+from A64.Script use Program
+from A64Initial.Vectors use Command, descriptor, first, region, strings
+from A64Semantics.VerifyCode use both
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌
+from RattleLanguage.Bytes use byte_number
+from RattleLinuxInputs.Inputs use input_bounds_id, input_bytes_id, input_pointers_id
+from RattleMemory.Memory use Block, Memory, holds_static
+from native.Bool use eqb
+from native.List use length
+from std.Bool use Bool, false, not, true, ◌&&◌
+from std.List use [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+abbrev agrees : ℕ → Option ℕ → Bool
+agrees x none = false
+agrees x (some y) = eqb x y
+
+abbrev bytes : Bank → Block → ℕ → ℕ → Bool
+bytes bank b a zero = true
+bytes bank b a (suc n) = agrees (get bank a) (byte_number (b.contents a)) && bytes bank b (a + 1) n
+
+one : (x : ℕ) (y : Option ℕ) → agrees x y ≡ true → y ≡ some x
+one x none h = grind_qf
+one x (some y) h = grind_qf h
+
+-- Every byte, including both NULL pointers and all six bounds. This
+-- compares numerical contents. MIR keeps its own pointer provenance.
+pub every : (bank : Bank) (b : Block) (a n : ℕ)
+    → bytes bank b a n ≡ true
+    → (i : ℕ) → i < n
+    → byte_number (b.contents (a + i)) ≡ some (get bank (a + i))
+every bank b a zero ok i h = grind_qf only h
+every bank b a (suc n) ok zero h =
+    let z : a + 0 ≡ a = omega in rw z (one (get bank a) (byte_number (b.contents a)) (both ok).0)
+every bank b a (suc n) ok (suc i) h =
+    let e : a + suc i ≡ a + 1 + i = omega in rw e (every bank b (a + 1) n (both ok).1 i (omega h))
+
+abbrev block : Bank → Block → ℕ → ℕ → ℕ → Bool
+block bank b id a n =
+    holds_static id b
+    && b.live
+    && not b.writable
+    && eqb b.addresses.start a
+    && eqb b.addresses.size n
+    && bytes bank b a n
+
+abbrev pub same : Program → Command → Bank → Memory → Bool
+same p c bank [ bs, ps, ds ] =
+    block bank bs input_bytes_id (first c) (length (strings c))
+    && block bank ps input_pointers_id region (first c - region)
+    && block bank ds input_bounds_id (descriptor p) 48
+same p c bank _ = false
+
+abbrev pub BlockAt : Bank → Block → ℕ → ℕ → ℕ → Type 0
+BlockAt bank b id a n =
+    (holds_static id b ≡ true)
+    × (b.live ≡ true)
+    × (b.writable ≡ false)
+    × (b.addresses.start ≡ a)
+    × (b.addresses.size ≡ n)
+    × ((i : ℕ) → i < n → byte_number (b.contents (a + i)) ≡ some (get bank (a + i)))
+
+at : (bank : Bank) (b : Block) (id a n : ℕ) → block bank b id a n ≡ true → BlockAt bank b id a n
+at bank b id a n ok = (grind_qf ok, grind_qf ok, grind_qf ok, grind_qf ok, grind_qf ok,
+    every bank b a n (grind_qf ok))
+
+abbrev pub View : Program → Command → Bank → Memory → Type 0
+View p c bank mem =
+    (bs ps ds : Block) × (mem ≡ bs ∷ ps ∷ ds ∷ [])
+    × BlockAt bank bs input_bytes_id (first c) (length (strings c))
+    × BlockAt bank ps input_pointers_id region (first c - region)
+    × BlockAt bank ds input_bounds_id (descriptor p) 48
+
+pub sound : (p : Program) (c : Command) (bank : Bank) (mem : Memory)
+    → same p c bank mem ≡ true
+    → View p c bank mem
+sound p c bank [ bs, ps, ds ] h = (bs, ps, ds, refl,
+    at bank bs input_bytes_id (first c) (length (strings c)) (grind_qf only h),
+    at bank ps input_pointers_id region (first c - region) (grind_qf only h),
+    at bank ds input_bounds_id (descriptor p) 48 (grind_qf only h))
+sound p c bank [] h = grind_qf only h
+sound p c bank [ a ] h = grind_qf only h
+sound p c bank [ a, b ] h = grind_qf only h
+sound p c bank (a ∷ b ∷ d ∷ e ∷ rest) h = grind_qf only h

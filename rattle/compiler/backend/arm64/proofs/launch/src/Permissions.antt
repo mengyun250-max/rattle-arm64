@@ -2,7 +2,7 @@
 from A64.Decode use Bad, decode
 from A64.Elf use address, readable, va
 from A64.Machine use Bank, Fault, Map, State, allowed, fetch, step
-from A64.Script use bias, memory
+from A64.Script use bias, mapped
 from A64.Word use W
 from A64Check.Exit use program
 from A64Launch.Pages use Separate, apart
@@ -25,8 +25,8 @@ pub legal : (m : Map) (s : State) → step m s ≢ Fault → fetch m s.pc ≢ Ba
 legal m s ok bad = ok (rw bad refl)
 
 mod _ (f : Bank) (len : ℕ) where
-  abbrev map : ℕ → Map
-  map phase = memory (program f len) phase
+  abbrev map : ℕ → ℕ → Map
+  map = mapped (program f len)
 
   abbrev pub Instruction : ℕ → Type 0
   Instruction pc =
@@ -35,10 +35,11 @@ mod _ (f : Bank) (len : ℕ) where
       × (pc + 4 ≤ bias + va f 3)
       × (pc + 4 ≤ W)
       × (pc - bias + 4 ≤ len)
-      × ((map 0).image (pc - bias) ≡ f (pc - bias))
+      × ((map 0 0).image (pc - bias) ≡ f (pc - bias))
 
-  pub executable : (phase pc : ℕ) → Sections f len → fetch (map phase) pc ≢ Bad → Instruction pc
-  executable phase pc h good =
+  pub executable :
+      (ceiling phase pc : ℕ) → Sections f len → fetch (map ceiling phase) pc ≢ Bad → Instruction pc
+  executable ceiling phase pc h good =
       let a = pc - bias in
       let q =
         selected (eqb (pc % 4) 0 && leb bias pc && leb (pc + 4) W) (readable f len a)
@@ -47,25 +48,25 @@ mod _ (f : Bank) (len : ℕ) where
       (grind_qf q.0, grind_qf (q.0, q.1), grind_qf (h.code, q.0, q.1), grind_qf q.0,
         grind_qf (q.1, offset), rw (q.1, offset) refl)
 
-  pub writable : (phase a : ℕ)
+  pub writable : (ceiling phase a : ℕ)
       → Sections f len
-      → allowed (map phase) false a ≡ true
+      → allowed (map ceiling phase) false a ≡ true
       → (bias + va f 3 ≤ a) × (a + 8 ≤ W)
-  writable phase a h store = (grind_qf (h.end, store), grind_qf store)
+  writable ceiling phase a h store = (grind_qf (h.end, store), grind_qf store)
 
   -- Cross-phase separation also covers fresh anonymous mappings and the
   -- original process stack. Compare the last opcode byte to the first
   -- byte of the store cell so that no partial alias is possible.
   abbrev pub Protected : Type 0
   Protected =
-      (before after : ℕ) (s : State) (a : ℕ)
-      → step (map before) s ≢ Fault
-      → allowed (map after) false a ≡ true
+      (high1 before high2 after : ℕ) (s : State) (a : ℕ)
+      → step (map high1 before) s ≢ Fault
+      → allowed (map high2 after) false a ≡ true
       → Instruction s.pc × (s.pc + 4 ≤ a) × Separate (s.pc + 3) a
 
   pub protect : Sections f len → Protected
-  protect h before after s a ran store =
-      let code = executable before s.pc h (legal (map before) s ran) in
-      let lo = (writable after a h store).0 in
+  protect h high1 before high2 after s a ran store =
+      let code = executable high1 before s.pc h (legal (map high1 before) s ran) in
+      let lo = (writable high2 after a h store).0 in
       (code, omega (code.2, lo),
         apart (s.pc + 3) a (bias + va f 3) (omega h.rw.4) (omega code.2) lo)

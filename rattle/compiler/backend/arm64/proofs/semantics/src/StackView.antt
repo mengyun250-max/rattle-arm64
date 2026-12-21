@@ -8,7 +8,7 @@ from A64.Decode use
     Unscaled, WideAdd, WriteFlags
 from A64.Machine use
     Brk, Fault, Map, Next, Result, State, Svc, allowed, cell, execute, fetch, iterate, run, step
-from A64.Script use Program, memory
+from A64.Script use Program, mapped, memory
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
 from native.Bool use leb
 from std.Bool use Bool, true, ◌&&◌
@@ -16,17 +16,37 @@ from std.Path use ap, refl, ◌∙◌, ◌≡◌
 
 -- The stack of the initial process and the stack granted by mmap
 -- are both live after mprotect. Select the latter for frame bounds.
-abbrev pub live : Program → Map
-live p = record (memory p 6) { low = 0x3001d000; high = 0x3081d000; extra = allowed (memory p 6) }
+pub record Span : Type 0 where
+  pub top : ℕ
+  pub padding : ℕ
 
-sufficient :
-    (p : Program) (a : ℕ) (b : Bool) → cell (live p) a ≡ true → allowed (memory p 6) b a ≡ true
-sufficient p a b h =
-    let within : leb 0x30004000 a && leb (a + 8) 0x30820000 ≡ true = grind_qf h in
-    let granted : (memory p 6).extra b a ≡ true = grind_qf only within in grind_qf only (granted, h)
+abbrev pub ceiling : Span → ℕ
+ceiling r = r.top + r.padding
+
+abbrev pub standard : Span
+standard = record { top = 0x3081d000; padding = 0x3000 }
+
+abbrev pub active : Program → Span → Map
+active p r =
+    let m = mapped p (ceiling r) 6 in record m { low = 0x3001d000; high = r.top; extra = allowed m }
+
+abbrev pub live : Program → Map
+live p = active p standard
+
+sufficient : (p : Program) (r : Span) (a : ℕ) (b : Bool)
+    → cell (active p r) a ≡ true
+    → allowed (mapped p (ceiling r) 6) b a ≡ true
+sufficient p r a b h =
+    let within : leb 0x30004000 a && leb (a + 8) (ceiling r) ≡ true = grind_qf h in
+    let granted : (mapped p (ceiling r) 6).extra b a ≡ true = grind_qf only within in
+    grind_qf only (granted, h)
+
+pub agrees : (p : Program) (r : Span) (b : Bool) (a : ℕ)
+    → allowed (active p r) b a ≡ allowed (mapped p (ceiling r) 6) b a
+agrees p r b a = grind_qf (sufficient p r a b)
 
 pub same : (p : Program) (b : Bool) (a : ℕ) → allowed (live p) b a ≡ allowed (memory p 6) b a
-same p b a = grind_qf (sufficient p a b)
+same p = agrees p standard
 
 -- The machine observes permissions only through allowed.
 congruent : (m n : Map) (s : State)
@@ -86,8 +106,13 @@ congruent first second s h (ExtendAdd d n m) = refl
 congruent first second s h (Supervisor k) = refl
 congruent first second s h (Breakpoint k) = refl
 
+pub single :
+    (p : Program) (r : Span) (s : State) → step (active p r) s ≡ step (mapped p (ceiling r) 6) s
+single p r s =
+    congruent (active p r) (mapped p (ceiling r) 6) s (agrees p r) (fetch (active p r) s.pc)
+
 pub one : (p : Program) (s : State) → step (live p) s ≡ step (memory p 6) s
-one p s = congruent (live p) (memory p 6) s (same p) (fetch (live p) s.pc)
+one p = single p standard
 
 pub all : (p : Program) (k : ℕ) (r : Result) → iterate (live p) k r ≡ iterate (memory p 6) k r
 all p zero r = refl

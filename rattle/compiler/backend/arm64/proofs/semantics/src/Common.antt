@@ -13,11 +13,11 @@ from std.Path use sym, ◌≡◌
 mod _ (d id : ℕ) (crates : Crates) (m : Map) (s : State) where
   abbrev pub Across : Calls → ℕ → Type 0
   Across calls y =
-      (t : State)
-      → C.args d id crates m t ≡ C.args d id crates m s
-      → C.Route d id crates m t
-      → C.Inputs d id crates m t
-      → C.Reply d id crates m t calls y
+      (other : Map) (t : State)
+      → C.args d id crates other t ≡ C.args d id crates m s
+      → C.Route d id crates other t
+      → C.Inputs d id crates other t
+      → C.Reply d id crates other t calls y
 
   pub value : (calls : Calls)
       → C.Route d id crates m s
@@ -33,9 +33,9 @@ mod _ (d id : ℕ) (crates : Crates) (m : Map) (s : State) where
       let given = Input.ready ctx f (C.entered d id crates m s) initial.0 initial.1 in
       let h = D.uniform p (C.count crates) id0 m s args b path given in
       (h.0, h.1,
-        λ t same route inputs.
-          let v : D.Verified p.functions p.declarations (C.count crates) id0 m t args b =
+        λ other t same route inputs.
+          let v : D.Verified p.functions p.declarations (C.count crates) id0 other t args b =
             rw (sym same) route in
-          let a : Arguments ctx f args (C.entered d id crates m t) =
-            rw (sym same) (Input.ready ctx f (C.entered d id crates m t) inputs.0 inputs.1) in
-          rw same (h.2 t v a))
+          let a : Arguments ctx f args (C.entered d id crates other t) =
+            rw (sym same) (Input.ready ctx f (C.entered d id crates other t) inputs.0 inputs.1) in
+          rw same (h.2 other t v a))

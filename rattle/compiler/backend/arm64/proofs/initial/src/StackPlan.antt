@@ -1,0 +1,54 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Word use W
+from A64Initial.Vectors use Command, Strings
+from A64Semantics.StackView use Span, ceiling
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, ◌&&◌
+from std.List use List, [], ◌∷◌
+
+-- Match linux_start against an independently calculated mmap request.
+-- The last RATTLE_STACK_BYTES entry wins, even if an earlier one was invalid.
+abbrev maximum : ℕ
+maximum = 0x10000000000
+
+abbrev key : List ℕ
+key = [ 82, 65, 84, 84, 76, 69, 95, 83, 84, 65, 67, 75, 95, 66, 89, 84, 69, 83, 61 ]
+
+abbrev decimal : ℕ → List ℕ → ℕ
+decimal n [] = n
+decimal n (x ∷ xs) =
+    let a = n * 10 + (x - 48) in cond (leb 48 x && leb x 57 && leb a maximum) (decimal a xs) 0
+
+abbrev setting : ℕ → List ℕ → List ℕ → ℕ
+setting n [] xs = decimal 0 xs
+setting n (_ ∷ _) [] = n
+setting n (k ∷ rest) (x ∷ xs) = cond (eqb k x) (setting n rest xs) n
+
+abbrev parsed : ℕ → Strings → ℕ
+parsed n [] = n
+parsed n (s ∷ more) = parsed (setting n key s) more
+
+abbrev round : ℕ → ℕ → ℕ
+round k n = (k - n % k) % k
+
+mod _ (c : Command) where
+  abbrev pub fallback : ℕ
+  fallback = cond (ltb 0 c.soft && leb c.soft maximum) c.soft 0x800000
+
+  abbrev pub requested : ℕ
+  requested = parsed fallback c.envp
+
+  abbrev pub usable : ℕ
+  usable = requested + round 16 requested
+
+  -- 16 KiB guard followed by the 100 KiB runtime reserve.
+  abbrev pub allocation : ℕ
+  allocation = 0x1d000 + usable
+
+  abbrev pub bounds : Span
+  bounds = let top = 0x30000000 + allocation in record { top = top; padding = round 0x4000 top }
+
+  -- Keep the entire grant strictly below the live initial stack.
+  abbrev pub fits : Bool
+  fits = ltb c.soft W && ltb 0 requested && leb requested maximum && leb (ceiling bounds) 0x7fffc000

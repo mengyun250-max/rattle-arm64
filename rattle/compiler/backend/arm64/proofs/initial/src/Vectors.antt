@@ -1,0 +1,116 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Byte use get
+from A64.Elf use filesz, memsz, va
+from A64.Machine use Bank, Map, State, put, run
+from A64.Script use Program, arg, begin, bias, memory, ram, range, sp
+from A64Initial.Environment use Input
+from A64Semantics.MainExit use before
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌
+from RattleLinuxInputs.Inputs use Inputs, input_bytes, linux_loader, terminated
+from native.Bool use eqb, leb, ltb
+from native.List use length
+from std.Bool use Bool, cond, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+
+abbrev pub Strings : Type 0
+Strings = List (List ℕ)
+
+pub record Command : Type 0 where
+  pub argv : Strings
+  pub envp : Strings
+  pub soft : ℕ
+
+-- X3 and X4 are passed to linux_start at the BL after 24 instructions.
+abbrev pub call : Map → State → State
+call m s = before (run m 24 s)
+
+abbrev pub descriptor : Program → ℕ
+descriptor p = (call (memory p 0) (begin p)).r 3
+
+abbrev pub settings : Program → ℕ
+settings p = (call (memory p 0) (begin p)).r 4
+
+abbrev pub globals : Program → Bool
+globals p =
+    let base = bias + va p.file 3 in
+    leb (base + filesz p.file 3) (settings p)
+    && leb (settings p + 32) (descriptor p)
+    && leb (descriptor p + 48) (base + memsz p.file 3)
+
+abbrev pointers : ℕ → Strings → List ℕ
+pointers a [] = [ 0 ]
+pointers a (s ∷ rest) = a ∷ pointers (a + length s + 1) rest
+
+abbrev little : List ℕ → ℕ
+little [] = 0
+little (x ∷ xs) = x + 256 * little xs
+
+abbrev words : List ℕ → List ℕ
+words [] = []
+words (a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ g ∷ h ∷ xs) = little [ a, b, c, d, e, f, g, h ] ∷ words xs
+words xs = [ little xs ]
+
+abbrev write : Bank → ℕ → List ℕ → Bank
+write m a [] = m
+write m a (w ∷ rest) = write (put m a w) (a + 8) rest
+
+abbrev matches : Bank → ℕ → List ℕ → Bool
+matches m a [] = true
+matches m a (w ∷ rest) = eqb (m a) w && matches m (a + 8) rest
+
+abbrev reads : Bank → ℕ → List ℕ → Bool
+reads m a [] = true
+reads m a (w ∷ rest) = eqb (get m a) w && reads m (a + 1) rest
+
+abbrev pub region : ℕ
+region = 0x21000000
+
+mod _ (c : Command) where
+  abbrev pub inputs : Inputs
+  inputs = record { arguments = c.argv; environment = c.envp }
+
+  abbrev pub argc : ℕ
+  argc = length c.argv
+
+  abbrev offset : ℕ
+  offset = length (terminated c.argv)
+
+  abbrev pub strings : List ℕ
+  strings = input_bytes inputs
+
+  abbrev pub table : ℕ → List ℕ
+  table a = pointers a c.argv ++ pointers (a + offset) c.envp
+
+  abbrev pub first : ℕ
+  first = region + 8 * (argc + length c.envp + 2)
+
+  abbrev pub needed : ℕ
+  needed = 8 * (argc + length c.envp + 2) + length strings + 1
+
+  -- Keep the initial pointer table below sp+0x1000. Both lists with
+  -- terminators, copied strings and spare byte fit in a single 4K page.
+  abbrev pub fits : Bool
+  fits =
+      ltb 0 argc
+      && linux_loader.may_give inputs
+      && leb (8 * (argc + length c.envp + 3)) 4096
+      && leb needed 4096
+
+  abbrev pub limits : List ℕ
+  limits = [ first, first + offset, first + length strings, region, region + 8 * (argc + 1), first ]
+
+  abbrev pub recorded : Program → State → Bool
+  recorded p s = matches s.mem (descriptor p) limits
+
+  abbrev pub seed : Program → Input → State
+  seed p u =
+      let base : Bank = λ a. cond (range a (sp - 0x4000) (sp + 0x4000)) (u.stack a) (ram p a) in
+      let m = write base sp (argc ∷ table arg) in
+      record (begin p) { r = u.registers; nzcv = u.flags; mem = write m arg (words strings) }
+
+  -- Read back through the same byte projections as the hardware.
+  abbrev pub incoming : State → Bool
+  incoming s = matches s.mem sp (argc ∷ table arg) && reads s.mem arg strings
+
+  abbrev pub copied : State → Bool
+  copied s = matches s.mem region (table first) && reads s.mem first strings

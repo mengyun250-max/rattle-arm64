@@ -3,8 +3,12 @@ from A64.Machine use Bank, Map, State
 from A64.Script use Program
 from A64Check.Exit use program
 use A64Initial.Body as B
-from A64Initial.Environment use Audit, Input, Requests
+use A64Initial.Boot as Boot
+from A64Initial.Environment use Audit, Input, Requests, after
+use A64Initial.Loaded as L
 use A64Initial.Outcome as O
+from A64Initial.StackPlan use bounds
+from A64Initial.Vectors use Command
 from A64Replay.Packed use Calls, Crates
 from A64Replay.Sound use Preserved
 use A64Semantics.Common as Common
@@ -13,6 +17,7 @@ use A64Semantics.MainCall as Call
 from A64Semantics.MainPlan use site
 use A64Semantics.Process as C
 from A64Semantics.Screen use checked
+from A64Semantics.StackView use Span, standard
 from Prim.Native.Nat use ℕ
 from std.Option use none
 from std.Path use refl, subst, sym, ◌≡◌
@@ -30,16 +35,39 @@ mod _ (d id : ℕ) (crates : Crates) (file : Bank) (size : ℕ) where
   abbrev s : State
   s = site p
 
+  abbrev pub Body : Span → State → ℕ → Type 0
+  Body w start x =
+      B.Reached d id crates file size w start x
+      × B.Same d id crates file size w start x
+      × B.Route d id crates file size w start x
+      × B.Inputs d id crates file size w start x
+      × B.Compare d id crates file size w start x
+      × B.Branches d id crates file size w start x
+
   abbrev pub Proof : Input → Type 0
-  Proof u =
-      Requests p u
-      × Audit p u
-      × B.Reached d id crates file size u
-      × B.Same d id crates file size u
-      × B.Route d id crates file size u
-      × B.Inputs d id crates file size u
-      × B.Compare d id crates file size u
-      × B.Branches d id crates file size u
+  Proof u = Requests p u × Audit p u × Body standard (after p u) (u.registers 18)
+
+  abbrev pub Check : Command → Input → Type 0
+  Check c u =
+      Boot.Requests p c u
+      × Boot.Contents p c u
+      × Boot.Audit p c u
+      × Body (bounds c) (Boot.after p c u) (u.registers 18)
+
+  abbrev pub Invocation : Command → Input → ℕ → Type 0
+  Invocation c u v =
+      Boot.Requests p c u
+      × Boot.Contents p c u
+      × Boot.Trace p c u
+      × B.Reached d id crates file size (bounds c) (Boot.after p c u) (u.registers 18)
+      × O.Finishes d id crates file size (bounds c) (Boot.after p c u) (u.registers 18) v
+
+  -- Additional verified argument lists share the reference outcome.
+  -- They still have to prove their own startup and both post-call arms.
+  abbrev pub Extends : Type 0
+  Extends =
+      (reference : O.Uniform d id crates file size) × L.Stable d id crates reference.0
+      × ((c : Command) → ((u : Input) → Check c u) → (u : Input) → Invocation c u reference.0)
 
   pub sound :
       ((n : ℕ) × Preserved d id crates file size n)
@@ -53,22 +81,35 @@ mod _ (d id : ℕ) (crates : Crates) (file : Bank) (size : ℕ) where
       → ((z : State) (y : ℕ) → C.Taken d id crates file size z y)
       → ((z : State) (y : ℕ) → C.Other d id crates file size z y)
       → ((u : Input) → Proof u)
-      → O.Uniform d id crates file size
+      → Extends
   sound certificate entered ready linked route inputs body cmp one two proof =
       let calls : Calls = λ _. none in
       let common = Common.value d id crates m s calls route inputs in
       let y = common.0 in
       let v = Call.status d id crates m s y in
-      let a = (common.2 s refl route inputs).1 in
+      let a = (common.2 m s refl route inputs).1 in
       let eq : y ≡ a.0 = grind_qf only a.1 in
       let e =
         C.to_exit d id crates file size y entered ready body cmp
           (C.branches d id crates file size one two) common.1 (subst (Resumes m s) (sym eq) a.2) in
       let permitted = O.allowed d id crates file size certificate.0 v certificate.1 e in
-      (v, permitted,
-        λ u.
-          let h = proof u in
+      ((v, permitted,
+          λ u.
+            let h = proof u in
+            let target =
+              B.halt d id crates file size standard (after p u) (u.registers 18) calls y common.2
+                h.2.0 h.2.1 h.2.2 h.2.3 h.2.4 h.2.5 body.6 common.1 in
+            O.launch d id crates file size certificate.0 v u certificate.1 permitted h.0 h.1
+              target),
+        L.stable d id crates file size v entered ready linked route inputs body cmp
+          (C.branches d id crates file size one two) e,
+        λ c checked u.
+          let h = checked u in
+          let t = Boot.after p c u in
+          let held = h.0.5.10 in
           let target =
-            B.halt d id crates file size u calls y common.2 h.2 h.3 h.4 h.5 h.6 h.7 body.6
-              common.1 in
-          O.launch d id crates file size certificate.0 v u certificate.1 permitted h.0 h.1 target)
+            B.halt d id crates file size (bounds c) t (u.registers 18) calls y common.2 h.3.0 h.3.1
+              h.3.2 h.3.3 h.3.4 h.3.5 body.6 common.1 in
+          (h.0, h.1, Boot.checked p c u h.0 h.2, h.3.0,
+            O.finish d id crates file size (bounds c) certificate.0 v (u.registers 18) t
+              certificate.1 permitted held target))

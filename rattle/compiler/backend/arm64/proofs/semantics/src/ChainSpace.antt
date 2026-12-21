@@ -4,14 +4,18 @@ from A64.Word use H
 from A64Lower.Homes use bound, maximum
 from A64Semantics.ChainFrame use next, room
 from A64Semantics.ChainLink use Table, fn
-from A64Semantics.ChainPlan use Chain, call, leaf, placed
+from A64Semantics.ChainPlan use Chain, call, head, leaf, placed
+use A64Semantics.ControlCorrect as Leaf
+use A64Semantics.ForwardPlan as Forward
 from A64Semantics.ForwardPlan use site_at
+from A64Semantics.Invoke use bl_at
 from A64Semantics.MainPlan use dest
 from A64Semantics.Selector use size_of, slots_of
 from A64Semantics.VerifyCode use both
 from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from RattleLanguage.Syntax use Function
-from std.Bool use false, true
+from native.Bool use leb
+from std.Bool use Bool, false, true, ◌&&◌
 from std.Path use refl, ◌≡◌
 
 -- Simultaneous allocation, including each saved FP and LR. Count
@@ -46,28 +50,63 @@ required db (call id tail) m pc sp limit h =
     let k = required db tail m (site_at f (dest m pc)) (next f sp) limit (both a.1).1 in
     (b.0, b.1, b.2, omega (b.3, k.3), omega (b.4, k.4))
 
+-- Separate static checks of the file from stack placement. For a
+-- concrete file this test can reduce even when the map bounds are free.
+abbrev pub code : Table → Chain → Map → ℕ → Bool
+code db (leaf id) m pc =
+    let f = fn db id in
+    let entry = dest m pc in bl_at m pc entry && (leb (size_of f) maximum && Leaf.accepts f m entry)
+code db (call id tail) m pc =
+    let f = fn db id in
+    let entry = dest m pc in
+    let site = site_at f entry in
+    bl_at m pc entry
+    && (leb (size_of f) maximum
+        && (Forward.accepts f m entry site (head tail) && code db tail m site))
+
+pub extract : (db : Table) (c : Chain) (m : Map) (pc sp limit : ℕ)
+    → placed db c m pc sp limit ≡ true
+    → code db c m pc ≡ true
+extract db (leaf id) m pc sp limit h =
+    let a = both {a = bl_at m pc (dest m pc)} h in
+    let b = both {a = room (fn db id) m sp limit} {b = Leaf.accepts (fn db id) m (dest m pc)} a.1 in
+    let small : leb (size_of (fn db id)) maximum ≡ true = grind_qf b.0 in rw (a.0, small, b.1) refl
+extract db (call id tail) m pc sp limit h =
+    let f = fn db id in
+    let a = both {a = bl_at m pc (dest m pc)} h in
+    let b = both {a = room (fn db id) m sp limit} a.1 in
+    let k = both {a = Forward.accepts f m (dest m pc) (site_at f (dest m pc)) (head tail)} b.1 in
+    let small : leb (size_of f) maximum ≡ true = grind_qf b.0 in
+    let rec = extract db tail m (site_at f (dest m pc)) (next f sp) limit k.1 in
+    rw (a.0, small, k.0, rec) refl
+
+pub install : (db : Table) (c : Chain) (m : Map) (pc sp limit : ℕ)
+    → code db c m pc ≡ true
+    → Fits m sp limit (bytes db c)
+    → placed db c m pc sp limit ≡ true
+install db (leaf id) m pc sp limit h ok =
+    let f = fn db id in
+    let a = both {a = bl_at m pc (dest m pc)} h in
+    let b =
+      both {a = leb (size_of (fn db id)) maximum} {b = Leaf.accepts (fn db id) m (dest m pc)} a.1 in
+    let entry =
+      (split f m sp limit 0 (grind_qf b.0) (ok.0, ok.1, ok.2, omega ok.3, omega ok.4)).0 in
+    rw (a.0, entry, b.1) refl
+install db (call id tail) m pc sp limit h ok =
+    let f = fn db id in
+    let a = both {a = bl_at m pc (dest m pc)} h in
+    let b = both {a = leb (size_of (fn db id)) maximum} a.1 in
+    let k = both {a = Forward.accepts f m (dest m pc) (site_at f (dest m pc)) (head tail)} b.1 in
+    let pair = split f m sp limit (bytes db tail) (grind_qf b.0) ok in
+    let rec = install db tail m (site_at f (dest m pc)) (next f sp) limit k.1 pair.1 in
+    rw (a.0, pair.0, k.0, rec) refl
+
 pub relocate : (db : Table) (c : Chain) (m : Map) (pc sp limit fresh guard : ℕ)
     → placed db c m pc sp limit ≡ true
     → Fits m fresh guard (bytes db c)
     → placed db c m pc fresh guard ≡ true
-relocate db (leaf id) m pc sp limit fresh guard h ok =
-    let f = fn db id in
-    let a = both h in
-    let b = both a.1 in
-    let small = (size f m sp limit b.0).1 in
-    let entry = (split f m fresh guard 0 small (ok.0, ok.1, ok.2, omega ok.3, omega ok.4)).0 in
-    rw (a.0, entry, b.1) refl
-relocate db (call id tail) m pc sp limit fresh guard h ok =
-    let f = fn db id in
-    let a = both h in
-    let b = both a.1 in
-    let k = both b.1 in
-    let small = (size f m sp limit b.0).1 in
-    let pair = split f m fresh guard (bytes db tail) small ok in
-    let rec =
-      relocate db tail m (site_at f (dest m pc)) (next f sp) limit (next f fresh) guard k.1
-        pair.1 in
-    rw (a.0, pair.0, k.0, rec) refl
+relocate db c m pc sp limit fresh guard h =
+    install db c m pc fresh guard (extract db c m pc sp limit h)
 
 -- Exact guard cutoff for this frame checker. Failure need not mean
 -- the program overflows on every possible execution.

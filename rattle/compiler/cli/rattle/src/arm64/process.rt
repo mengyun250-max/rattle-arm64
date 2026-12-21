@@ -8,6 +8,9 @@ use A64Initial.Environment as E
 use A64Initial.Body as B
 use A64Initial.Closed as F
 use A64Initial.Outcome as O
+use A64Initial.Loaded as Loaded
+use A64Initial.Linux as Linux
+from A64Semantics.StackView use standard
 from Prim.Native.Nat use ℕ
 from std.Bool use true, cond
 from std.List use [], ◌∷◌
@@ -125,42 +128,59 @@ requests u = (
 pub audit : (u : E.Input) → E.Audit (program file size) u
 audit u = (refl, refl, refl, refl, refl, refl)
 
-pub start : (u : E.Input) → B.Reached depth main_id crates file size u
-start u = (refl, omega)
+abbrev ready : E.Input → State
+ready u = E.after (program file size) u
 
-pub same : (u : E.Input) → B.Same depth main_id crates file size u
+pub start : (u : E.Input) → B.Reached depth main_id crates file size standard (ready u) (u.registers 18)
+start u = (refl, omega, (refl, refl, refl))
+
+pub same : (u : E.Input) → B.Same depth main_id crates file size standard (ready u) (u.registers 18)
 @grammar@
 same u = refl
 
-pub open_route : (u : E.Input) → B.Route depth main_id crates file size u
+pub open_route : (u : E.Input) → B.Route depth main_id crates file size standard (ready u) (u.registers 18)
 @grammar@
 open_route u = refl
 
-pub open_inputs : (u : E.Input) → B.Inputs depth main_id crates file size u
+pub open_inputs : (u : E.Input) → B.Inputs depth main_id crates file size standard (ready u) (u.registers 18)
 @grammar@
 open_inputs u = ((refl, omega), refl)
 
-pub open_comparison : (u : E.Input) → B.Compare depth main_id crates file size u
+pub open_comparison : (u : E.Input) → B.Compare depth main_id crates file size standard (ready u) (u.registers 18)
 @grammar@
 open_comparison u z y = (refl, refl, ((refl, omega, omega, refl),
                                (refl, omega, omega, refl),
                                (refl, omega, omega, refl)))
 
-pub open_taken : (u : E.Input) → (z : State) (y : ℕ) → B.Taken depth main_id crates file size u z y
+pub open_taken : (u : E.Input) → (z : State) (y : ℕ) → B.Taken depth main_id crates file size standard (ready u) (u.registers 18) z y
 @grammar@
 open_taken u z y = (refl, (refl, refl, refl, refl, omega), refl)
 
-pub open_other : (u : E.Input) → (z : State) (y : ℕ) → B.Other depth main_id crates file size u z y
+pub open_other : (u : E.Input) → (z : State) (y : ℕ) → B.Other depth main_id crates file size standard (ready u) (u.registers 18) z y
 @grammar@
 open_other u z y = (refl, (refl, refl, refl, refl, omega), refl)
 
 pub free : (u : E.Input) → F.Proof depth main_id crates file size u
-free u = (requests u, audit u, start u, same u, open_route u, open_inputs u, open_comparison u,
-    B.branches depth main_id crates file size u (open_taken u) (open_other u))
+free u = (requests u, audit u, (start u, same u, open_route u, open_inputs u, open_comparison u,
+    B.branches depth main_id crates file size standard (ready u) (u.registers 18) (open_taken u) (open_other u)))
+
+pub extend : F.Extends depth main_id crates file size
+extend = F.sound depth main_id crates file size result entered reached linked route inputs
+    main_body comparison taken other free
 
 pub uniform : O.Uniform depth main_id crates file size
-uniform = F.sound depth main_id crates file size result entered reached linked route inputs
-    main_body comparison taken other free
+uniform = extend.0
+
+pub extra_statics : Loaded.Stable depth main_id crates uniform.0
+unfolding uniform
+extra_statics = extend.1
+
+pub linux_inputs : (calls : Calls) → Linux.Basis depth main_id crates file size calls
+@grammar@
+linux_inputs calls = (refl, refl, λ u. refl)
+
+pub linux_run : (calls : Calls) → Linux.Standard depth main_id crates file size uniform.0 calls
+linux_run = Linux.standard depth main_id crates file size uniform.0 extra_statics uniform.2 linux_inputs
 ";
 
 // Optional additional theorem. It starts at the BL in main, not
@@ -172,10 +192,16 @@ use A64Semantics.ChainFamily as Family
 const CHAIN: &str = "\
 pub certified : Family.Certified depth main_id crates file size
 @grammar@
-certified = (refl, refl, (refl, omega))
+certified = (refl, refl, (refl, omega), λ w. refl)
 
 abbrev pub stack_bytes : ℕ
 stack_bytes = Family.needed depth main_id crates file size
+
+abbrev pub frame_bytes : ℕ × ℕ
+frame_bytes = (stack_bytes, Family.minimum depth main_id crates file size)
+
+pub threshold : Family.Cutoff depth main_id crates file size
+threshold = Family.cutoff depth main_id crates file size certified
 
 pub frames : Family.Budget depth main_id crates file size
 frames = Family.budget depth main_id crates file size certified

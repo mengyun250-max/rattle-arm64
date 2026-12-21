@@ -1,0 +1,28 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Machine use Map, Next, Result, State, Svc, run
+from A64.Script use captured
+from A64Check.Finish use exact, find
+from A64Check.Reserved use Safe, audit, path
+from A64Initial.Environment use Same
+from Prim.Native.Nat use ℕ
+from std.Bool use true
+from std.Path use sym, ◌∙◌, ◌≡◌
+
+-- Only startup has a search bound. We always require a real SVC,
+-- with the exact request, and an audit of every step leading to it.
+mod _ (m : Map) (s : State) where
+  abbrev pub attempt : ℕ × Result
+  attempt = find m 32768 (Next s)
+
+  abbrev pub end : State
+  end = captured attempt.1
+
+  abbrev pub Audit : Type 0
+  Audit = audit m attempt.0 (Next s) ≡ true
+
+  abbrev pub Checked : ℕ → Type 0
+  Checked x = (run m attempt.0 s ≡ Svc 0 end) × Safe m attempt.0 (Next s) x
+
+  pub sound : (x : ℕ) (ref : State) → s.r 18 ≡ x → Same x attempt.1 ref → Audit → Checked x
+  sound x ref held requests audit_ok =
+      ((exact m 32768 (Next s)).1 ∙ requests.0, rw (sym held) (path m attempt.0 s audit_ok))

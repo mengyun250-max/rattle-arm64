@@ -3,8 +3,7 @@ from A64.Machine use Bank, Map, Next, State, run
 from A64.Script use Program
 from A64.Word use W
 from A64Check.Exit use program
-from A64Initial.Environment use Input, after
-from A64Launch.PlatformRun use CleanAt
+from A64Launch.PlatformRun use CleanOn
 use A64Lower.Boolean as B
 from A64Replay.Packed use Calls, Crates
 from A64Semantics.Common use Across
@@ -12,40 +11,44 @@ from A64Semantics.Invoke use Resumes
 use A64Semantics.MainCall as Call
 use A64Semantics.MainExit as Exit
 from A64Semantics.MainPlan use Choice, prefix, site, ticks
-from A64Semantics.Screen use checked
-from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from A64Semantics.Screen use checked, on_stack
+from A64Semantics.StackView use Span, standard
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from std.Bool use Bool, false, true
 from std.Path use subst, sym, ◌≡◌
 
 -- Only a call site derived from the actual entry and instructions can
 -- supply the arguments. Unspecified initial values are still symbolic.
-mod _ (d id : ℕ) (crates : Crates) (file : Bank) (size : ℕ) (u : Input) where
+mod _ (d id : ℕ) (crates : Crates) (file : Bank) (size : ℕ) (w : Span) (start : State) (x : ℕ) where
   abbrev p : Program
   p = program file size
 
   abbrev m : Map
-  m = checked p
-
-  abbrev start : State
-  start = after p u
+  m = on_stack p w
 
   abbrev count : ℕ
   count = ticks p + prefix p
 
-  abbrev s : State
+  abbrev pub s : State
   s = Exit.before (run m count start)
 
   abbrev test : Choice
   test = Call.test d id crates m s
 
   abbrev clean : State → Type 0
-  clean = CleanAt (u.registers 18)
+  clean = CleanOn w.top x
+
+  -- Pin the BL and its depth relative to the selected stack top. This
+  -- also identifies the caller offset in the stack cutoff theorem.
+  abbrev pub Located : Type 0
+  Located =
+      (s.pc ≡ (site p).pc) × (s.sp ≡ w.top - (standard.top - (site p).sp)) × (s.r 27 ≡ 0x3001d000)
 
   abbrev pub Reached : Type 0
-  Reached = (run m count start ≡ Next s) × (s.sp ≤ s.r 29)
+  Reached = (run m count start ≡ Next s) × (s.sp ≤ s.r 29) × Located
 
   abbrev pub Same : Type 0
-  Same = Call.args d id crates m s ≡ Call.args d id crates m (site p)
+  Same = Call.args d id crates m s ≡ Call.args d id crates (checked p) (site p)
 
   abbrev pub Route : Type 0
   Route = Call.Route d id crates m s
@@ -73,7 +76,7 @@ mod _ (d id : ℕ) (crates : Crates) (file : Bank) (size : ℕ) (u : Input) wher
   branches one two z y false = Exit.finish clean m (last z y false) 13 test.off (two z y)
 
   pub halt : (calls : Calls) (y : ℕ)
-      → Across d id crates m (site p) calls y
+      → Across d id crates (checked p) (site p) calls y
       → Reached
       → Same
       → Route
@@ -82,9 +85,9 @@ mod _ (d id : ℕ) (crates : Crates) (file : Bank) (size : ℕ) (u : Input) wher
       → Branches
       → test.limit < W
       → y < W
-      → Exit.Halt clean m start (Call.status d id crates m (site p) y)
+      → Exit.Halt clean m start (Call.status d id crates (checked p) (site p) y)
   halt calls y uniform ready same route input cmp paths limit wide =
-      let a = (uniform s same route input).1 in
+      let a = (uniform m s same route input).1 in
       let bits : y ≡ a.0 = grind_qf only a.1 in
       let returned = subst (Resumes m s) (sym bits) a.2 in
       let e =

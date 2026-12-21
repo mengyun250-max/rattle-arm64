@@ -46,13 +46,19 @@ invoke p i k x v callee caller mem stack last tail =
     rw (root-node (op (inr i) k)) (
         first_step (tick p mem _ _ (calls i k stack)) (callee mem (k ∷ stack) last resume))
 
+-- Expose the actual starting memory as well as the existential MayEnd.
+pub steps : (p : Program) (i : Invocation) (v : Value) (mem : Memory) →
+    Completes p (enter p i) v →
+    Steps p (single mem (new_thread i)) (halted (returned v) [])
+steps p i v mem complete =
+    let stop = first_step (halt p mem v) (no_steps (halted (returned v) [])) in
+    let returned_to_main = first_step (tick p mem _ _ (returns v pure []))
+        (just p v mem [] _ stop) in
+    first_step (tick p mem _ _ (calls i pure []))
+        (complete mem [ pure ] _ returned_to_main)
+
 pub may_end : (p : Program) (i : Invocation) (v : Value) (mem : Memory)
     (placement : Placement p.declarations.target) → initial_memory p placement ≡ done mem →
     Completes p (enter p i) v → MayEnd p i (returned v) []
 may_end p i v mem placement ok complete =
-    let stop = first_step (halt p mem v) (no_steps (halted (returned v) [])) in
-    let returned_to_main = first_step (tick p mem _ _ (returns v pure []))
-        (just p v mem [] _ stop) in
-    (single mem (new_thread i), boot p i mem placement ok,
-        first_step (tick p mem _ _ (calls i pure []))
-            (complete mem [ pure ] _ returned_to_main))
+    (single mem (new_thread i), boot p i mem placement ok, steps p i v mem complete)

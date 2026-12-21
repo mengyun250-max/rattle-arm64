@@ -487,16 +487,25 @@ python3 tests/arm64_elf/machine.py --case process --elf "$out/debit" \
   `main → spent → after_service → after_ticket`。最内层和服务费扣减都保留第二个参数给出的上界，
   最外层据此证明严格减法不会下溢。
 - [ChainWords](semantics/src/ChainWords.antt) 设置实际调用点的 PC 和实参寄存器。
-  SP 与 `x27` 可取满足 [ChainSpace.Fits](semantics/src/ChainSpace.antt) 的任意值。
+  运行时栈顶与页尾填充可任取。SP 与 `x27` 可取满足 [ChainSpace.Fits](semantics/src/ChainSpace.antt) 的任意值。
   其余寄存器、标志位和内存任取。[Screen.transfer](semantics/src/Screen.antt)
   把返回路径还原到未经筛选的机器映射。
 - [ChainSpace.bytes](semantics/src/ChainSpace.antt) 对链上每层累加保存 FP 和 LR 的 16 字节及
   按 16 字节对齐的局部空间。定理 `frames` 证明实际调用点的栈满足要求，并给出检查器的精确边界。
   将栈限制设为调用时 SP 减去所需字节数仍能通过，再升高 1 字节就不能通过。
   这不表示所有拒绝的程序都会在实际运行中溢出。
-  复验时独立执行 `antt nf --no-cache` 求出证书中的 `stack_bytes` 并写入报告。
-  购票样例需要 384 字节，两种循环规模的 `charged` 都需要 288 字节。它们均从该 BL 算起，
-  不含 `main` 已有栈帧、运行时预留空间和初始进程栈。
+  [ChainFamily.cutoff](semantics/src/ChainFamily.antt) 从实际调用点量出 `main` 已用的栈深。
+  在保持该深度、`x27 = 0x3001d000` 和调用点 PC 的条件下，任意按 16 字节对齐且低于 2⁶³
+  的栈顶都适用。通过整条链的帧检查，当且仅当可用栈大小达到 `main` 栈深与链上帧之和。
+  启动代码能否到达该调用点由单独的证明检查。
+- 复验使用 `antt nf --no-cache` 求出已验证的 `frame_bytes`。报告中 `stack_bytes` 仅计入
+  从该 BL 开始的部分，`caller_bytes` 给出 `main` 的栈深，`frame_bytes` 给出合计。
+  这些数值均不含运行时预留空间、保护区及初始进程栈。
+
+| 程序 | 调用链 | `main` | 合计 |
+|---|---:|---:|---:|
+| 购票 | 384 | 112 | 496 |
+| `charged`，包括 2⁶⁴ 次 MIR 重启的样例 | 288 | 112 | 400 |
 
 用上面的集成测试生成文件后，在 `rattle/` 目录复验完整证书并测试反例。
 
@@ -536,6 +545,53 @@ python3 tests/arm64_elf/machine.py --case chain --elf "$out/chain" \
 和用 `MOV XZR, X18` 代替 NOP。最后一项与 NOP 具有相同的正常状态效果，但读取了保留寄存器。
 另三种突变保留固定启动的结果，却让启动请求依赖 `x19`、初始栈上的一个空闲单元或 Z 标志。
 测试要求它们只在扩展检查中被拒绝。
+
+### Linux 参数与装载后的 MIR
+
+`process` 和 `chain` 的原生证书还包含 `linux_run`。它把固定的 `/app` 启动和上游
+[linux_loader](../../../../logic/linux/inputs/src/Inputs.antt) 装载的 MIR 联系起来。
+也可在上面的集成测试完成后，针对另一份启动配置生成独立的 `loaded_run`。
+
+```sh
+python3 tests/arm64_elf/machine.py --case initial --negative --report "$out/initial.json"
+python3 tests/arm64_elf/machine.py --case chain --elf "$out/chain"     --checked-mir "$out/chain.mir" --certificate "$out/chain.certificate.antt"     --invocation tests/arm64_elf/chain/invocation.json --report "$out/ticket.json" --negative
+```
+
+[示例配置](../../../../tests/arm64_elf/chain/invocation.json) 采用 16 MiB 软栈限制。
+其中 `RATTLE_STACK_BYTES` 选择 4 MiB 运行时栈。复制区申请 129 字节，栈映射申请 4,313,088 字节。
+
+```json
+{
+  "stack_limit_bytes": 16777216,
+  "argv": ["/app", "购票", "", "amount=9"],
+  "envp": ["NOTE=服务费", "RATTLE_STACK_BYTES=4194304"]
+}
+```
+
+- `argv` 和 `envp` 是按顺序给出的 UTF-8 字符串数组，可以含空字符串。必须提供 `argv[0]`，
+  不允许内嵌零字节。指针表和字符串须满足 [Vectors.fits](initial/src/Vectors.antt) 的 4 KiB
+  限制。`stack_limit_bytes` 是可选的无符号 64 位整数，对应 `prlimit64` 返回的软限制，
+  缺省为 8 MiB。建模时成功应答的地址、信号处理方式等与参考启动相同。
+- [StackPlan](initial/src/StackPlan.antt) 处理软限制的回退和最后一项 `RATTLE_STACK_BYTES`，
+  栈空间向上对齐到 16 字节，另计 100 KiB 预留和 16 KiB 保护区。映射末端以 16 KiB 对齐。
+  配置必须留下与初始栈互不重叠的成功映射。购票样例请求 481 字节，对齐后为 496 字节，
+  可证明启动和退出。480 字节会使额外启动的 `execution` 证明失败。
+- [Boot](initial/src/Boot.antt) 从任意初始寄存器、标志位和剩余栈单元出发，检查传给
+  `linux_start` 的参数、全部六次系统调用、实际的分配大小和保护操作、两组指针和字符串副本、
+  六个边界值以及平台寄存器。每段启动搜索至多 32,768 条指令，未找到所需 SVC 时拒绝。
+  [Body.Located](initial/src/Body.antt) 还检查实际 BL、相对栈深与栈下界。
+- [Linux.validate](initial/src/Linux.antt) 使用上游 `Verified.loaded` 和 `initial_memory`，
+  以实际复制区和描述符地址构造 `Placement`。必须成功创建三个只读静态块。
+  [LinuxView](initial/src/LinuxView.antt) 对照它们和调用点的地址、大小、数值字节，包含两个空指针，
+  MIR 的指针来源信息仍在 MIR 内。[Loaded.stable](initial/src/Loaded.antt) 在新增静态数据的
+  完整链接程序上重建 `Steps`，从这里核对过的同一份内存开始，得出 `StartsWith`、`MayEnd`、
+  启动后每个执行前缀的行为以及与参考证书相同的退出字节。
+- 外部复验器先逐字节核对可选的驱动证书，再用固定模板和十进制字节增加证明。
+  `arm64.invocation` 记录配置与组合证明的摘要、数量和分配尺寸。请使用测试数据，
+  配置的字节会写入临时证明源文件。测试还会清零字符串终点指针、把 `argc` 写死为 1、
+  或使实际的栈设置失效。每项都须在对应声明处被拒绝。
+- 结论针对接受的具体配置及前述不读取输入数据的整数程序。参数和环境的组合需要逐份复验。
+  模型尚未包括任意装载基址上的执行、内核调用失败、任意带外部 I/O 的 MIR 或整个编译器。
 
 ## 带度量的循环
 

@@ -5,8 +5,9 @@ from A64Check.Reserved use Safe, path
 from A64Lower.Branch use link_to
 from A64Semantics.ChainLink use ctx
 from A64Semantics.Invoke use Resumes, supplied
-from A64Semantics.Screen use checked, transfer
+from A64Semantics.Screen use checked, move, on_stack
 from A64Semantics.Selector use Arguments
+from A64Semantics.StackView use Span, ceiling, standard
 use A64Semantics.WordInputs as I
 from Prim.Native.Nat use suc, ℕ, ◌≤◌
 from RattleLanguage.Syntax use Function
@@ -43,9 +44,15 @@ given ds f site before dest xs sig count small =
 abbrev pub Audited : Map → State → ℕ → Type 0
 Audited m s y = (r : Resumes m s y) × Safe m (suc r.0) (Next s) (s.r 18)
 
+pub execute : (p : ABI.Program) (w : Span) (s : State) (y : ℕ)
+    → Resumes (on_stack p w) s y
+    → Audited (ABI.mapped p (ceiling w) 6) s y
+execute p w s y r =
+    let n = suc r.0 in
+    let t = move p w n (Next s) (Next r.1) grind_qf r.2 in
+    ((r.0, r.1, t.0, r.3, r.4, r.5, r.6, r.7, r.8, r.9, r.10),
+      path (ABI.mapped p (ceiling w) 6) n s t.1)
+
 pub erase :
     (p : ABI.Program) (s : State) (y : ℕ) → Resumes (checked p) s y → Audited (ABI.memory p 6) s y
-erase p s y r =
-    let n = suc r.0 in
-    let t = transfer p n (Next s) (Next r.1) grind_qf r.2 in
-    ((r.0, r.1, t.0, r.3, r.4, r.5, r.6, r.7, r.8, r.9, r.10), path (ABI.memory p 6) n s t.1)
+erase p = execute p standard

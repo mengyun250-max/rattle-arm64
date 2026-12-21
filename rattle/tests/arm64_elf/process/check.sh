@@ -23,13 +23,14 @@ opts=(--target aarch64-android --threads 2)
 check_program() {
     local name=$1 crate=$2 source=$3 proofs=$4 mode=${5:-process}
     local file="$out/$name" args=(--crate-name "$2" "${opts[@]}")
-    local f status=0 modules=()
+    local f status=0 modules=() extra=()
+    if [[ $name == chain ]]; then extra=(--invocation "$root/chain/invocation.json"); fi
     for f in "$proofs"/*.antt; do modules+=(--antt "${f##*/}=$f"); done
     RATTLE_ARM64_PROOF="$mode" "$driver" build "${args[@]}" --output "$file" \
         "${modules[@]}" "$crate=$source"
     "$driver" verdict --mir "${args[@]}" --output "$file.mir" "$file.typed"
     python3 "$root/machine.py" --case "$mode" --elf "$file" --checked-mir "$file.mir" \
-        --certificate "$file.certificate.antt" --report "$file.json"
+        --certificate "$file.certificate.antt" "${extra[@]}" --report "$file.json"
     # This fixture has 2^64 MIR loop restarts. Never execute it.
     if [[ $name == long ]]; then return; fi
     "$driver" mir "${args[@]}" --output "$file.crate" "$source"
@@ -39,6 +40,12 @@ check_program() {
         "$file" || status=$?
         if (( status != 7 )); then echo "$name native exit $status" >&2; exit 1; fi
         echo "$name native exit 7"
+        if [[ $name == chain ]]; then
+            status=0
+            python3 "$root/process/inputs.py" "$out" native || status=$?
+            if (( status != 7 )); then echo "ticket profile exit $status" >&2; exit 1; fi
+            echo "ticket profile native exit 7"
+        fi
     fi
 }
 
@@ -48,6 +55,7 @@ check_program drain arm64_drain "$root/drain/src/main.rt" "$root/drain/proofs"
 check_program tag arm64_tag "$root/tag/src/main.rt" "$root/tag/proofs"
 check_program plus arm64_plus "$root/increment/main.rt" "$root/increment/proofs"
 check_program chain arm64_chain "$root/chain/src/main.rt" "$root/chain/proofs" chain
+python3 "$root/process/inputs.py" "$out"
 python3 "$root/process/boundaries.py" "$out"
 
 # Identical typed inputs must yield identical ELF bytes.
@@ -99,9 +107,10 @@ import json
 import sys
 from pathlib import Path
 
-for case, expected in (("chain", 384), ("long-chain", 288)):
+for case, expected in (("chain", (384, 496)), ("long-chain", (288, 400))):
     report = Path(sys.argv[1]) / f"{case}.json"
-    if json.loads(report.read_text())["arm64"]["stack_bytes"] != expected:
+    data = json.loads(report.read_text())["arm64"]
+    if (data["stack_bytes"], data["frame_bytes"]) != expected:
         raise SystemExit(f"unexpected stack requirement in {case}")
 CHECK
 # Establish the exact loop count and saturation law on this very ELF.

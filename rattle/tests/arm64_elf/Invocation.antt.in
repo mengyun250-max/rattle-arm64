@@ -1,0 +1,52 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+abbrev command : Command
+command = record { argv = @argv@; envp = @envp@; soft = @soft@; }
+
+pub sizes :
+    (needed command ≡ @needed@)
+    × (Stack.requested command ≡ @requested@)
+    × (Stack.usable command ≡ @usable@)
+    × (Stack.allocation command ≡ @allocation@)
+sizes = (refl, refl, refl, refl)
+
+abbrev arrival : E.Input → State
+arrival u = Boot.after (program file size) command u
+
+pub actual_requests : (u : E.Input) → Boot.Requests (program file size) command u
+actual_requests u = (
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl),
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl),
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl),
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl),
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl),
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl))
+
+pub contents : (u : E.Input) → Boot.Contents (program file size) command u
+contents u = (refl, refl, refl, refl, refl, refl, refl, refl,
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl), refl, refl, refl)
+
+pub startup_audit : (u : E.Input) → Boot.Audit (program file size) command u
+startup_audit u = (refl, refl, refl, refl, refl, refl)
+
+pub execution : (u : E.Input) → F.Body depth main_id crates file size (Stack.bounds command) (arrival u) (u.registers 18)
+@grammar@
+execution u =
+    ((refl, omega, (refl, refl, refl)), refl, refl, ((refl, omega), refl),
+        (λ z y. (refl, refl, ((refl, omega, omega, refl),
+                              (refl, omega, omega, refl),
+                              (refl, omega, omega, refl)))),
+        B.branches depth main_id crates file size (Stack.bounds command) (arrival u) (u.registers 18)
+            (λ z y. (refl, (refl, refl, refl, refl, omega), refl))
+            (λ z y. (refl, (refl, refl, refl, refl, omega), refl)))
+
+pub invocation : (u : E.Input) → F.Invocation depth main_id crates file size command u uniform.0
+unfolding uniform
+invocation = extend.2 command (λ u. (actual_requests u, contents u, startup_audit u, execution u))
+
+pub inputs_agree : (calls : Calls) → Linux.Check depth main_id crates file size command calls
+@grammar@
+inputs_agree calls = (refl, refl, λ u. refl)
+
+pub loaded_run : (calls : Calls) → Linux.Run depth main_id crates file size command uniform.0 calls
+loaded_run = Linux.sound depth main_id crates file size command uniform.0 extra_statics invocation inputs_agree
