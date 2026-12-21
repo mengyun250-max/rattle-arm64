@@ -1,251 +1,140 @@
-# Rattle for Android ARM64 · 0.20.0
+# Rattle ARM64
 
-[中文构建与验证说明](rattle/docs/ARM64_ELF.md) · [引导包和校验值](https://github.com/mengyun250-max/rattle-arm64/tree/aarch64-seed-v0.19.0/rattle/bootstrap/prebuilt) · [汇编器](rattle/compiler/backend/arm64/assembler/src) · [ELF 链接器](rattle/compiler/backend/link/src/arm64_elf.rt) · [系统调用](rattle/compiler/backend/runtime/src/arm64_linux.rt)
+**简体中文** · [English](README.en.md) · [构建指南](rattle/docs/ARM64_ELF.md) · [证明开发分支](https://github.com/mengyun250-max/rattle-arm64/tree/proofs/arm64-refinement)
 
-本开发分支包含[ARM64 机器码证明](rattle/compiler/backend/arm64/proofs/README.md)的新工作。
-原有回放保持默认。使用同版源码和驱动，可另外选择无须展开长循环的 `process`，
-或增加调用点全输入证明的 `chain`。这些选项和独立的 ELF 布局检查见[复验说明](rattle/docs/ARM64_ELF.md#当前分支的已验证构建)。
-两个新模式都验证上游 Linux 装载器的输入内存、每段执行的内存权限，以及启动后上游
-[行为模型允许的退出过程](rattle/compiler/backend/arm64/proofs/README.md#进程行为与内存权限)。独立复验还可提供一份含参数、环境变量与栈限制的
-[启动配置](rattle/compiler/backend/arm64/proofs/README.md#linux-参数与装载后的-mir)。
-下方 0.20.0 下载仍对应已发布版本。
+这是 [Anthropic Rattle](https://github.com/anthropics/rattle) 的独立 ARM64 移植。你可以在 Android 终端或 ARM64 Linux 上编译 Rattle 程序，用 AnTT 检查合约，并为支持的程序核对可执行文件里的机器码。
+
+- **直接使用**　下载下方的 0.20.0 SDK。默认构建会检查证明，`clamp` 示例可在 SDK 内完成。
+- **复验新证明**　使用 `proofs/arm64-refinement` 分支和配套编译器。新增的 `process` 和 `chain` 模式可以证明部分整数程序的长循环与多层调用。
+- **了解边界**　这是研究用工具链。请只处理可信代码和缓存，避免用于生产部署或验证不可信输入。详见[威胁模型](rattle/docs/THREAT_MODEL.md)。
 
 ## 下载 0.20.0
 
-| 用途 | 对应归档 |
-| --- | --- |
-| Android 终端，使用 Bionic | [Android ARM64 SDK](https://github.com/mengyun250-max/rattle-arm64/archive/refs/tags/aarch64-v0.20.0-android-arm64.tar.gz) |
-| ARM64 Linux 开发环境，使用静态 musl | [Linux ARM64 SDK](https://github.com/mengyun250-max/rattle-arm64/archive/refs/tags/aarch64-v0.20.0-linux-arm64.tar.gz) |
-| 重建编译器与复验机器码 | [0.20.0 源码](https://github.com/mengyun250-max/rattle-arm64/tree/aarch64-v0.20.0) |
+按**运行编译器的环境**选择 SDK。两个版本的默认编译目标都是 `aarch64-android`。
 
-两个 SDK 都可以生成 `aarch64-android` 可执行程序。请将所选归档解压到允许执行程序的目录，进入解压目录后运行 `sha256sum -c --quiet SHA256SUMS` 校验文件。
+| 运行环境或用途 | 下载 | 说明 |
+| --- | --- | --- |
+| Android ARM64 终端 | [Android SDK](https://github.com/mengyun250-max/rattle-arm64/archive/refs/tags/aarch64-v0.20.0-android-arm64.tar.gz) | 使用 Bionic 和 `/system/bin/linker64` |
+| ARM64 Linux | [Linux SDK](https://github.com/mengyun250-max/rattle-arm64/archive/refs/tags/aarch64-v0.20.0-linux-arm64.tar.gz) | 静态链接 musl |
+| 重建发布版 | [源码归档](https://github.com/mengyun250-max/rattle-arm64/archive/refs/tags/aarch64-v0.20.0.tar.gz) | [浏览发布源码](https://github.com/mengyun250-max/rattle-arm64/tree/aarch64-v0.20.0) |
 
-[Sculta-Rattle](https://github.com/ShuaixinHuang/sculta-rattle) 是单独维护的应用。运行相关编译器兼容性测试时，请使用独立检出的上游源码。
+将压缩包解到允许执行程序的目录。Android 上建议使用终端应用的私有主目录。保留 `bin/`、`lib/`、`share/` 和 `examples/` 的相对位置，使用同版编译器、标准库和证明库。
 
-本版新增 ARM64 栈局部变量复用、整程序 MIR 优化和带缓冲的数值输出。可信程序可用 `build --unproved -O3 --whole-program --no-fallback` 并配套使用同版库的 `.rtb`、`.rti` 和 `.rtc`。命令示例及限制见[ARM64 优化](rattle/docs/ARM64_ELF.md#0200-的-arm64-优化)。
+## 第一个带证明的程序
 
-本仓库是独立维护的 ARM64 移植。0.20.0 直接构建上游 Rattle 的
-[命令行入口](rattle/compiler/cli/rattle/src/main.rt)、解析器、类型检查器、MIR、
-标准库与 AnTT 接口。原有基线代码生成器通过 A64 汇编器输出 ARMv8-A 指令。
-Android 是默认目标，普通程序由编译器自己链接为静态 PIE，带 C 导入或导出的程序
-输出可交给 NDK 的 ELF 目标文件。源码和引导过程见[移植说明](rattle/docs/ARM64_ELF.md)。
-
-**证明范围**　当前源码支持[逐程序验证的 ARM64 构建](rattle/compiler/backend/arm64/proofs/README.md#从验证后的-mir-直接构建)，可直接从单个源码模块或整程序 `.typed` 文件生成可执行文件。原始目标文件、整程序优化和未验证程序仍需显式使用 `--unproved`。
-本开发分支还可在限定的整数调用和循环上[由终止证明构造进程级证书](rattle/compiler/backend/arm64/proofs/README.md#由终止证明构造进程级证书)。这项功能需从源码重建驱动与证明库，已发布的 0.20.0 SDK 保持原样。
-任意 MIR 到 ARM64 机器码的语义保持证明仍在开发中。ARM64 整程序构建使用通用 MIR 优化和 ARM64 基线指令生成。x86-64 专用指令选择与寄存器分配器仍限于 x86-64。只处理可信源码。
-
-### 0.19.2 机器码证明与 Android 启动修复
-
-AnTT 直接检查从三个 ELF 提取的字节。在指定系统调用应答下，三个程序均从入口走到
-`exit_group(7)`。另外证明了任意 `u64` 的取小、任意 `u128` 的回绕加减、参数复制、
-相对重定位和一次原子比较交换。启动辅助代码已重新生成，避开 Android 保留的 `x18`。
-复验工具还直接读取七个 MIR 函数记录，用 Rattle 原版函数语义核对执行结果。
-对固定代码形状的 `main`，结论覆盖全部 256 种字节常量。可用 `--case startup --elf 应用路径`
-检查其他 Rattle 应用的启动寄存器及退出约定。
-
-在仓库的 `rattle/` 目录中使用本版 SDK 复验。命令中的 `SDK` 指向解压后含 `bin` 和 `lib` 的目录。
+在解压后的 SDK 根目录运行。`clamp(12, 3, 7)` 把 12 限制到 3 至 7 之间。程序确认结果为 7 后，以 **7** 退出。最后一行检查这个特意选择的退出码。
 
 ```sh
-python3 tests/arm64_elf/machine.py --case all --sdk "$SDK" --report arm64.json
+set -eu
+sha256sum -c --quiet SHA256SUMS
+export RATTLE_STACK_BYTES=67108864
+export RATTLE_ARM64_SDK="$PWD/share/verify"
+out=$(mktemp -d "$PWD/clamp.XXXXXX")
+RATTLE_ARM64_EMIT_CERTIFICATE=1 ./bin/rattle build \
+  --target aarch64-android --threads 2 --crate-name arm64_clamp \
+  --output "$out/clamp" \
+  --antt "Lib.antt=examples/arm64_clamp/proofs/Lib.antt" \
+  "arm64_clamp=examples/arm64_clamp/src/main.rt"
+status=0
+"$out/clamp" || status=$?
+printf 'clamp exit = %s\n' "$status"
+test "$status" = 7
 ```
 
-[可证明的结论、假设、反例与复验方法](rattle/compiler/backend/arm64/proofs/README.md) · [移植记录](rattle/docs/ARM64_ELF.md#0192-机器码证明)
+成功后，`$out/clamp` 是可执行文件，`$out/clamp.certificate.antt` 是包含程序内容的证书。`.typed` 和 `.theorem` 是中间文件。指定的证明未通过时，驱动会拒绝生成可执行文件。
 
-### 0.19.1 新增断点续编
+<details>
+<summary>运行整程序优化示例 bank（显式跳过证明）</summary>
 
-在配置好 AnTT、`RATTLE_SEED` 与 ARM64 构建环境的 `rattle/` 中执行以下命令。
-中断后重新执行同一行，复用校验通过的模块和阶段备份。
-
-```sh
-RATTLE_RESUME=1 RATTLE_JOBS=2 RATTLE_JOB_GIB=2 bash bootstrap/arm64-elf.sh all
-```
-
-这次更新构建工具，继续兼容 0.19.0 SDK。宿主链接、内存预算和独立重建见[续编说明](rattle/docs/ARM64_ELF.md#0191-断点续编)。
-
-### 用 0.19 工具包跑上游示例
-
-将对应的工具包解压到可执行文件系统，进入含 `bin`、`lib`、`examples` 的目录。
-Android 的共享存储常常不能直接执行 ELF。请在终端应用的私有主目录中解压。
+0.20.0 支持 ARM64 栈局部变量复用、整程序 MIR 优化和带缓冲的数值输出。下例在 SDK 根目录使用同版的七个库模块，最后比较程序输出与预期文件。使用 `--unproved` 的构建没有机器码证明。详见[优化选项与限制](rattle/docs/ARM64_ELF.md#0200-的-arm64-优化)。
 
 ```sh
-./bin/rattle build --unproved --target aarch64-android --threads 2 \
+set -eu
+export RATTLE_STACK_BYTES=67108864
+out=$(mktemp -d "$PWD/bank.XXXXXX")
+./bin/rattle build --unproved -O3 --whole-program --no-fallback \
+  --target aarch64-android --threads 2 --crate-name bank --output "$out/bank" \
   --library-crates core,os,access,heap,global,alloc,std \
-  --crate-name bank --output ./bank \
   core=lib/core.rti os=lib/os.rti access=lib/access.rti heap=lib/heap.rti \
   global=lib/global.rti alloc=lib/alloc.rti std=lib/std.rti \
   bank=examples/bank/src/main.rt,core,std
-./bank
+"$out/bank" > "$out/result.txt"
+cmp "$out/result.txt" examples/bank/expected.txt
 ```
-
-The 0.19 port builds the upstream 210-crate Rattle CLI for AArch64 ELF.
-See [the build and ABI notes](rattle/docs/ARM64_ELF.md) for the bootstrap
-seed, the NDK link and the limits of proof coverage.
-
-<details>
-<summary>0.18 及更早版本的实验性 Linux 后端与历史用法</summary>
-
-[Build and test the experimental AArch64 compiler](rattle/compiler/backend/aarch64/README.md)
-· [示例程序](rattle/compiler/backend/aarch64/examples)
-
-This independent fork adds an unproved Linux AArch64 target. It can build
-the [Sculta-Rattle CLI](rattle/compiler/backend/aarch64/README.md#full-sculta-rattle-cli-with-a-staged-front-end)
-and rebuild its [native source driver and MIR compiler](rattle/compiler/backend/aarch64/README.md#native-source-driver-in-rattle)
-from Rattle sources. AnTT is still required for the reference front end.
-The bundled `--std` path talks to AnTT directly from Rattle. It runs the
-upstream `fraction_arithmetic`, `sequences` and `lunar_lander` examples with
-byte-identical expected output. Use only trusted sources. The [checked arithmetic models](rattle/compiler/backend/aarch64/README.md#checked-branch-and-callback-address-arithmetic)
-cover branch displacements, bit fields, static callback addresses and
-byte-vector bitmasks. A separate [native parser](rattle/compiler/backend/aarch64/bootstrap/parse.rt)
-runs the original compiler's `syntax` library on single Rattle files.
-The complete upstream compiler,
-optimizations and machine-code correctness theorem still target x86-64.
-
-### 0.18 历史工具链快速开始
-
-在 Linux ARM64 上使用仓库指定的 Rust 工具链。先构建 AnTT，再生成
-原生驱动、代码生成器和链接器。脚本会从源码重建前两个组件并核对字节。
-
-```sh
-(cd antt && cargo build --release --locked -p antt)
-export ANTT="$PWD/antt/target/release/antt"
-cd rattle/compiler/backend/aarch64
-work=$(mktemp -d)
-bash tools/bootstrap-native.sh --unproved "$work/compiler"
-"$work/compiler/local/bin/rattle-native" --unproved examples/echo.rt -o "$work/echo"
-printf 'Rattle ARM64\n' | "$work/echo"
-```
-
-发布包解压后可以直接运行 `./bin/rattle-native --help`。只编译可信源码。
-[多文件工程和 Sculta-Rattle 编译示例](rattle/compiler/backend/aarch64/README.md#native-source-driver-in-rattle)
-说明了标准库、内存和运行环境要求。0.12 起支持最多 256 个参数的内部调用。
-0.13 新增部分 `impl Trait` 支持。0.14 接入文件读写和目录操作。
-0.15 支持共享、可变和堆上对象的部分 `dyn Trait` 调用。[原版示例检查](rattle/compiler/backend/aarch64/tests/first-programs.sh)
-会逐字节核对分数运算、序列、月球着陆模拟和形状报告的输出。
-0.16 支持[静态函数表](rattle/compiler/backend/aarch64/examples/static_fn.rt)、
-标准库的 [`Result` 返回和流刷新](rattle/compiler/backend/aarch64/examples/buffered.rt)，
-可编译原编译器的 [`limits` 与 `base` 两个库](rattle/compiler/backend/aarch64/README.md#compiler-crate-check)并调用其中的函数。
-0.17 增加有符号和无符号字节向量比较。带编译器索引的发布包可运行
-`./bin/rattle-parse < 程序.rt`，通过原版 `syntax` 库检查声明和函数体，
-报错时给出行号和字节列。此工具只解析单个文件，不展开宏，也不检查类型或契约。
-0.18 增加 [Linux 线程、独立线程局部存储和计时](rattle/compiler/backend/aarch64/README.md#linux-threads)。
-两个后端都通过原版 [tied](rattle/tests/programs/tied/src/main.rt) 的双线程测试。
-新增[向量掩码选择和数组转换](rattle/compiler/backend/aarch64/examples/lanes_select.rt)，
-可以运行[上游线程池、编码和数据结构示例](rattle/compiler/backend/aarch64/tests/indexed/compiler_jobs.rt)。
-编译器索引合计 35,816 项，按需编译的验证范围见[说明](rattle/compiler/backend/aarch64/README.md#compiler-crate-check)。
-这些检查尚未覆盖整个上游编译器。下方保留上游项目介绍。
 
 </details>
 
----
+## ARM64 证明进度
 
-# Rattle
+[开发分支](https://github.com/mengyun250-max/rattle-arm64/tree/proofs/arm64-refinement)把链接后的 MIR（编译器中间表示）与实际 ELF 字节放在同一份证书中检查。`RATTLE_ARM64_PROOF` 选择检查方式。显式选择的模式失败后，驱动不会自动降级。
 
-Research preview. Not maintained and not accepting contributions.
+| 模式 | 证明什么 | 适用范围 |
+| --- | --- | --- |
+| `replay`（默认） | 在固定启动条件下，ARM64 程序的退出字节是原版 MIR 允许的结果 | 有步数上限的回放。0.20.0 已具备这条默认路径 |
+| [`process`](https://github.com/mengyun250-max/rattle-arm64/blob/proofs/arm64-refinement/rattle/compiler/backend/arm64/proofs/README.md#由终止证明构造进程级证书) | 用函数终止证明构造进程退出证书，无须逐次展开长循环 | 开发分支支持的整数调用、分支和递减循环 |
+| [`chain`](https://github.com/mengyun250-max/rattle-arm64/blob/proofs/arm64-refinement/rattle/compiler/backend/arm64/proofs/README.md#多层直接调用与全输入证明) | 在 `process` 之上，从 `main` 的实际调用指令开始，证明每组合法 `u64` 实参的返回值，并求出所需栈空间 | 通过检查的无环直接调用链，最多六个参数 |
 
-> [!WARNING]
-> Rattle is not security audited, so it should not be used for deployment or verification of untrusted or malicious code.
+### 从入口到退出
 
-Rattle is a Rust-like, dependently-typed language with the following goals:
+1. **启动**　[Linux 输入证明](https://github.com/mengyun250-max/rattle-arm64/blob/proofs/arm64-refinement/rattle/compiler/backend/arm64/proofs/README.md#linux-参数与装载后的-mir)核对参数、环境变量、栈限制和装载后的 MIR 内存。默认启动使用 `/app`，可用 `--invocation` 逐份复验其他配置。
+2. **执行**　[内存与寄存器证明](https://github.com/mengyun250-max/rattle-arm64/blob/proofs/arm64-refinement/rattle/compiler/backend/arm64/proofs/README.md#进程行为与内存权限)覆盖六段启动执行和主程序。每条已执行指令都从可执行段取出，保持 Android 的 `x18`，并保留所有不可写单元的内容。同一映射阶段内，修改不可访问的单元不会影响可观察结果。
+3. **行为**　从第六次成功回复到 `exit_group`，上游 [`RattleBehavior`](rattle/compiler/backend/refinement/behavior/src/Behavior.antt) 的同一条公平 MIR 运行解释所有观察时刻，并给出 `Explanation` 和 `Allows`。六次启动请求单独验证。
 
-- **Correctness**: Rattle enables end-to-end verification of general-purpose programs, all the way down to their executable's bytes running on the target processor. It includes memory safety by default but scales up to functional correctness proofs of large systems, and it clearly states its assumptions on its environment.
-- **Fast compilation**: Rattle aims for 10x faster debug builds than Rust and fast incremental builds, with less than 100ms from an edit to a binary in incremental mode.
-- **Fast binaries**: Rattle is as expressive as Rust and is suitable for low-level systems programming, from OS kernels and drivers to language runtimes to distributed systems. It has a fully verified, self-hosted O3 backend that is competitive with LLVM O3.
+`process` 和 `chain` 允许任意初始通用寄存器、NZCV 标志和未占用的初始栈内容。进程结论仍使用程序中写下的实参。模型限于指定地址、六次成功的内核回复，以及无用户 I/O 的单线程程序。任意 MIR、内核失败、并发和所有装载地址上的执行仍待证明。上游面向 x86-64 Linux 的 [`IsCompiledFrom`](rattle/compiler/backend/refinement/linux/specs/Executable.antt) 是更广的目标。
 
-We built Rattle to enable the development of high-performance, general-purpose programs with strong correctness guarantees and a relatively small trusted codebase. Our design of Rattle is intended to scale to large codebases and with increasing model intelligence, where smarter models can assist with mechanizing the proofs for increasingly complex implementations. We believe formal verification of programs is a critical technology for enabling the correct and secure development of software when LLMs write most code.
+### 先用现有 SDK 检查证明库
 
-This repository contains several major artifacts:
+把 0.20.0 SDK 的 `bin/` 加入 `PATH`，准备 Git、Python 3 和支持符号链接的文件系统。下面的检查只用独立的 AnTT，无需重建编译器。已有该分支的读者可直接在 `rattle/` 目录执行最后两行。
 
-| Folder | Contents |
-|---|---|
-| [`rattle/`](rattle/README.md) | The Rattle language: its compiler, program logic, standard library and examples |
-| [`antt/`](antt/README.md) | AnTT, the dependent type theory and proof assistant in which contracts and proofs are written |
-| [`x86-model/`](x86-model/README.md) | A formal model of x86 processors and Linux processes, in both Lean and AnTT |
-
-## Overview
-
-Rattle functions are annotated with `requires` and `ensures` contracts, which are expressed in AnTT. For example, this accessor of [a `Vec`](rattle/tests/programs/vec/vec/src/lib.rt) has no bounds check, since each caller proves that the index is in bounds.
-
-```rattle
-#[total]
-pub fn at(&self, index: usize) -> &T
-    requires { index < length self.now }
-    ensures { specs.IsAt self.now index result.now }
-{
-    unsafe { &*self.buffer.as_ptr().add(index) }
-}
+```sh
+set -eu
+git clone --single-branch --branch proofs/arm64-refinement \
+  https://github.com/mengyun250-max/rattle-arm64.git rattle-arm64-proof
+cd rattle-arm64-proof/rattle
+export ANTT="$(command -v antt)"
+python3 tests/arm64_elf/machine.py --case behavior --negative --report behavior.json
 ```
 
-Rattle has fully defined formal semantics on its MIR, the compiler's intermediate representation, and a function's contracts are lifted into proof obligations over its MIR. The compiler then lowers MIR into an x86 Linux executable via its verified backends, and each backend has to prove that it preserves the original program's semantics. Because the surface language does not currently have defined semantics, the frontend's compilation of Rattle source to MIR is trusted. 
+检查会重新核验全部依赖，并要求九个故意改错的样例在指定定理上失败。报告写入 `behavior.json`。核验依赖 AnTT 内核、自然数、字符和字符串原生扩展，以及手写的 ARM64 和装载模型。
 
-The compiler itself is [bootstrapped directly from AnTT](rattle/README.md#bootstrapping). See [the threat model](rattle/docs/THREAT_MODEL.md) for more details.
+### 复验购票样例
 
-## Demos
+[源程序](https://github.com/mengyun250-max/rattle-arm64/blob/proofs/arm64-refinement/rattle/tests/arm64_elf/chain/src/main.rt)有四个函数。预算 9，票价 5，手续费 1，`spent(5, 9)` 应返回 6，因此 `main` 以 7 退出。证明还覆盖从该调用点传入的其他价格和预算。
 
-### Rattle
+在同一开发分支上，按[源码构建](https://github.com/mengyun250-max/rattle-arm64/blob/proofs/arm64-refinement/rattle/docs/ARM64_ELF.md#从源码重建)和[安装证明库](https://github.com/mengyun250-max/rattle-arm64/blob/proofs/arm64-refinement/rattle/docs/ARM64_ELF.md#独立证明-sdk)准备同一版本的完整驱动与证明库。将 `PROOF_SDK` 设为该 SDK 的绝对路径，确保 `antt` 和 Python 3 在 `PATH` 中。以下命令在该分支的 `rattle/` 目录运行。
 
-- [A verified compiler](rattle/examples/exprc/README.md) from a small expression language to x86 executables. Its specification is just an interpreter, and its theorem is one line: when Linux loads and runs the bytes it emits, they print what the interpreter returns.
-- [A verified zlib](rattle/examples/zlib/README.md) that decompresses whole files about 1.5x as fast as libdeflate, the fastest unverified library in our preliminary benchmark. Three implementations meet the same 500-line specification, and even the inline AVX-512 assembly is proved.
-- [A verified ray tracer](rattle/examples/ray_tracer/README.md), proved from the physics over real numbers down to floating point, SIMD and threads. Its specification is proven to converge to the rendering equation, and the implementation is competitive with industry ray tracers on millions of shapes (preliminary).
+```sh
+set -eu
+export RATTLE_STACK_BYTES=67108864
+export RATTLE_ARM64_SDK="$PROOF_SDK/share/verify"
+export ANTT="$(command -v antt)"
+out=$(mktemp -d)
+fixture=tests/arm64_elf/chain
+RATTLE_ARM64_PROOF=chain RATTLE_ARM64_EMIT_CERTIFICATE=1 \
+  "$PROOF_SDK/bin/rattle" build --target aarch64-android --threads 2 \
+  --crate-name arm64_chain --output "$out/chain" \
+  --antt "Lib.antt=$fixture/proofs/Lib.antt" "arm64_chain=$fixture/src/main.rt"
+"$PROOF_SDK/bin/rattle" verdict --mir --target aarch64-android --threads 2 \
+  --crate-name arm64_chain --output "$out/chain.mir" "$out/chain.typed"
+python3 tests/arm64_elf/machine.py --case chain \
+  --elf "$out/chain" --checked-mir "$out/chain.mir" \
+  --certificate "$out/chain.certificate.antt" \
+  --invocation "$fixture/invocation.json" --report "$out/chain.json"
+```
 
-### AnTT
+[额外启动配置](https://github.com/mengyun250-max/rattle-arm64/blob/proofs/arm64-refinement/rattle/tests/arm64_elf/chain/invocation.json)含四个参数、两个环境变量和 4 MiB 可用栈。复验结果写入 `$out/chain.json`，报告调用链需要 384 字节，加上 `main` 共 496 字节。[该版证明](https://github.com/mengyun250-max/rattle-arm64/commit/da6e4a1fa28ddd564aa2b7b18bf001f80aa188e6)在 Linux 和 Android 两版驱动上生成了逐字节相同的 ELF、MIR 和证书。
 
-- [Nearly all of Lean's Mathlib](antt/mathlib/README.md), as an AnTT library: over 230,000 theorems, translated and checked.
-- [An existing Lean proof of the Generalized Riemann Hypothesis](antt/mathlib/README.md), based on Levent Alpöge's proof with Claude, and translated into 1.4 GB of AnTT proof terms and checked. The same checker that verifies your Rattle programs scales to research mathematics. Note that this proof has not been peer-reviewed yet.
+另一个长循环回归样例包含 2⁶⁴ 次 MIR 循环重启，**只验证证书，切勿运行该 ELF**。
 
-### The formal x86 processor model
+## 代码与资料
 
-- [Linux boots on the model](x86-model/x86-examples/README.md), from reset to a shell on four processors. It can also boot a second Linux inside a virtual machine. The model is executable (in Lean) and complete enough to run a real kernel.
-- [Full user-space applications](x86-model/x86-examples/README.md), such as GCC, Python, Java with its JIT, nginx and Doom run. Even Lean runs on the model, where it checks a proof about the model while running on the model.
-- [A verified compiler for a small expression language in Lean](x86-model/x86-demo/README.md), the counterpart of the Rattle one, shows how to prove programs against the model.
+| 主题 | 入口 |
+| --- | --- |
+| 编译器和运行时 | [命令行](rattle/compiler/cli/rattle/src/main.rt) · [A64 汇编器](rattle/compiler/backend/arm64/assembler/src) · [ELF 链接器](rattle/compiler/backend/link/src/arm64_elf.rt) · [系统调用](rattle/compiler/backend/runtime/src/arm64_linux.rt) |
+| 构建与复验 | [引导包与校验值](https://github.com/mengyun250-max/rattle-arm64/tree/aarch64-seed-v0.19.0/rattle/bootstrap/prebuilt) · [断点续编](rattle/docs/ARM64_ELF.md#0191-断点续编) · [逐程序验证](rattle/compiler/backend/arm64/proofs/README.md#从验证后的-mir-直接构建) · [ELF 页权限与重定位](https://github.com/mengyun250-max/rattle-arm64/blob/proofs/arm64-refinement/rattle/compiler/backend/arm64/proofs/README.md#elf-页权限与重定位) |
+| 语言与证明 | [Rattle 指南](rattle/docs/GUIDE.md) · [AnTT 入门](antt/docs/primer.md) · [上游项目、示例与致谢](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/README.md) |
+| 历史与应用 | [早期版本和原有命令](https://github.com/mengyun250-max/rattle-arm64/blob/117bdf251d4a3c51ca1cc0d1b240123f527d00f0/README.md) · [实验性 Linux 后端](rattle/compiler/backend/aarch64/README.md) · [独立维护的 Sculta-Rattle](https://github.com/ShuaixinHuang/sculta-rattle) |
 
-## Getting Started
+本移植基于 Anthropic Rattle `3237c149`，A64 编码、汇编和构建工作包含 [punnerud/rattle 的 arm64-macos 移植](https://github.com/punnerud/rattle/tree/cb2ebf0f7f3bf5e59cddfd7fcca5cf2bfb5372b7)的贡献。移植版本号独立于上游。
 
-- To write Rattle programs, [build the compiler](rattle/README.md#building-from-source) and read [the guide](rattle/docs/GUIDE.md).
-- To learn AnTT, read [the primer](antt/docs/primer.md).
-- To work with an AI model, give it [the two skills](skills). They follow the Agent Skills format, so you can copy them into your tool's folder of skills.
-- To run binaries on the x86 processor model, follow [its build instructions](x86-model/README.md#building) and look at [the demo applications](x86-model/x86-examples/README.md).
-
-## Security considerations
-
-[The threat model](rattle/docs/THREAT_MODEL.md) enumerates the trusted base, and lists known holes. [AnTT's README](antt/README.md#trusted-base) describes the proof checker's trusted base.
-
-- AnTT and Rattle both have known holes, and there may be more. Please do not use either for production use cases.
-- Bootstrapping the Rattle toolchain depends on AnTT, which is currently unverified, which then uses the Rust toolchain. Theorems about Rattle's compiler do not strictly carry over to the `rattle` executable since it statically links AnTT and musl.
-- Our proofs end at a model of x86 and Linux, whose match with the real ones is tested, not proved. It makes assumptions about its environment, and nothing checks them at run time. For example, it assumes the processor and kernel have no bugs, no debugger is attached, and nobody (including the program itself) writes to its memory through `/proc`. See [the threat model summary](rattle/docs/THREAT_MODEL.md#the-machine) and the full lists of assumptions for [Linux](x86-model/x86-user/docs/CLAIM.md) and [the processor](x86-model/x86/docs/CLAIM.md).
-- A check does not defend against hostile build files or forged caches. Do not share AnTT's or Bazel's cache with people or jobs that you do not trust.
-- Rattle makes no guarantees for a program that's built without proofs.
-- The scripts under `tools` and `tests` folders are for trusted input only.
-
-## Open questions
-
-- **Effects**: Contracts can say which system calls a function makes and whether it may panic or fail to terminate, but each statement has its own mechanism. Can we unify these with an effect system in the surface language?
-- **Contract legibility**: How can we make contracts legible to human readers that aren't familiar with AnTT? And how can we design the "pit of success" for adopting formal methods?
-- **Proving abort-freedom with stack and heap overflows**: Rattle's semantics model stack and heap overflows but currently don't provide a mechanism to rule them out. How should resource bounds look in contracts and get passed to the optimizing backend?
-- **Proving liveness and constant time**: We can prove termination but can't show liveness or security properties around timing or side channels.
-- **Proving FFI**: Calls to C take their declared contract as an axiom, and no theorem covers the resulting executable. Is there a way we can easily compose theorems across languages?
-- **Rattle for kernel development**: Rattle is ideal for high assurance kernel development but needs a freestanding target, model of the hardware, and assembly stubs that don't conform to the calling convention.
-- **More targets**: How should library crates be proven across multiple target architectures and operating systems? We currently only support x86-64 Linux with no glibc.
-- **Scaling verification**: Rattle currently verifies a single userspace Linux process. How can it scale up to theorems for large distributed systems?
-- **Incremental adoption**: How can we make it easy to incrementally adopt Rattle within an existing Rust crate graph as well as from other language ecosystems, like JavaScript, the JVM, and .NET?
-- **Toolchain and package management**: Rattle currently assumes a monorepo-like setup driven by Bazel and doesn't provide any package registry.
-
-## Acknowledgments
-
-Rattle builds on decades of work from the programming languages community. We owe the most to:
-
-- **Rust**: Rattle's syntax, type system, MIR, and standard library all follow Rust's, and our borrow checker follows Polonius. Our design for pinning comes from withoutboats's articles, especially Pinned Places (withoutboats, 2024).
-- **RustBelt and its successors**: Our program logic builds on Iris (Jung et al., JFP 2018), RustBelt (Jung et al., POPL 2018), RustBelt Meets Relaxed Memory (Dang et al., POPL 2020), RustHornBelt (Matsushita et al., PLDI 2022), RefinedRust (Gäher et al., PLDI 2024) and its follow-up (Gäher et al., OOPSLA 2026), and Nola (Matsushita et al., PLDI 2025).
-- **Semantics**: MIR's semantics draw on MiniRust, Miri (Jung et al., POPL 2026), Interaction Trees (Xia et al., POPL 2020), Choice Trees (Chappe et al., POPL 2023), and VIP (Lepigre et al., POPL 2022).
-- **Termination and deadlock freedom**: We follow Deadlock-Free Channels and Locks (Leino et al., ESOP 2010), Modular Termination Verification (Jacobs et al., ECOOP 2015), and Ghost Signals (Reinhard et al., CAV 2021).
-- **Verified compilation**: Our backend's proofs follow the papers on CompCert (Leroy, CACM 2009) and Concurrent CompCert (Cuellar et al., Princeton TR 2020), along with Sequential Reasoning for Optimizing Compilers under Weak Memory Concurrency (Cho et al., PLDI 2022).
-- **Compilers and runtimes**: We take our approach to generics from Swift, many optimizations from LLVM, our compiler's data-oriented design from Zig, and our allocator's design from Mimalloc (Leijen et al., APLAS 2019).
-- **Type theory**: AnTT implements Cartesian cubical type theory (Angiuli et al., MSCS 2021) with higher inductive types (Cavallo et al., POPL 2019). It draws on cooltt, redtt, Agda, and András Kovács's cctt and smalltt, and its libraries follow Lean and Mathlib.
-- **Processor and memory modeling**: We implement a standard non-deterministic operational semantics that describe x86 processors. The instruction semantics are based on the Intel and AMD manuals, as well as on synthesis of observed experimental data, similar to Stratified Synthesis (Heule et al., PLDI 2016). We implement an x86-TSO memory model (Sewell et al., CACM 2010).
-
-See [Rattle's related work](rattle/RELATED_WORK.md), [AnTT's sources](antt/docs/sources.md), and [the notices](NOTICE) for the full lists.
-
-## License
-
-Copyright 2026 Anthropic PBC
-
-The code is under the [Apache License 2.0](LICENSE), except where a folder's `NOTICE` or license file says otherwise. [`NOTICE`](NOTICE) lists the notices for the work of others.
+Copyright 2026 Anthropic PBC。除另有声明的目录外，代码遵循 [Apache License 2.0](LICENSE)。第三方来源与许可见 [NOTICE](NOTICE)。
