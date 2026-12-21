@@ -20,6 +20,8 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
+from scalar_proof import AUTOMATIC, bind_input, direct_site, instance_template
+
 PROJECT = Path("compiler/backend/arm64/proofs")
 
 
@@ -501,9 +503,6 @@ class Scalar:
     byte: tuple[int, int, str]
 
 
-AUTOMATIC = {"selector": "Selector", "control": "ControlCorrect"}
-
-
 SCALARS = {
     "increment": Scalar("arm64_plus::plus", 68, 0xc0d0, 56, "increment",
                         "for every x < 1000, verdict MIR = machine result = x + 2",
@@ -523,13 +522,14 @@ SCALARS = {
 }
 
 
-def verify_integer(name, elf_path, mir_path, work, report, negative, symbol=None, function_id=None):
+def verify_integer(name, elf_path, mir_path, work, report, negative, symbol=None, function_id=None,
+                   call_site=None):
     """Specialize the unbounded integer theorem to two independently read byte sequences."""
-    from certificate import decode_mir, list_of
+    from certificate import decode_mir
     if report and report.exists() and any(p.samefile(report) for p in (elf_path, mir_path)):
         raise ValueError("report must not overwrite either input")
     elf, mir = elf_path.read_bytes(), mir_path.read_bytes()
-    _, main, crates = decode_mir(mir)
+    depth, main, crates = decode_mir(mir)
     spec = SCALARS.get(name)
     if spec:
         if len(crates) != 1 or crates[0][1] or len(crates[0][0]) != 2:
@@ -544,13 +544,17 @@ def verify_integer(name, elf_path, mir_path, work, report, negative, symbol=None
         if name == "control":
             scope = ("automatic MIR and ELF correspondence for all normal returns after "
                      "any finite number of silent steps under Stack and Arguments")
+        if name == "invoke":
+            scope = ("direct BL, frame preservation and linked MIR invocation for all finite "
+                     "normal returns under Stack and Arguments")
     # Neither user-supplied strings nor symbol names enter the AnTT source.
     candidates = [(i, body) for funcs, _ in crates for i, body in funcs
                   if (i != main if function_id is None else i == function_id)]
     if len(candidates) != 1:
         raise ValueError("expected one MIR function; choose a unique --function-id")
     ident, payload = candidates[0]
-    named = [(addr, size) for sym, addr, size in function_symbols(elf) if sym == label]
+    symbols = list(function_symbols(elf))
+    named = [(addr, size) for sym, addr, size in symbols if sym == label]
     if len(named) != 1:
         raise ValueError("expected exactly one defined ELF function with the selected name")
     start, span = named[0]
@@ -558,8 +562,14 @@ def verify_integer(name, elf_path, mir_path, work, report, negative, symbol=None
         raise ValueError("invalid function extent")
     if spec and (start != 0xc000 or span != spec.size or len(payload) != spec.encoded):
         raise ValueError("unexpected scalar function shape")
-    case = Case(name, label.split("::")[0], entry, ((start, start + span),), (), "")
+    ranges = [(start, start + span)]
+    site = None
+    if name in ("invoke", "debit"):
+        site = direct_site(elf, symbols, start, span, call_site)
+        ranges.append((site.pc, site.pc + 4))
+    case = Case(name, label.split("::")[0], entry, tuple(ranges), (), "")
     rx = words(elf, case).words
+    call_word = int.from_bytes(rx[site.pc], "little") if site else None
     data = [int.from_bytes(rx[pc], "little") for pc in range(start, start + span, 4)]
     if elf[start:start+span] != b"".join(rx[p] for p in range(start, start + span, 4)):
         raise ValueError("unexpected scalar function file mapping")
@@ -571,46 +581,34 @@ def verify_integer(name, elf_path, mir_path, work, report, negative, symbol=None
     (work / "antt-project.json").write_text(json.dumps(cfg), encoding="utf-8")
     src = work / "src"
     src.mkdir()
-    template = (Path(__file__).parent / folder / "Instance.antt.in").read_text(encoding="utf-8")
+    template = instance_template(src, name, folder)
 
-    if folder == "selector":
-        base = Path(__file__).parent
-        mode = "control" if name == "debit" else name
-        template = template.replace("@CHECKER@", AUTOMATIC[mode])
-        proof = (base / mode / "Result.antt.in").read_text(encoding="utf-8")
-        template = proof.replace("@INSTANCE@", template)
-        if name == "debit":
-            shutil.copyfile(base / "control/Debit.antt", src / "Debit.antt")
-            total = (base / "control/Total.antt.in").read_text(encoding="utf-8")
-            template = total.replace("@CONTROL@", template)
-        grammar = (base / "selector/Grammar.antt.in").read_text(encoding="utf-8").strip()
-        template = template.replace("@GRAMMAR@", grammar)
-
-    def bind(code, body):
-        expression = "0"
-        for i, op in reversed(list(enumerate(code))):
-            expression = f"cond (eqb a {i * 4}) 0x{op:08x}\n    ({expression})"
-        source = template.replace("@WORDS@", expression).replace("@MIR@", list_of(map(str, body)))
-        (src / "Lib.antt").write_text(source.replace("@PC@", hex(start)), encoding="utf-8")
+    def bind(code, body, *, transfer=call_word, target=ident):
+        source = bind_input(template, start, code, body, depth, crates, target, site, transfer)
+        (src / "Lib.antt").write_text(source, encoding="utf-8")
 
     bind(data, payload)
     needed = {"exact", "place", "all_inputs"}
     if spec:
         needed.add("start")
-    elif name == "control":
+    elif name in ("control", "invoke"):
         needed.add("observe_at_entry")
     else:
         needed.add("dichotomy_at_entry")
     if name in ("branches", "distance"):
         needed.update({"ready", "computed", "unconditionally"})
+    if site:
+        needed.update({"read_all", "selected", "plain", "ready_to_call", "call_word", "at_call", "may_end"})
     required = {"A64Candidate": needed}
     if name == "debit":
-        needed.update({"matches", "computed", "unconditionally", "observe_at_entry"})
+        needed.update({"matches", "computed", "unconditionally", "observe_at_entry", "all_calls"})
         required["A64Candidate.Debit"] = {"total", "one_round", "spend_round", "spend_one"}
     result = check_tree(src, required, ("nat", "char", "string"))
     result["instance"] = {"symbol": label, "id": ident, "address": start, "words": data,
                           "elf_sha256": hashlib.sha256(elf).hexdigest(),
                           "mir_sha256": hashlib.sha256(mir).hexdigest()}
+    if site:
+        result["instance"]["call"] = {"address": site.pc, "caller": site.caller, "word": call_word}
     if negative:
         changed = data.copy()
         index, mask, word_label = spec.word if spec else (0, 1, "elf_wrong_frame")
@@ -632,7 +630,22 @@ def verify_integer(name, elf_path, mir_path, work, report, negative, symbol=None
         result["negative"] = {word_label: bad, byte_label: source}
         if name == "debit" and "matches" not in source:
             raise ValueError("the changed MIR still matched the totality proof")
-        if name in ("control", "debit"):
+        if site:
+            # B instead of BL reaches the target but fails to set the link register.
+            bind(data, payload, transfer=call_word ^ (1 << 31))
+            broken = expect_mismatch(src, "A64Candidate")
+            if broken != ["call_word"]:
+                raise ValueError(f"unexpected failure on BL mutation: {broken}")
+            result["negative"]["elf_bl_to_b"] = broken
+            # Select an absent id without changing the callee bytes or its proof.
+            ids = {k for functions, _ in crates for k, _ in functions}
+            missing = next(k for k in range(len(ids) + 1) if k not in ids)
+            bind(data, payload, target=missing)
+            broken = expect_mismatch(src, "A64Candidate")
+            if broken != ["selected"]:
+                raise ValueError(f"unexpected failure on missing MIR id: {broken}")
+            result["negative"]["mir_unlinked_id"] = broken
+        if name in ("control", "invoke", "debit"):
             # B with a negative imm26. Redirect every back edge in turn
             # by one instruction, leaving the other edges untouched.
             for index, word in enumerate(data):
@@ -658,12 +671,12 @@ SEMANTICS_REQUIRED = {
     "A64Semantics.Returning": {"meaning"},
     "A64Semantics.Body": {"preserve"},
     "A64Semantics.Arguments": {"receive", "got"},
-    "A64Semantics.Entry": {"prologue", "explains"},
+    "A64Semantics.Entry": {"prologue", "explains", "outside"},
     "A64Semantics.Function": {"function"},
     "A64Semantics.Composition": {"sequence", "branch"},
     "A64Semantics.Conditional": {"conditional", "delayed"},
     "A64Semantics.Choice": {"realize"},
-    "A64Semantics.Whole": {"function", "delayed"},
+    "A64Semantics.Whole": {"function", "delayed", "CallerMemory"},
     "A64Semantics.Ticks": {"plus", "pass"},
     "A64Semantics.Iteration": {"restart", "leave", "break_out"},
     "A64Semantics.Timed": {"sequence"},
@@ -697,6 +710,8 @@ SEMANTICS_REQUIRED = {
     "A64Semantics.ForkCase": {"next_arm", "route"},
     "A64Semantics.PlanCase": {"classify"},
     "A64Semantics.Abort": {"before_return", "at_return"},
+    "A64Semantics.Invoke": {"enters", "invoke", "intact", "resume", "supplied"},
+    "A64Semantics.CallStep": {"direct", "completes", "entered", "continue", "outcome"},
     "A64Semantics.SourceRank": {"loop", "total"},
     "A64Semantics.CounterStep": {"subtract", "split", "stop", "continue"},
     "A64Semantics.Delay": {"raised", "follow", "excludes", "unique"},
@@ -1600,8 +1615,10 @@ def main():
     inputs_group.add_argument("--elf-dir", type=Path, help="read PIEs named contract, minimum, wide")
     inputs_group.add_argument("--sdk", type=Path, help="build from the ARM64 SDK (bin/rattle and lib/)")
     parser.add_argument("--literal-mir", type=Path, help="verdict --mir file for --case literal --elf PIE")
-    parser.add_argument("--symbol", help="exact defined ELF function name for --case selector or control")
-    parser.add_argument("--function-id", type=lambda x: int(x, 0), help="verdict MIR item ID for --case selector or control")
+    parser.add_argument("--call-site", type=lambda x: int(x, 0),
+                        help="ELF address of the direct BL for --case invoke, if multiple calls exist")
+    parser.add_argument("--symbol", help="exact defined ELF function name for --case selector, control or invoke")
+    parser.add_argument("--function-id", type=lambda x: int(x, 0), help="verdict MIR item ID for --case selector, control or invoke")
     parser.add_argument("--checked-mir", type=Path, help="verdict --mir of this checked executable")
     parser.add_argument("--certificate", type=Path, help="also demand a byte-identical compiler certificate")
     parser.add_argument("--selection-mir", type=Path, help="verdict --mir file for --case selection --elf PIE")
@@ -1636,14 +1653,16 @@ def main():
         parser.error("--elf requires a single case")
     if args.selection_mir and args.case != "selection":
         parser.error("--selection-mir requires --case selection")
+    if args.call_site is not None and args.case != "invoke":
+        parser.error("--call-site requires --case invoke")
     if (args.symbol is not None or args.function_id is not None) and args.case not in AUTOMATIC:
-        parser.error("--symbol and --function-id require --case selector or control")
+        parser.error("--symbol and --function-id require --case selector, control or invoke")
     if args.case in SCALARS or args.case in AUTOMATIC:
         if not args.elf or not args.checked_mir or args.certificate or args.literal_mir:
             parser.error(f"--case {args.case} needs --elf and --checked-mir")
         with tempfile.TemporaryDirectory() as tmp:
             verify_integer(args.case, args.elf, args.checked_mir, Path(tmp), args.report, args.negative,
-                           args.symbol, args.function_id)
+                           args.symbol, args.function_id, args.call_site)
         return
     if args.case == "checked":
         if not args.elf or not args.checked_mir or args.literal_mir:

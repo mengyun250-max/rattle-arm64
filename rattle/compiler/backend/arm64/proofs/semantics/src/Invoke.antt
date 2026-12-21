@@ -1,0 +1,106 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Machine use Map, Next, State, compose, run, step
+from A64.Word use W, wrap
+from A64Lower.Branch use B, call, link_to
+from A64Lower.Condition use fit, fits
+from A64Lower.FramePair use Saved
+from A64Lower.Homes use Kind
+from A64Lower.Slots use addr, interval
+from A64Lower.Spill use In
+from A64Semantics.Binary use integer
+from A64Semantics.ControlCorrect use accepts, preserves_result
+from A64Semantics.Entry use Supplied
+from A64Semantics.Exit use Exit
+from A64Semantics.OneAt use wide
+from A64Semantics.Representation use Matches
+from A64Semantics.Selector use Arguments, Stack
+from A64Semantics.Ticks use later
+from A64Semantics.VerifyCode use both, fetched, word_at
+from A64Semantics.Whole use CallerMemory
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌+◌, ◌≤◌
+from RattleDenotation.Context use Context
+from RattleDenotation.Denotation use run_function
+from RattleDenotation.Expressions use Locals
+from RattleLanguage.Syntax use Function
+from RattleLanguage.Value use Value
+from RattleTrees.Tree use pure
+from native.Bool use eqb, ltb
+from native.List use length
+from std.Bool use Bool, true, ◌&&◌
+from std.List use List
+from std.Option use some
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+pub supplied : (s : State) (dest : ℕ) (args : List Value)
+    → length args ≤ 6
+    → Supplied s.r wide args
+    → Supplied (link_to s dest).r wide args
+supplied s dest args few given i v at =
+    let a = given i v at in
+    let same : (link_to s dest).r i ≡ s.r i = grind_qf only (a.0, few) in rw same a
+
+abbrev pub bl_at : Map → ℕ → ℕ → Bool
+bl_at m pc dest =
+    ltb dest W && (eqb (dest % 4) 0 && (fits pc dest 134217728 && word_at m pc (B true pc dest)))
+
+pub enters :
+    (m : Map) (s : State) (dest : ℕ) → bl_at m s.pc dest ≡ true → step m s ≡ Next (link_to s dest)
+enters m s dest h =
+    let a = both h in
+    let b = both a.1 in
+    let c = both b.1 in
+    call m s dest (grind_qf a.0, grind_qf b.0, fit s.pc dest 134217728 c.0) (fetched m s.pc _ c.1)
+
+-- A BL overwrites the link register. Only the caller's saved copy
+-- of its own return address survives. Do not assert Stable s t.
+abbrev pub Resumes : Map → State → ℕ → Type 0
+Resumes m s x =
+    (k : ℕ) × (t : State) × (run m (suc k) s ≡ Next t)
+    × (t.pc ≡ wrap (s.pc + 4))
+    × (t.r 30 ≡ wrap (s.pc + 4))
+    × (t.sp ≡ s.sp)
+    × (t.r 29 ≡ s.r 29)
+    × (t.r 18 ≡ s.r 18)
+    × (t.r 27 ≡ s.r 27)
+    × (t.r 6 ≡ x)
+    × CallerMemory s t
+
+pub resume : (m : Map) (s : State) (dest x k : ℕ) (t : State)
+    → bl_at m s.pc dest ≡ true
+    → run m k (link_to s dest) ≡ Next t
+    → Exit (link_to s dest) t x
+    → CallerMemory (link_to s dest) t
+    → Resumes m s x
+resume m s dest x k t h path out mem = (k, t,
+    compose m k s (link_to s dest) _ (enters m s dest h) path, out.0, out.3, out.1, out.2, out.4,
+    out.5, out.6, mem)
+
+pub invoke :
+    (ctx : Context) (fn : Function) (args : List Value) (m : Map) (s : State) (dest fp d : ℕ)
+    (v : Value)
+    → bl_at m s.pc dest ≡ true
+    → accepts fn m dest ≡ true
+    → Stack fn m (link_to s dest) fp
+    → Arguments ctx fn args (link_to s dest)
+    → run_function ctx fn args ≡ later d (pure v)
+    → (x : ℕ) × (v ≡ integer true x) × Resumes m s x
+invoke ctx fn args m s dest fp d v bl ok stack given h =
+    let a = preserves_result ctx fn args m (link_to s dest) fp d v ok stack given h in
+    let path = a.2 in (a.0, a.1, resume m s dest a.0 path.0 path.1 bl path.2 path.3 path.6)
+
+-- The instruction after the call sees all prior slots and the
+-- caller's header, even when the callee allocated its own frame.
+pub intact :
+    (m : Map) (initial s : State) (fp n : ℕ) (xs : List Kind) (l : Locals) (x : ℕ)
+    (a : Resumes m s x)
+    → In m s fp n xs
+    → Matches fp xs l s.mem
+    → Saved initial s fp
+    → In m a.1 fp n xs × Matches fp xs l a.1.mem × Saved initial a.1 fp
+intact m initial s fp n xs l x a frame rel kept =
+    let high = a.10 in
+    ((frame.0, a.6 ∙ frame.1, a.5 ∙ frame.2),
+      λ i home v live.
+        let bounds = interval m fp n xs i 0 8 frame.0 home.1 in
+        rel i home v live ∙ ap some (sym (high (addr fp xs i 0) (omega (frame.2, bounds.0)))),
+      (high fp (omega frame.2) ∙ kept.0, high (fp + 8) (omega frame.2) ∙ kept.1))

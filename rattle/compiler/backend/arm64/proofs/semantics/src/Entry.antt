@@ -80,3 +80,15 @@ prologue m s fp n f xs widths args h supplied =
     (u, done, b.1.1 ∙ ap (λ addr. wrap (addr + 4 * cost xs k)) a.6, b.1.2,
      header fp s t u a.3 high, b.1.3.0 ∙ a.4 18 (omega) (omega) (omega),
      b.1.3.1 ∙ a.4 27 (omega) (omega) (omega), memory, rw memory rel)
+
+-- Spilling the arguments and saving FP/LR only touch addresses
+-- below the incoming stack pointer.
+pub outside : (m : Map) (s u : State) (fp n f : ℕ) (xs : List Kind) (args : List Value) →
+    Start m s fp n f xs (L.length args) → u.mem ≡ inputs s fp xs args →
+    (a : ℕ) → s.sp ≤ a → u.mem a ≡ s.mem a
+outside m s u fp n f xs args start memory a high =
+    let saved_here = saved s fp in
+    let old : saved_here a ≡ s.mem a = grind_qf only (start.1, high) in
+    ap (λ mem. mem a) memory ∙
+        above s.r fp xs saved_here (L.length args) a m n start.2 start.9
+            (omega (start.1, high)) ∙ old

@@ -1,0 +1,29 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64Execution.Closed use blank
+from A64Semantics.Invoke use Resumes, supplied as passed
+@TOTAL@
+
+-- Start immediately before the real BL with arbitrary register arguments.
+-- The concrete arguments supplied by main are verified separately.
+abbrev before_call : State → ℕ → ℕ → ℕ → State
+before_call before x y z = record (initial before x y z) { pc = @SITE@ }
+
+pub all_calls : (calls : Calls) (before : State) (x y z : ℕ) →
+    x < W → y < W → z < W →
+    let t = D.answer x y z in
+    let v = integer true t in
+    let i = invocation (D.args x y z) in
+    MayEnd (mir calls) i (returned v) [] × Resumes m (before_call before x y z) t
+all_calls calls before x y z a b c =
+    let s = before_call before x y z in
+    let t = D.answer x y z in
+    let v = integer true t in
+    let input : Arguments (ctx calls) fn (D.args x y z) (link_to s @PC@) =
+        rw matches (refl, D.given (ctx calls) x y z a b c, passed s @PC@ (D.args x y z) (omega) (supplied before x y z a b c)) in
+    let stack : Stack fn m (link_to s @PC@) 0x3fff0 =
+        rw matches (refl, omega, omega, omega, omega, omega, omega) in
+    let result = at_call calls s (D.args x y z) 0x3fff0 (D.delay y z) v refl stack input
+        (rw matches (D.total (ctx calls) x y z a b c)) in
+    let bits : t ≡ result.1.0 = grind_qf result.1.1 in
+    (may_end calls s (D.args x y z) v [] blank refl result,
+     subst (Resumes m s) (sym bits) result.1.2)

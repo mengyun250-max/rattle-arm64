@@ -224,6 +224,33 @@ python3 tests/arm64_elf/machine.py --case debit --elf "$out/debit-test/debit" \
     --checked-mir "$out/debit-test/debit.mir" --negative
 ```
 
+## 直接调用与原版机器
+
+`--case invoke` 读取选定函数、指向它的外部 `BL` 以及完整的链接 MIR。
+如果多个调用点指向同一个函数，可用 `--call-site` 指定指令的 ELF 虚拟地址。
+`--function-id` 用来消除 MIR 函数编号歧义。
+
+```sh
+python3 tests/arm64_elf/machine.py --case invoke --symbol arm64_debit::debit \
+    --elf "$out/debit-test/debit" --checked-mir "$out/debit-test/debit.mir" --negative
+```
+
+* [Invoke](semantics/src/Invoke.antt) 检查实际指令字、对齐、距离和跳转地址。
+  返回时 PC 及 X30 指向 `BL` 后的指令，X6 携带结果，SP、X18、X27 和 X29 恢复。
+  [Whole.CallerMemory](semantics/src/Whole.antt) 证明原始 SP 及以上每个地址的内存保持不变。
+  `intact` 据此恢复调用者的栈槽关系和保存在栈里的原始 FP、LR。
+* [CallStep](semantics/src/CallStep.antt) 对每次重启构造原版线程的一次选择。
+  借助 [Complete](execution/src/Complete.antt) 和 [Enter](execution/src/Enter.antt)，
+  调用可在任意调用栈和返回续体下完成。给定初始内存布局，还可推出
+  `MayEnd`，使用被调用函数本身作为入口，外部事件轨迹为空。
+* [Invocation](../../../../tests/arm64_elf/control/Invocation.antt.in) 用原版链接逻辑和
+  实际类型深度检查全部 MIR 项、函数编号、参数实例化、结果类型及可用布局。
+  检查从 `BL` 前开始，假设满足调用约定、寄存器参数已就位且 MIR 正常返回。
+  它不证明前序代码一定到达这里，也不要求进程 `main` 能传入所有参数。
+  `--case debit` 额外验证 [all_calls](../../../../tests/arm64_elf/control/InvokeDebit.antt.in)，
+  消除正常返回前提，证明任意三元组在已链接程序中的 `MayEnd` 和相同值的 ARM64 返回。
+  负例把 `BL` 改为目标相同的 `B`，并单独用未链接的 MIR 编号替换函数编号。
+
 ## 带度量的循环
 
 [Iteration](semantics/src/Iteration.antt) 展开原版 `run_statement` 中的 `iterate`。

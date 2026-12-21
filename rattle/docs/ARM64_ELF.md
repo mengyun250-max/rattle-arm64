@@ -21,6 +21,8 @@ A64 指令编码、汇编器和构建调度参考了 [punnerud/rattle 的 arm64-
 [`--case debit`](../compiler/backend/arm64/proofs/README.md#双层循环的全输入结论) 另证明每组 u64 输入的
 饱和扣减结果，并给出原版语义的精确重启次数。
 在完整 SDK 环境运行 `bash tests/arm64_elf/control/check.sh` 可复查双层循环和两条回跳的负例。
+[`--case invoke`](../compiler/backend/arm64/proofs/README.md#直接调用与原版机器) 还核对实际 `BL`、
+调用者栈内存的保持性，以及用原 MIR 编号在整个链接程序中发起的函数调用。
 下文关于拒绝 `verdict` 写可执行文件的记录仅适用于早期版本。
 
 ### 独立证明 SDK

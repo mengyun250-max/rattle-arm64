@@ -1,0 +1,70 @@
+-- SPDX-License-Identifier: Apache-2.0
+from std.Option use some
+from RattleDenotation.Program use Program
+from RattleDenotation.Denotation use can_start
+from RattleLanguage.Types use scalar
+from RattleDenotation.Operations use Invocation, call
+from RattleMachine.Machine use MayEnd, returned
+from RattleMachine.Statics use Placement, initial_memory
+from RattleMemory.Memory use Memory
+from RattleMemory.Result use done
+from A64Execution.Enter use Ready
+from A64Execution.Closed use main
+from A64Replay.Packed use Crates, Calls, AllRead, linked
+from A64Lower.Branch use link_to
+from A64Semantics.Invoke use bl_at
+from A64Semantics.CallStep use ReturnsTo, direct, outcome
+@CONTROL@
+
+-- All entries are retained, even if only one function is selected.
+-- Link with the same depth and ids as the original verdict.
+abbrev crates : Crates
+crates = @CRATES@
+
+abbrev mir : Calls → Program
+mir calls = linked @DEPTH@ calls crates
+
+abbrev ctx : Calls → Context
+ctx calls = record { declarations = (mir calls).declarations; environment = [] }
+
+abbrev invocation : List Value → Invocation
+invocation args = call (main @ID@) args (scalar (S.int S.u64))
+
+pub read_all : AllRead crates
+unfolding @GRAMMAR@ @SHAPES@
+read_all = refl
+
+pub selected : (calls : Calls) → (mir calls).functions @ID@ ≡ some fn
+unfolding @GRAMMAR@
+selected calls = refl
+
+pub plain : (calls : Calls) → (fn.generics.parameter_count ≡ 0) × (fn.generics.terms ≡ []) ×
+    (fn.result ≡ S.int S.u64) × (can_start (ctx calls) fn ≡ true)
+unfolding @GRAMMAR@
+plain calls = (refl, refl, refl, refl)
+
+pub ready_to_call : (calls : Calls) (args : List Value) →
+    Ready (mir calls) fn (main @ID@) args (scalar (S.int S.u64)) (ctx calls)
+ready_to_call calls args =
+    let h = plain calls in
+    (selected calls, rw (h.0, h.1) refl, rw h.3 refl, rw h.2 refl)
+
+pub call_word : bl_at m @SITE@ @PC@ ≡ true
+call_word = refl
+
+pub at_call : (calls : Calls) (s : State) (args : List Value) (fp k : ℕ) (v : Value) →
+    s.pc ≡ @SITE@ → Stack fn m (link_to s @PC@) fp →
+    Arguments (ctx calls) fn args (link_to s @PC@) →
+    run_function (ctx calls) fn args ≡ later k (pure v) →
+    ReturnsTo (mir calls) (invocation args) m s v
+at_call calls s args fp k v pc =
+    direct (mir calls) fn (main @ID@) args (scalar (S.int S.u64)) (ctx calls)
+        m s @PC@ fp k v (ready_to_call calls args) (rw pc call_word) place
+
+pub may_end : (calls : Calls) (s : State) (args : List Value) (v : Value)
+    (mem : Memory) (where_at : Placement (mir calls).declarations.target) →
+    initial_memory (mir calls) where_at ≡ done mem →
+    ReturnsTo (mir calls) (invocation args) m s v →
+    MayEnd (mir calls) (invocation args) (returned v) []
+may_end calls s args v mem where_at =
+    outcome (mir calls) (invocation args) m s v mem where_at

@@ -1,0 +1,86 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Machine use Map, State
+use A64Execution.Complete as C
+from A64Execution.Complete use Completes, just, may_end
+from A64Execution.Enter use Ready, run
+from A64Execution.Solo use tick
+from A64Lower.Branch use link_to
+from A64Semantics.Binary use integer
+from A64Semantics.ControlCorrect use accepts
+from A64Semantics.Invoke use Resumes, bl_at, invoke
+from A64Semantics.Selector use Arguments, Stack
+from A64Semantics.Ticks use later
+from Prim.Native.Nat use suc, zero, ℕ
+from RattleDenotation.Context use Context
+from RattleDenotation.Denotation use run_function
+from RattleDenotation.Operations use Invocation, call
+from RattleDenotation.Program use Program, enter
+from RattleLanguage.Syntax use Function
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Callee, Value
+from RattleMachine.Machine use MayEnd, first_step, returned
+from RattleMachine.Statics use Placement, initial_memory
+from RattleMachine.Thread use Caller, chooses
+from RattleMemory.Memory use Memory
+from RattleMemory.Result use done
+from RattleTrees.Node use choose, fin, op
+from RattleTrees.Proofs.Tree use root-node
+from RattleTrees.Tree use node, pure
+from native.Nat use zero-lt-suc
+from std.Bool use true
+from std.List use List, []
+from std.Logic use inr
+from std.Path use ◌≡◌
+
+-- One upstream singleton choice per silent step. This uses the
+-- original machine's scheduler directly, with no interpreter fuel.
+pub completes : (p : Program) (k : ℕ) (v : Value) → Completes p (later k (pure v)) v
+completes p zero v mem stack last tail = just p v mem stack last tail
+completes p (suc k) v mem stack last tail =
+    let t = later k (pure v) in
+    let h = chooses (fin 0) (λ _. t) stack (0, zero-lt-suc 0) in
+    rw (root-node (choose (fin 0) λ _. t))
+      (first_step (tick p mem _ _ h) (completes p k v mem stack last tail))
+
+pub entered :
+    (p : Program) (fn : Function) (callee : Callee) (args : List Value) (ty : Concrete)
+    (ctx : Context) (k : ℕ) (v : Value)
+    → Ready p fn callee args ty ctx
+    → run_function ctx fn args ≡ later k (pure v)
+    → Completes p (enter p (call callee args ty)) v
+entered p fn callee args ty ctx k v ready h =
+    run p fn callee args ty ctx v ready (rw h (completes p k v))
+
+-- A direct call ends in the same value on both machines. The MIR
+-- result can be used inside any continuation and under any call stack.
+abbrev pub ReturnsTo : Program → Invocation → Map → State → Value → Type 0
+ReturnsTo p i m s v = Completes p (enter p i) v × ((x : ℕ) × (v ≡ integer true x) × Resumes m s x)
+
+pub direct :
+    (p : Program) (fn : Function) (callee : Callee) (args : List Value) (ty : Concrete)
+    (ctx : Context) (m : Map) (s : State) (dest fp k : ℕ) (v : Value)
+    → Ready p fn callee args ty ctx
+    → bl_at m s.pc dest ≡ true
+    → accepts fn m dest ≡ true
+    → Stack fn m (link_to s dest) fp
+    → Arguments ctx fn args (link_to s dest)
+    → run_function ctx fn args ≡ later k (pure v)
+    → ReturnsTo p (call callee args ty) m s v
+direct p fn callee args ty ctx m s dest fp k v ready bl ok stack given h =
+    (entered p fn callee args ty ctx k v ready h,
+      invoke ctx fn args m s dest fp k v bl ok stack given h)
+
+pub continue :
+    (p : Program) (i : Invocation) (m : Map) (s : State) (v : Value) (f : Caller) (w : Value)
+    → ReturnsTo p i m s v
+    → Completes p (f v) w
+    → Completes p (node (op (inr i) f)) w
+continue p i m s v f w reply rest = C.invoke p i f v w reply.0 rest
+
+pub outcome :
+    (p : Program) (i : Invocation) (m : Map) (s : State) (v : Value) (mem : Memory)
+    (where_at : Placement p.declarations.target)
+    → initial_memory p where_at ≡ done mem
+    → ReturnsTo p i m s v
+    → MayEnd p i (returned v) []
+outcome p i m s v mem where_at init reply = may_end p i v mem where_at init reply.0

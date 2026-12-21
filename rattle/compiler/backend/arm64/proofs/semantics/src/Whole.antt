@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: Apache-2.0
-from Prim.Native.Nat use ℕ, ◌+◌
+from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌
 from native.List use get_elem?
 from std.Bool use true
 from std.List use List
@@ -24,7 +24,7 @@ from A64Semantics.Composition use Fragment, Realizes
 use native.List as L
 from A64Lower.OpenFrame use entry
 from A64Semantics.Arguments use cost
-from A64Semantics.Entry use Start, Supplied, prologue, begins
+from A64Semantics.Entry use Start, Supplied, prologue, begins, outside
 from A64Semantics.Exit use finish, Exit, ResultCode, EndAt
 from A64Semantics.Representation use initial
 from RattleDenotation.Context use have_types
@@ -51,10 +51,16 @@ meaning_delayed delay ctx fn args p l i v src effect =
         rw src.2 (simp (pure-bind)) in
     rw (src.0, src.1) (simp (pure-bind, body ∙ ap (later delay) reads, pass, src.3))
 
+-- The caller can reuse its entire frame after a return. This is
+-- stated for every address at or above the initial SP, including
+-- saved registers and locals that the callee cannot name.
+abbrev pub CallerMemory : State → State → Type 0
+CallerMemory s t = (a : ℕ) → s.sp ≤ a → t.mem a ≡ s.mem a
+
 abbrev pub ReturnsAfter : ℕ → Context → S.Function → List Value → Value → ℕ → Map → State → Type 0
 ReturnsAfter delay ctx fn args v x m s =
     (k : ℕ) × (t : State) × (run m k s ≡ Next t) × Exit s t x ×
-    (encode v ≡ some (t.r 6)) × (run_function ctx fn args ≡ later delay (pure v))
+    (encode v ≡ some (t.r 6)) × (run_function ctx fn args ≡ later delay (pure v)) × CallerMemory s t
 
 -- Link a realized fragment to the actual stack guard, parameter copies,
 -- return-value reload and epilogue. The step count is a conclusion.
@@ -83,9 +89,12 @@ delayed delay ctx fn args m s widths xs fp n f p l end i mask v x start inputs c
     let h = chain m pre moved.0 s u _ a.1 moved.1 in
     let done = chain m (pre + moved.0) post s z _ h c.1 in
     let r = c.2.6 ∙ result in
+    let caller : CallerMemory s c.0 = λ addr high.
+        ap (λ mem. mem addr) c.3 ∙ middle.2 addr (omega (high, start.1)) ∙
+            outside m s u fp n f xs args start a.7 addr high in
     (pre + moved.0 + post, c.0, done,
      (c.2.0, c.2.1, c.2.2, c.2.3, c.2.4, c.2.5, r),
-     rw r value, meaning_delayed delay ctx fn args p l i v src b.0)
+     rw r value, meaning_delayed delay ctx fn args p l i v src b.0, caller)
 
 
 pub meaning_of : (ctx : Context) (fn : S.Function) (args : List Value) (p : Fragment)
