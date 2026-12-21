@@ -1,0 +1,47 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ
+from std.List use List
+from std.Logic use ◌⊎◌, inl, inr
+from std.Path use ap, ◌≡◌, ◌∙◌
+from RattleTrees.Tree use step as tick, pure, ◌>>=◌
+from RattleTrees.Proofs.Tree use pure-bind, iterate_unfold, again
+from RattleDenotation.Context use Context
+from RattleDenotation.Denotation use Flow, exiting, after_iteration, run_statement, run_body
+from RattleDenotation.Expressions use Locals
+from RattleLanguage.Syntax use Body, Ty, ◌⨾◌, skip
+use RattleLanguage.Syntax as S
+from A64Semantics.Ticks use Action, later, pass
+
+mod _ (ctx : Context) (types : List Ty) (p : Body) where
+    abbrev pub one : Locals → Action (Locals ⊎ Flow)
+    one l = run_body ctx types p l >>= (λ flow. pure (after_iteration flow))
+
+    pub unrolled : (l : Locals) (flow : Flow) (n : ℕ) →
+        run_body ctx types p l ≡ later n (pure flow) →
+        run_statement ctx types (S.loop p) l ≡ later n (again one (after_iteration flow))
+    unrolled l flow n body =
+        let a : one l ≡ later n (pure (after_iteration flow)) =
+            rw body (pass n flow (λ v. pure (after_iteration v))) in
+        iterate_unfold one l ∙
+            ap (λ u. u >>= again one) a ∙ pass n (after_iteration flow) (again one)
+
+    pub restart : (l r : Locals) (flow : Flow) (n : ℕ) →
+        run_body ctx types p l ≡ later n (pure flow) → after_iteration flow ≡ inl r →
+        run_statement ctx types (S.loop p) l ≡
+            later n (tick (run_statement ctx types (S.loop p) r))
+    restart l r flow n body keep = unrolled l flow n body ∙
+        ap (λ result. later n (again one result)) keep
+
+    pub leave : (l : Locals) (flow result : Flow) (n : ℕ) →
+        run_body ctx types p l ≡ later n (pure flow) → after_iteration flow ≡ inr result →
+        run_statement ctx types (S.loop p) l ≡ later n (pure result)
+    leave l flow result n body done = unrolled l flow n body ∙
+        ap (λ v. later n (again one v)) done
+
+abbrev pub repeated : Body → Body → Body
+repeated p tail = S.block (S.loop p ⨾ skip) ⨾ tail
+
+pub break_out : (ctx : Context) (types : List Ty) (p : Body) (l r : Locals) (n : ℕ) →
+    run_statement ctx types (S.loop p) l ≡ later n (pure (exiting 0 r)) →
+    (tail : Body) → run_body ctx types (repeated p tail) l ≡ later n (run_body ctx types tail r)
+break_out ctx types p l r n done tail = rw done (simp (pass, pure-bind))

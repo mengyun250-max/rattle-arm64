@@ -1,0 +1,138 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌
+from native.Bool use eqb
+from std.Bool use true, false, cond
+from std.List use List, [], ◌∷◌
+from std.Path use refl, ap, sym, ◌≡◌
+from std.Logic use ◌≢◌
+from std.Option use some-injective
+from Rattle.mir.specs.Bodies use body_of
+from Rattle.mir.specs.Internal.Nesting use nested
+from Rattle.mir.specs.Internal.Parser use ◌>>=◌
+use Rattle.mir.specs.Internal.Parser as P
+use Rattle.mir.specs.Internal.Grammar as G
+use RattleLanguage.Syntax as S
+from RattleLanguage.Value use Value
+from RattleDenotation.Context use Context
+from A64Check.Correct use body
+from A64.Machine use State, Map, Bank
+from A64Lower.Homes use Kind, Scalar, Unit as Z
+from A64.Word use W
+from A64Lower.Spill use Fits
+from A64Semantics.Homes use Widths
+from A64Semantics.Entry use Start, Supplied
+from A64Semantics.Binary use integer, typed
+from A64Lower.Registers use Rax, R15, number
+from A64Semantics.Exit use general
+from A64Semantics.Countdown use Counter, program, Valid, Layout, realize
+from A64Semantics.Exit use EndAt
+from A64Semantics.Whole use ReturnsAfter, delayed, full
+from native.List use get_elem?
+
+-- Exact verdict MIR and little-endian bytes of arm64_drain::drain.
+-- One symbolic input, no fuel. Each restart contributes one Tree.step.
+abbrev bytes : List ℕ
+bytes = @MIR@
+
+abbrev widths : Widths
+widths _ = true
+
+abbrev xs : List Kind
+xs = [ Scalar, Scalar, Scalar, Scalar, Scalar, Scalar, Scalar, Z, Scalar, Scalar, Scalar ]
+
+abbrev d : Counter
+d = record { index = 0; guard = 2; output = 1; alt = 0xc05c; again = 0xc060 }
+
+abbrev fn : S.Function
+fn = record {
+    generics = record { parameter_count = 0; terms = [] };
+    parameters = [ S.int S.u64 ]; result = S.int S.u64;
+    variables = [ S.int S.u64, S.bool, S.non_null, S.non_null, S.usize, S.int S.u32,
+        S.unit, S.raw_pointer, S.non_null, S.non_null ];
+    body = full (program d widths xs) 1;
+}
+
+pub exact : ((G.function.run bytes).1 ≡ []) × (body bytes ≡ fn)
+unfolding body_of nested G.int_ty G.format G.ty G.term G.mode G.rounding G.unary_op
+    G.binary_op G.wide_op G.bulk_op G.ordering G.intrinsic G.operand G.projection G.place
+    G.generic_arg G.function_ref G.rvalue G.mask G.vector_op G.abort_kind G.arm G.statement
+    G.constant G.generics G.entry G.function G.repr G.type_definition G.method
+    G.impl_constant G.impl G.thread_local G.static G.declaration P.return ◌>>=◌
+    P.take_bytes P.byte P.four_bytes P.u32 P.u64 P.counted_bytes P.one_of P.u128 P.i64
+    P.option P.pair P.raw P.items P.list
+exact = (refl, refl)
+
+abbrev image : Bank
+image a = @WORDS@
+
+abbrev m : Map
+m = record {
+    image = image; base = 0xc000; low = 0x30000; high = 0x41000;
+    extra = λ _ _. false;
+}
+
+abbrev s : State → ℕ → State
+s before x = record before {
+    pc = 0xc000; sp = 0x40000;
+    r = λ i. cond (eqb i 0) x (cond (eqb i 27) 0x30000 (before.r i));
+}
+
+pub first : (i : ℕ) → i < 1 → Fits xs i 0 8192
+first i h =
+    let e : i ≡ 0 = omega in
+    rw e ((refl, omega), λ z. grind_qf)
+
+pub start : (before : State) (x : ℕ) → Start m (s before x) 0x3fff0 96 8192 xs 1
+start before x =
+    ((refl, omega, omega, omega), refl, (refl, refl, omega, omega, omega, omega, omega),
+     omega, (λ z. grind_qf),
+     ((refl, omega, omega, refl), (refl, omega, omega, refl), (omega, (refl, omega, omega, refl))),
+     ((refl, omega, omega, refl), (refl, omega, omega, refl)), (refl, omega, omega, refl),
+     omega, first, (omega, ((refl, omega, omega, refl), (omega, (refl, omega, omega, refl)))))
+
+abbrev args : ℕ → List Value
+args x = [ integer true x ]
+
+pub supplied : (before : State) (x : ℕ) → x < W → Supplied (s before x).r widths (args x)
+supplied before x h zero v found = (omega, h, sym (some-injective _ _ found))
+supplied before x h (suc i) v found = grind_qf
+
+pub valid : Valid d widths xs (S.local_types fn)
+valid =
+    let diff : Rax ≢ R15 = λ e.
+        let impossible : 6 ≡ 27 = ap number e in omega in
+    ((first 0 (omega), ((refl, omega), λ z. grind_qf), omega), refl, omega,
+     (first 0 (omega), first 0 (omega), general, diff, omega, refl, refl),
+     (first 0 (omega), ((refl, omega), λ z. grind_qf)), refl)
+
+pub place : Layout d widths xs m 0xc024 0xc064
+place =
+    (((omega, (refl, omega, omega, refl)), (refl, omega, omega, refl),
+      ((refl, omega, omega, refl), (refl, omega, omega, refl), (refl, omega, omega, refl)), (omega, (refl, omega, omega, refl))),
+     ((omega, (refl, omega, omega, refl)), ((omega, omega, refl, refl, omega), refl),
+      ((refl, omega, omega, refl), ((refl, omega, omega, refl), (refl, omega, omega, refl)))),
+     ((omega, (refl, omega, omega, refl)), (refl, omega, omega, refl), (omega, (refl, omega, omega, refl))),
+     ((omega, refl, (omega, omega)), (refl, omega, omega, refl)),
+     ((omega, refl, (omega, omega)), (refl, omega, omega, refl)),
+     ((omega, refl, (omega, omega)), (refl, omega, omega, refl)),
+     ((omega, (refl, omega, omega, refl)), (omega, (refl, omega, omega, refl))))
+
+pub tail : EndAt m 0xc06c xs 1 8192
+tail = ((omega, (refl, omega, omega, refl)),
+    ((refl, omega, omega, refl), (refl, omega, omega, refl), (refl, omega, omega, refl)))
+
+pub verify : (ctx : Context) (before : State) (x : ℕ) → x < W →
+    ReturnsAfter x ctx fn (args x) (integer true 0) 0 m (s before x)
+verify ctx before x hx =
+    let l = get_elem? (args x) in
+    let a = realize d widths xs ctx (S.local_types fn) m 0x3fff0 96 0xc024 0xc064
+        valid place x l (hx, refl) in
+    let xok = typed ctx true x hx in
+    delayed x ctx fn (args x) m (s before x) widths xs 0x3fff0 96 8192 (program d widths xs)
+        a.0 0xc06c 1 8192 (integer true 0) 0
+        (start before x) (supplied before x hx) a.2 ((refl, omega), λ z. grind_qf)
+        tail ((rw xok refl), refl, a.1, refl) refl
+
+pub all_inputs : (ctx : Context) (before : State) (x : ℕ) → x < W →
+    ReturnsAfter x ctx (body bytes) (args x) (integer true 0) 0 m (s before x)
+all_inputs ctx before x hx = rw exact.1 (verify ctx before x hx)

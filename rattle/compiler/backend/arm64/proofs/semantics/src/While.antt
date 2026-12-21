@@ -1,0 +1,82 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌
+from std.Bool use true, false
+from std.List use List
+from std.Option use some
+from std.Path use refl, ap, ◌≡◌, ◌∙◌
+use RattleLanguage.Syntax as S
+from RattleLanguage.Syntax use Ty, Body, skip, ◌⨾◌, copy
+use RattleLanguage.Value as V
+from RattleDenotation.Context use Context
+from RattleDenotation.Expressions use Locals
+from RattleDenotation.Denotation use run_body, normally
+from RattleTrees.Tree use pure
+from RattleTrees.Proofs.Tree use pure-bind
+from A64.Machine use Map
+from A64.Flags use as_bit
+from A64Lower.Homes use Kind
+from A64Lower.Spill use Fits
+from A64Semantics.Comparison use choose_body
+from A64Semantics.Split use Fork
+use A64Semantics.Split as B
+from A64Semantics.Representation use lookup
+from A64Semantics.Segment use join, stays
+from A64Semantics.Composition use Fragment, Realizes, empty
+
+from A64Semantics.Ticks use later, pass, plus
+from A64Semantics.Timed use RealizesLater
+from A64Semantics.Loop use Turn
+from RattleDenotation.Denotation use exiting
+
+-- A forward test can itself contain branches or nested finite loops.
+-- At the head we relate two arbitrary machine and MIR stores.
+abbrev pub choice : Fork → Fragment → Body
+choice q work = S.cond (copy q.home) (work skip) (S.exit 1 ⨾ skip) ⨾ skip
+
+pub continuing : (ctx : Context) (types : List Ty) (l u r : Locals)
+    (test work : Fragment) (q : Fork) (m : Map) (fp n : ℕ) (xs : List Kind)
+    (pc mid end a b : ℕ) →
+    RealizesLater ctx types test l u m fp n xs pc mid a →
+    u q.home ≡ some (V.bool true) → Fits xs q.home 0 q.mask → B.layout xs q m mid →
+    RealizesLater ctx types work u r m fp n xs (B.route xs q mid true) pc b →
+    Turn ctx types (test (choice q work)) l r m fp n xs pc end true (a + b)
+continuing ctx types l u r test work q m fp n xs pc mid end a b prefix live home at selected
+    s start st rel =
+    let pre = prefix s start st rel in
+    let t = pre.1.0 in
+    let ok = pre.1.1 in
+    let found = lookup fp xs u t.mem q.home _ (as_bit true) ok.1 home.0 live refl in
+    let k = B.branch xs q m t fp n true ok.0.3 home (rw ok.0.2 at) found in
+    let pos = k.1.2 ∙ ap (λ j. B.route xs q j true) ok.0.2 in
+    let br = stays m t k.0 fp n xs _ u k.1 ok.1 in
+    let v = selected k.0 pos k.1.3 br.1 in
+    let step = choose_body ctx types u q.home true (work skip) (S.exit 1 ⨾ skip) live ∙ v.0 skip in
+    let eff : run_body ctx types (choice q work) u ≡ later b (pure (normally r)) =
+        rw step (simp (pass, pure-bind)) in
+    let post = join m t k.0 v.1.0 fp n xs _ pc u r br v.1.1 in
+    (normally r, pre.0 (choice q work) ∙ ap (later a) eff ∙ plus a b _,
+     refl, (v.1.0, join m s t v.1.0 fp n xs mid pc u r ok post))
+
+pub stopping : (ctx : Context) (types : List Ty) (l u : Locals)
+    (test work : Fragment) (q : Fork) (m : Map) (fp n : ℕ) (xs : List Kind)
+    (pc mid end a : ℕ) →
+    RealizesLater ctx types test l u m fp n xs pc mid a →
+    u q.home ≡ some (V.bool false) → Fits xs q.home 0 q.mask → B.layout xs q m mid →
+    Realizes ctx types empty u u m fp n xs (B.route xs q mid false) end →
+    Turn ctx types (test (choice q work)) l u m fp n xs pc end false a
+stopping ctx types l u test work q m fp n xs pc mid end a prefix live home at selected
+    s start st rel =
+    let pre = prefix s start st rel in
+    let t = pre.1.0 in
+    let ok = pre.1.1 in
+    let found = lookup fp xs u t.mem q.home _ (as_bit false) ok.1 home.0 live refl in
+    let k = B.branch xs q m t fp n false ok.0.3 home (rw ok.0.2 at) found in
+    let pos = k.1.2 ∙ ap (λ j. B.route xs q j false) ok.0.2 in
+    let br = stays m t k.0 fp n xs _ u k.1 ok.1 in
+    let v = selected k.0 pos k.1.3 br.1 in
+    let step = choose_body ctx types u q.home false (work skip) (S.exit 1 ⨾ skip) live in
+    let eff : run_body ctx types (choice q work) u ≡ pure (exiting 1 u) =
+        rw step (simp (pure-bind)) in
+    let post = join m t k.0 v.1.0 fp n xs _ end u u br v.1.1 in
+    (exiting 1 u, pre.0 (choice q work) ∙ ap (later a) eff,
+     refl, (v.1.0, join m s t v.1.0 fp n xs mid end u u ok post))

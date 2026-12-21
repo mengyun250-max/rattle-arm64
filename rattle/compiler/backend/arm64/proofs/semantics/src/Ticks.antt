@@ -1,0 +1,33 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌
+from std.Path use refl, ap, ◌≡◌, ◌∙◌
+from RattleTrees.Node use ◌⊕◌
+from RattleTrees.Tree use Tree, step as tick, pure, ◌>>=◌
+from RattleTrees.Proofs.Tree use pure-bind, step-bind
+from RattleDenotation.Operations use Call, Op
+
+-- Each restart of an upstream iterate contributes an explicit Tree.step
+-- (an internal singleton choice). Do not identify it with a pure return.
+abbrev pub Action : Type 0 → Type 0
+Action A = Tree (Op ⊕ Call) A
+
+abbrev pub later : {A : Type 0} → ℕ → Action A → Action A
+later zero t = t
+later (suc k) t = tick (later k t)
+
+pub plus : {A : Type 0} (n k : ℕ) (t : Action A) →
+    later n (later k t) ≡ later (n + k) t
+plus zero k t =
+    let z : 0 + k ≡ k = omega in rw z refl
+plus (suc n) k t =
+    let add : suc n + k ≡ suc (n + k) = omega in
+    rw add (ap tick (plus n k t))
+
+pub push : {A B : Type 0} (n : ℕ) (t : Action A) (f : A → Action B) →
+    (later n t >>= f) ≡ later n (t >>= f)
+push zero t f = refl
+push (suc n) t f = step-bind (later n t) f ∙ ap tick (push n t f)
+
+pub pass : {A B : Type 0} (n : ℕ) (a : A) (f : A → Action B) →
+    (later n (pure a) >>= f) ≡ later n (f a)
+pass n a f = push n (pure a) f ∙ ap (later n) (pure-bind a f)

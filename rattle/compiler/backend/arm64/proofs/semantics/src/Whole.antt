@@ -4,7 +4,7 @@ from native.List use get_elem?
 from std.Bool use true
 from std.List use List
 from std.Option use some
-from std.Path use ◌≡◌, ◌∙◌
+from std.Path use ap, ◌≡◌, ◌∙◌
 use RattleLanguage.Syntax as S
 from RattleLanguage.Syntax use Body, skip, ◌⨾◌, copy, local_types
 from RattleLanguage.Value use Value
@@ -29,6 +29,9 @@ from A64Semantics.Exit use finish, Exit, ResultCode, EndAt
 from A64Semantics.Representation use initial
 from RattleDenotation.Context use have_types
 
+from A64Semantics.Ticks use later, pass
+from A64Semantics.Timed use RealizesLater
+
 abbrev pub full : Fragment → ℕ → Body
 full p i = p (S.return (copy i) ⨾ skip)
 
@@ -37,34 +40,34 @@ Source ctx fn args p l i v =
     (have_types ctx args fn.parameters ≡ true) × (fn.body ≡ full p i) ×
     (l i ≡ some v) × (has_type ctx v fn.result ≡ true)
 
-pub meaning_of : (ctx : Context) (fn : S.Function) (args : List Value) (p : Fragment)
+pub meaning_delayed : (delay : ℕ) (ctx : Context) (fn : S.Function) (args : List Value) (p : Fragment)
     (l : Locals) (i : ℕ) (v : Value) → Source ctx fn args p l i v →
     ((q : Body) → run_body ctx (local_types fn) (p q) (get_elem? args) ≡
-        run_body ctx (local_types fn) q l) →
-    run_function ctx fn args ≡ pure v
-meaning_of ctx fn args p l i v src effect =
+        later delay (run_body ctx (local_types fn) q l)) →
+    run_function ctx fn args ≡ later delay (pure v)
+meaning_delayed delay ctx fn args p l i v src effect =
     let body = effect (S.return (copy i) ⨾ skip) in
     let reads : run_body ctx (local_types fn) (S.return (copy i) ⨾ skip) l ≡ pure (returning v) =
         rw src.2 (simp (pure-bind)) in
-    rw (src.0, src.1) (simp (pure-bind, body ∙ reads, src.3))
+    rw (src.0, src.1) (simp (pure-bind, body ∙ ap (later delay) reads, pass, src.3))
 
-abbrev pub Returns : Context → S.Function → List Value → Value → ℕ → Map → State → Type 0
-Returns ctx fn args v x m s =
+abbrev pub ReturnsAfter : ℕ → Context → S.Function → List Value → Value → ℕ → Map → State → Type 0
+ReturnsAfter delay ctx fn args v x m s =
     (k : ℕ) × (t : State) × (run m k s ≡ Next t) × Exit s t x ×
-    (encode v ≡ some (t.r 6)) × (run_function ctx fn args ≡ pure v)
+    (encode v ≡ some (t.r 6)) × (run_function ctx fn args ≡ later delay (pure v))
 
 -- Link a realized fragment to the actual stack guard, parameter copies,
 -- return-value reload and epilogue. The step count is a conclusion.
-pub function : (ctx : Context) (fn : S.Function) (args : List Value)
+pub delayed : (delay : ℕ) (ctx : Context) (fn : S.Function) (args : List Value)
     (m : Map) (s : State) (widths : Widths) (xs : List Kind) (fp n f : ℕ)
     (p : Fragment) (l : Locals) (end i mask : ℕ) (v : Value) (x : ℕ) →
     let k = L.length args in
     Start m s fp n f xs k → Supplied s.r widths args →
-    Realizes ctx (local_types fn) p (get_elem? args) l m fp n xs (begins s.pc n f xs k) end →
+    RealizesLater ctx (local_types fn) p (get_elem? args) l m fp n xs (begins s.pc n f xs k) end delay →
     Fits xs i 0 mask → EndAt m end xs i mask →
     Source ctx fn args p l i v → encode v ≡ some x →
-    Returns ctx fn args v x m s
-function ctx fn args m s widths xs fp n f p l end i mask v x start inputs code fits at src value =
+    ReturnsAfter delay ctx fn args v x m s
+delayed delay ctx fn args m s widths xs fp n f p l end i mask v x start inputs code fits at src value =
     let a = prologue m s fp n f xs widths args start inputs in
     let u = a.0 in
     let b = code u a.2 a.3 (initial fp xs widths (get_elem? args) u.mem a.8) in
@@ -82,4 +85,26 @@ function ctx fn args m s widths xs fp n f p l end i mask v x start inputs code f
     let r = c.2.6 ∙ result in
     (pre + moved.0 + post, c.0, done,
      (c.2.0, c.2.1, c.2.2, c.2.3, c.2.4, c.2.5, r),
-     rw r value, meaning_of ctx fn args p l i v src b.0)
+     rw r value, meaning_delayed delay ctx fn args p l i v src b.0)
+
+
+pub meaning_of : (ctx : Context) (fn : S.Function) (args : List Value) (p : Fragment)
+    (l : Locals) (i : ℕ) (v : Value) → Source ctx fn args p l i v →
+    ((q : Body) → run_body ctx (local_types fn) (p q) (get_elem? args) ≡
+        run_body ctx (local_types fn) q l) →
+    run_function ctx fn args ≡ pure v
+meaning_of ctx fn args p l i v = meaning_delayed 0 ctx fn args p l i v
+
+abbrev pub Returns : Context → S.Function → List Value → Value → ℕ → Map → State → Type 0
+Returns = ReturnsAfter 0
+
+pub function : (ctx : Context) (fn : S.Function) (args : List Value)
+    (m : Map) (s : State) (widths : Widths) (xs : List Kind) (fp n f : ℕ)
+    (p : Fragment) (l : Locals) (end i mask : ℕ) (v : Value) (x : ℕ) →
+    let k = L.length args in
+    Start m s fp n f xs k → Supplied s.r widths args →
+    Realizes ctx (local_types fn) p (get_elem? args) l m fp n xs (begins s.pc n f xs k) end →
+    Fits xs i 0 mask → EndAt m end xs i mask →
+    Source ctx fn args p l i v → encode v ≡ some x →
+    Returns ctx fn args v x m s
+function ctx fn args m s widths = delayed 0 ctx fn args m s widths

@@ -1,0 +1,45 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌
+from std.List use List
+from std.Path use ap, ◌≡◌, ◌∙◌
+from RattleDenotation.Context use Context
+from RattleDenotation.Denotation use run_body
+from RattleDenotation.Expressions use Locals
+from RattleLanguage.Syntax use Body, Ty
+from A64Semantics.Ticks use later, plus
+from A64.Machine use State, Map
+from A64Lower.Homes use Kind
+from A64Lower.Spill use In
+from A64Semantics.Segment use Progress, join
+from A64Semantics.Representation use Matches
+from A64Semantics.Composition use Realizes, Fragment, seq
+
+-- A fragment records source-side silent choices and actual target
+-- transitions separately. An unbounded iteration need not have any
+-- fixed ratio between the two.
+abbrev pub Prefix : Context → List Ty → Fragment → Locals → Locals → ℕ → Type 0
+Prefix ctx types p l r delay = (tail : Body) →
+    run_body ctx types (p tail) l ≡ later delay (run_body ctx types tail r)
+
+abbrev pub RealizesLater : Context → List Ty → Fragment → Locals → Locals →
+    Map → ℕ → ℕ → List Kind → ℕ → ℕ → ℕ → Type 0
+RealizesLater ctx types p l r m fp n xs pc end delay =
+    (s : State) → s.pc ≡ pc → In m s fp n xs → Matches fp xs l s.mem →
+    Prefix ctx types p l r delay × ((t : State) × Progress m s t fp n xs end r)
+
+pub now : (ctx : Context) (types : List Ty) (p : Fragment) (l r : Locals)
+    (m : Map) (fp n : ℕ) (xs : List Kind) (pc end : ℕ) →
+    Realizes ctx types p l r m fp n xs pc end →
+    RealizesLater ctx types p l r m fp n xs pc end 0
+now ctx types p l r m fp n xs pc end h = h
+
+pub sequence : (ctx : Context) (types : List Ty) (p q : Fragment) (l r z : Locals)
+    (m : Map) (fp n : ℕ) (xs : List Kind) (pc mid end a b : ℕ) →
+    RealizesLater ctx types p l r m fp n xs pc mid a →
+    RealizesLater ctx types q r z m fp n xs mid end b →
+    RealizesLater ctx types (seq p q) l z m fp n xs pc end (a + b)
+sequence ctx types p q l r z m fp n xs pc mid end a b left right s start st rel =
+    let u = left s start st rel in
+    let v = right u.1.0 u.1.1.0.2 u.1.1.0.3 u.1.1.1 in
+    ((λ tail. u.0 (q tail) ∙ ap (later a) (v.0 tail) ∙ plus a b (run_body ctx types tail z)),
+     (v.1.0, join m s u.1.0 v.1.0 fp n xs mid end r z u.1.1 v.1.1))

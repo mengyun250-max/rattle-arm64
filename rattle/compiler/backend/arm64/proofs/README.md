@@ -115,6 +115,34 @@ python3 tests/arm64_elf/machine.py --case branches --elf "$out/min" \
     --checked-mir "$out/min.mir" --negative --report "$out/branches.json"
 ```
 
+## 带度量的循环
+
+[Iteration](semantics/src/Iteration.antt) 展开原版 `run_statement` 中的 `iterate`。
+每次重启产生一个内部 `Tree.step`，退出时由外层块接住 `exit 0`。
+[While](semantics/src/While.antt) 将谓词、条件跳转、循环体和回边连接到同一个内存关系。
+[Rank](semantics/src/Rank.antt) 在一个自然数度量上归纳，每个正常迭代让度量减一，
+零时退出。它允许不同输入走不同长度的机器路径。使用者必须提供归纳基、归纳步和状态不变量。
+带内部步骤的嵌套片段也可用 [Timed](semantics/src/Timed.antt) 组合。
+[CompareImmediate](semantics/src/CompareImmediate.antt) 覆盖六种无符号关系和 12 位比较立即数。
+
+[Countdown](semantics/src/Countdown.antt) 证明 u32 和 u64 的原地递减循环，
+包含条件存取、`SUBS #1`、两条回边跳转和出口复制。
+[实例](../../../../tests/arm64_elf/drain/Instance.antt.in) 绑定 `arm64_drain::drain` 的
+完整 MIR 函数字节及 ELF 符号。沿用上例的入口与栈地址，对任意 u64 初值 x，
+原版函数的语义树在 x 次内部重启后返回 0，机器经过有限步返回 0，并恢复栈和受保护的寄存器。
+函数定理没有搜索步数上限。整程序构建时另行验证具体的 `main` 调用 `drain(5)` 后返回 7。
+两个负例分别将机器指令和 MIR 中的减数单独改为 0。
+
+```sh
+fixture=tests/arm64_elf/drain
+rattle build --crate-name arm64_drain "${opts[@]}" --output "$out/drain" \
+    --antt "Invariants.antt=$fixture/proofs/Invariants.antt" \
+    --antt "Lib.antt=$fixture/proofs/Lib.antt" "arm64_drain=$fixture/src/main.rt"
+rattle verdict --mir --crate-name arm64_drain "${opts[@]}" --output "$out/drain.mir" "$out/drain.typed"
+python3 tests/arm64_elf/machine.py --case loop --elf "$out/drain" \
+    --checked-mir "$out/drain.mir" --negative --report "$out/loop.json"
+```
+
 ## 基线寄存器分配与栈帧
 
 在 `rattle/` 下用 `python3 tests/arm64_elf/machine.py --case lowering --negative --report /tmp/lowering.json`

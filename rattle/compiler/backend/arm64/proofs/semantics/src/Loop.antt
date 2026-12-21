@@ -1,0 +1,66 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, suc, ◌+◌
+from std.Bool use Bool, true, false, cond
+from std.List use List
+from std.Logic use inl, inr
+from std.Path use ap, ◌≡◌, ◌∙◌
+from RattleTrees.Tree use step as tick, pure
+from RattleDenotation.Context use Context
+from RattleDenotation.Denotation use Flow, exiting, after_iteration, run_statement, run_body
+from RattleDenotation.Expressions use Locals
+from RattleLanguage.Syntax use Body, Ty
+use RattleLanguage.Syntax as S
+from A64Semantics.Ticks use later, plus
+from A64Semantics.Iteration use restart, leave, break_out, repeated
+from A64.Machine use State, Map
+from A64Lower.Homes use Kind
+from A64Lower.Spill use In
+from A64Semantics.Segment use Progress, join
+from A64Semantics.Representation use Matches
+from A64Semantics.Timed use RealizesLater
+
+-- A source 'exit 1' leaves the loop with exit 0, which is caught by
+-- the enclosing block. A normal iteration and 'exit 0' both restart.
+abbrev pub Turn : Context → List Ty → Body → Locals → Locals →
+    Map → ℕ → ℕ → List Kind → ℕ → ℕ → Bool → ℕ → Type 0
+Turn ctx types p l r m fp n xs pc end more d =
+    (s : State) → s.pc ≡ pc → In m s fp n xs → Matches fp xs l s.mem →
+    (f : Flow) × (run_body ctx types p l ≡ later d (pure f)) ×
+    (after_iteration f ≡ cond more (inl r) (inr (exiting 0 r))) ×
+    ((t : State) × Progress m s t fp n xs (cond more pc end) r)
+
+abbrev pub Loop : Context → List Ty → Body → Locals → Locals →
+    Map → ℕ → ℕ → List Kind → ℕ → ℕ → ℕ → Type 0
+Loop ctx types p l r m fp n xs pc end d =
+    (s : State) → s.pc ≡ pc → In m s fp n xs → Matches fp xs l s.mem →
+    (run_statement ctx types (S.loop p) l ≡ later d (pure (exiting 0 r))) ×
+    ((t : State) × Progress m s t fp n xs end r)
+
+mod _ (ctx : Context) (types : List Ty) (p : Body)
+    (m : Map) (fp n : ℕ) (xs : List Kind) (pc end : ℕ) where
+    pub done : (l r : Locals) (d : ℕ) →
+        Turn ctx types p l r m fp n xs pc end false d →
+        Loop ctx types p l r m fp n xs pc end d
+    done l r d h s eq st rel =
+        let a = h s eq st rel in
+        (leave ctx types p l a.0 (exiting 0 r) d a.1 a.2, a.3)
+
+    pub more : (l u r : Locals) (a b : ℕ) →
+        Turn ctx types p l u m fp n xs pc end true a →
+        Loop ctx types p u r m fp n xs pc end b →
+        Loop ctx types p l r m fp n xs pc end (a + suc b)
+    more l u r a b next rest s eq st rel =
+        let first = next s eq st rel in
+        let t = first.3.0 in
+        let path = first.3.1 in
+        let last = rest t path.0.2 path.0.3 path.1 in
+        let effect = restart ctx types p l u first.0 a first.1 first.2 ∙
+            ap (λ z. later a (tick z)) last.0 ∙ plus a (suc b) (pure (exiting 0 r)) in
+        (effect, (last.1.0, join m s t last.1.0 fp n xs pc end u r path last.1.1))
+
+    pub catch_exit : (l r : Locals) (d : ℕ) →
+        Loop ctx types p l r m fp n xs pc end d →
+        RealizesLater ctx types (repeated p) l r m fp n xs pc end d
+    catch_exit l r d h s eq st rel =
+        let a = h s eq st rel in
+        (break_out ctx types p l r d a.0, a.1)

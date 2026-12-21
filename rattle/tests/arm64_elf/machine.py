@@ -224,7 +224,7 @@ def words(elf, case):
             for i in range(0, n, 4):
                 result[a + i] = region[i:i + 4]
         return Image(len(elf), result)
-    if case.name in ("startup", "constants", "syscalls", "adapters", "increment", "branches"):
+    if case.name in ("startup", "constants", "syscalls", "adapters", "increment", "branches", "loop"):
         return Image(len(elf), result)
     # Extract every Elf64_Rela consumed by _start, including its type.
     count, data_at, span = {"contract": (1, 0x18000, 16), "minimum": (2, 0x18000, 32),
@@ -497,6 +497,10 @@ def verify_integer(name, elf_path, mir_path, work, report, negative):
         label, size, entry, encoded = "arm64_min::minimum", 128, 0xc100, 72
         folder = "minimum"
         scope = "for every u64 pair, verdict MIR = machine result = min(x, y)"
+    elif name == "loop":
+        label, size, entry, encoded = "arm64_drain::drain", 128, 0xc100, 108
+        folder = "drain"
+        scope = "for every u64 x: MIR takes x internal restarts, MIR and ARM64 both return 0"
     else:
         label, size, entry, encoded = "arm64_plus::plus", 68, 0xc0d0, 56
         folder = "increment"
@@ -542,6 +546,8 @@ def verify_integer(name, elf_path, mir_path, work, report, negative):
         changed = data.copy()
         if name == "branches":
             changed[20] ^= 1  # B.EQ -> B.NE
+        elif name == "loop":
+            changed[20] ^= 1 << 10  # SUBS #1 -> SUBS #0
         else:
             changed[10] ^= 1 << 10  # ADDS #2 -> ADDS #3
         bind(changed, payload)
@@ -549,6 +555,8 @@ def verify_integer(name, elf_path, mir_path, work, report, negative):
         modified = bytearray(payload)
         if name == "branches":
             modified[39] = 24  # lt -> le
+        elif name == "loop":
+            modified[85] ^= 1  # MIR x -= 1 -> x -= 0
         else:
             modified[45] ^= 1  # RHS constant byte
         bind(data, modified)
@@ -556,6 +564,7 @@ def verify_integer(name, elf_path, mir_path, work, report, negative):
         if bad != ["place"] or source != ["exact"]:
             raise ValueError("unexpected rejection in scalar function proof")
         result["negative"] = ({"elf_b_ne": bad, "mir_le": source} if name == "branches"
+                              else {"elf_sub_0": bad, "mir_sub_0": source} if name == "loop"
                               else {"elf_add_3": bad, "mir_add_3": source})
     if report:
         publish(report, result)
@@ -576,7 +585,17 @@ SEMANTICS_REQUIRED = {
     "A64Semantics.Composition": {"sequence", "branch"},
     "A64Semantics.Conditional": {"conditional"},
     "A64Semantics.Choice": {"realize"},
-    "A64Semantics.Whole": {"function"},
+    "A64Semantics.Whole": {"function", "delayed"},
+    "A64Semantics.Ticks": {"plus", "pass"},
+    "A64Semantics.Iteration": {"restart", "leave", "break_out"},
+    "A64Semantics.Timed": {"sequence"},
+    "A64Semantics.Loop": {"more", "done", "catch_exit"},
+    "A64Semantics.ImmediateTest": {"perform"},
+    "A64Semantics.CompareImmediate": {"immediate"},
+    "A64Semantics.Math": {"arithmetic"},
+    "A64Semantics.While": {"continuing", "stopping"},
+    "A64Semantics.Rank": {"ranked", "total"},
+    "A64Semantics.Countdown": {"base", "step_down", "realize"},
     "A64Semantics.Execute": {"copy_word", "check"},
     "A64Semantics.Order": {"meaning", "flags"},
 }
@@ -1462,7 +1481,7 @@ def verify(inputs, work, report=None, negative=False, mir_dir=None, crate_dir=No
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--case", choices=[*CASES, "checked", "increment", "branches", "semantics", "lowering", "startup", "boot", "literal", "selection", "constants", "syscalls", "adapters", "buffers", "contracts", "all"], default="contract",
+    parser.add_argument("--case", choices=[*CASES, "checked", "increment", "branches", "loop", "semantics", "lowering", "startup", "boot", "literal", "selection", "constants", "syscalls", "adapters", "buffers", "contracts", "all"], default="contract",
                         help="replay checked builds, check allocation and stack lowering, an ELF, startup, entry to main, literal, selection, constant loads, syscall wrappers, compatibility adapters, buffer conversions, both contracts, or all three main examples")
     inputs_group = parser.add_mutually_exclusive_group()
     inputs_group.add_argument("--elf", type=Path, help="read this already built PIE, never execute it")
@@ -1503,7 +1522,7 @@ def main():
         parser.error("--elf requires a single case")
     if args.selection_mir and args.case != "selection":
         parser.error("--selection-mir requires --case selection")
-    if args.case in ("increment", "branches"):
+    if args.case in ("increment", "branches", "loop"):
         if not args.elf or not args.checked_mir or args.certificate or args.literal_mir:
             parser.error(f"--case {args.case} needs --elf and --checked-mir")
         with tempfile.TemporaryDirectory() as tmp:

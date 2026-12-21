@@ -1,0 +1,165 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, suc, ◌+◌, ◌<◌
+from native.List use get_elem?
+from std.Bool use Bool, true, false
+from std.List use List
+from std.Logic use ◌≢◌
+from std.Option use some
+from std.Path use ap, ◌≡◌, ◌∙◌
+use RattleLanguage.Syntax as S
+from RattleLanguage.Syntax use Ty, Body
+use RattleLanguage.Value as V
+from RattleDenotation.Context use Context
+from RattleDenotation.Expressions use Locals, update
+from A64.Machine use Map
+from A64Lower.Homes use Kind
+from A64Lower.Registers use Rax
+from A64Semantics.Integer use ty, cap
+from A64Semantics.Binary use integer, typed
+from A64Semantics.Order use Different, relation
+from A64Semantics.Operands use next_pc
+from A64Semantics.Trail use Link
+from A64Semantics.Split use Fork
+use A64Semantics.Split as B
+use A64Semantics.Copy as M
+from A64Semantics.Homes use Widths
+from A64Semantics.Representation use word, same, other
+from A64Semantics.Composition use Fragment, seq, sequence, empty, branch
+
+from A64Semantics.Binary use result
+from A64Semantics.Instruction use Operation, legal, places
+use A64Semantics.Instruction as D
+from A64Semantics.Timed use RealizesLater
+use A64Semantics.Timed as T
+from A64Semantics.Iteration use repeated
+from A64Semantics.While use choice, continuing, stopping
+from A64Semantics.Math use arithmetic, change, changed
+use A64Semantics.CompareImmediate as J
+use A64Semantics.Rank as R
+from A64Semantics.Leaves use copied, move
+from std.Path use subst
+
+-- A typed, destructive countdown lowered by the baseline compiler.
+-- The index, flag, return slot, addresses and initial store are arbitrary.
+pub record Counter : Type 0 where
+    pub index : ℕ
+    pub guard : ℕ
+    pub output : ℕ
+    pub alt : ℕ
+    pub again : ℕ
+
+pub pred : (w : Bool) (k : ℕ) → suc k < cap w → result w true (suc k) 1 ≡ k
+pred true k h = omega
+pred false k h = omega
+
+mod _ (d : Counter) (widths : Widths) (xs : List Kind) where
+    abbrev pub wide : Bool
+    wide = widths d.index
+
+    abbrev pub j : J.TestI
+    j = record {
+        src = d.index; dest = d.guard; read_mask = 8192; write_mask = 8192;
+        test = Different; imm = 0;
+    }
+
+    abbrev pub q : Fork
+    q = record { home = d.guard; mask = 8192; alt = d.alt; reserved = true }
+
+    abbrev pub op1 : Operation
+    op1 = record {
+        dst = d.index; src = d.index; reg = Rax; imm = 1; precise = true;
+        subtract = true; flags = true; read_mask = 8192; write_mask = 8192;
+    }
+
+    abbrev pub outcopy : M.Copy
+    outcopy = record { src = d.index; dst = d.output; read_mask = 8192; write_mask = 8192 }
+
+    abbrev pub work : Fragment
+    work = change widths xs op1
+
+    abbrev pub body : Body
+    body = J.testing j wide (choice q work)
+
+    abbrev pub program : Fragment
+    program = seq (repeated body) (move outcopy)
+
+    abbrev pub Inv : ℕ → Locals → Type 0
+    Inv k l = (k < cap wide) × (l d.index ≡ some (integer wide k))
+
+    abbrev pub Post : Locals → Type 0
+    Post l = l d.index ≡ some (integer wide 0)
+
+    abbrev pub mid : ℕ → ℕ
+    mid pc = next_pc pc (J.length xs j)
+
+    abbrev pub enter : ℕ → ℕ
+    enter pc = B.route xs q (mid pc) true
+
+    abbrev pub back : ℕ → ℕ
+    back pc = next_pc (enter pc) (D.length widths xs op1)
+
+    abbrev pub Valid : List Ty → Type 0
+    Valid types =
+        J.fits xs j × (get_elem? types d.guard ≡ some S.bool) × (d.guard ≢ d.index) ×
+        legal widths xs op1 types × M.valid xs outcopy ×
+        (get_elem? types d.output ≡ some (S.int (ty wide)))
+
+    abbrev pub Layout : Map → ℕ → ℕ → Type 0
+    Layout m pc end =
+        J.layout xs j m pc × B.layout xs q m (mid pc) ×
+        places widths xs op1 m (enter pc) × Link m (back pc) d.again ×
+        Link m d.again pc × Link m d.alt end × M.layout xs outcopy m end
+
+    mod _ (ctx : Context) (types : List Ty) (m : Map) (fp n pc end : ℕ)
+        (ok : Valid types) (at : Layout m pc end) where
+        pub check : (k : ℕ) (l : Locals) → Inv k l →
+            RealizesLater ctx types (J.testing j wide) l (J.saved j l k) m fp n xs pc (mid pc) 0
+        check k l h = J.immediate ctx types l j wide m fp n k xs pc ok.0 at.0 h.0 h.1 ok.1
+
+        pub base : R.Base ctx types body m fp n xs pc end Inv Post
+        base l h =
+            let u = J.saved j l 0 in
+            let flag : u d.guard ≡ some (V.bool false) = same l d.guard (V.bool false) in
+            let leave = branch ctx types u m fp n xs d.alt end at.5 in
+            (u, other l d.guard d.index (V.bool false) ok.2 ∙ h.1,
+             stopping ctx types l u (J.testing j wide) work q m fp n xs pc (mid pc) end 0
+                (check 0 l h) flag ok.0.1 at.1 leave)
+
+        pub step_down : R.Step ctx types body m fp n xs pc end Inv Post
+        step_down k l h =
+            let u = J.saved j l (suc k) in
+            let b = relation Different (suc k) 0 in
+            let yes : b ≡ true = grind_qf in
+            let flag : u d.guard ≡ some (V.bool true) =
+                same l d.guard (V.bool b) ∙ ap (λ v. some (V.bool v)) yes in
+            let live = other l d.guard d.index (V.bool b) ok.2 ∙ h.1 in
+            let r = changed widths op1 u (suc k) in
+            let a = arithmetic ctx types u op1 widths m fp n (suc k) xs (enter pc)
+                ok.3 at.2 h.0 live (omega) in
+            let right = branch ctx types r m fp n xs (back pc) d.again at.3 in
+            let left = branch ctx types r m fp n xs d.again pc at.4 in
+            let chain = sequence ctx types empty empty r r r m fp n xs (back pc) d.again pc right left in
+            let go = sequence ctx types work empty u r r m fp n xs (enter pc) (back pc) pc a chain in
+            let next : r d.index ≡ some (integer wide k) =
+                same u d.index (integer wide (result wide true (suc k) 1)) ∙
+                ap (λ v. some (integer wide v)) (pred wide k h.0) in
+            (r, (omega h.0, next),
+             continuing ctx types l u r (J.testing j wide) work q m fp n xs pc (mid pc) end 0 0
+                (check (suc k) l h) flag ok.0.1 at.1 go)
+
+        pub realize : (k : ℕ) (l : Locals) → Inv k l →
+            (r : Locals) × (r d.output ≡ some (integer wide 0)) ×
+            RealizesLater ctx types program l r m fp n xs pc (M.after xs outcopy end) k
+        realize k l h =
+            let a = R.total ctx types body m fp n xs pc end Inv Post base step_down k l h in
+            let v = integer wide 0 in
+            let r = update a.0 d.output v in
+            let small : 0 < cap wide = omega h.0 in
+            let c = copied ctx types a.0 outcopy m fp n 0 xs end v (S.int (ty wide))
+                ok.4 at.6 a.1 (word wide 0 small) ok.5 (typed ctx wide 0 small) in
+            let dest = M.after xs outcopy end in
+            let path = T.sequence ctx types (repeated body) (move outcopy) l a.0 r
+                m fp n xs pc end dest k 0 a.2 c in
+            let e : k + 0 ≡ k = omega in
+            (r, same a.0 d.output v,
+             subst (λ i. RealizesLater ctx types program l r m fp n xs pc dest i) e path)

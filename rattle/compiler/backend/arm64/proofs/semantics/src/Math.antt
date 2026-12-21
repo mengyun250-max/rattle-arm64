@@ -1,0 +1,64 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌<◌
+from std.List use List
+from std.Option use some
+from std.Path use ap, sym, ◌≡◌, ◌∙◌
+from RattleLanguage.Syntax use Ty, ◌⨾◌
+from RattleDenotation.Context use Context
+from RattleDenotation.Expressions use Locals, update
+from RattleTrees.Proofs.Tree use pure-bind
+from A64.Machine use Map
+from A64Lower.Homes use Kind
+from A64Lower.Slots use store
+from A64Semantics.Integer use cap
+from A64Semantics.Binary use integer
+from A64Semantics.Operands use next_pc
+from A64Semantics.Trail use linear
+from A64Semantics.Homes use Widths
+from A64Semantics.Representation use word, lookup
+from A64Semantics.Segment use written
+from A64Semantics.Composition use Fragment, Realizes
+
+from A64Semantics.Statement use literal
+from A64Lower.ArithImm use amount
+from A64Semantics.Statement use action, Safe
+from A64Semantics.Binary use result, bounded
+from A64Semantics.Immediate use immediate, immediate_fits
+from A64Semantics.Instruction use Operation, legal, places, statement, input
+use A64Semantics.Instruction as D
+from A64Semantics.Cycle use execute
+
+-- The mixed-type simulation permits Boolean and integer homes to coexist,
+-- including a branch predicate alongside a destructive induction variable.
+abbrev pub change : Widths → List Kind → Operation → Fragment
+change widths xs p tail = statement widths xs p ⨾ tail
+
+abbrev pub changed : Widths → Operation → Locals → ℕ → Locals
+changed widths p l x =
+    let w = widths p.src in
+    update l p.dst (integer w (result w p.subtract x (amount p.imm)))
+
+pub arithmetic : (ctx : Context) (types : List Ty) (l : Locals) (p : Operation)
+    (widths : Widths) (m : Map) (fp n x : ℕ) (xs : List Kind) (pc : ℕ) →
+    let w = widths p.src in
+    legal widths xs p types → places widths xs p m pc →
+    x < cap w → l p.src ≡ some (integer w x) → Safe p.precise w p.subtract x (amount p.imm) →
+    Realizes ctx types (change widths xs p) l (changed widths p l x) m fp n xs pc
+        (next_pc pc (D.length widths xs p))
+arithmetic ctx types l p widths m fp n x xs pc good placed ok live safe s start state rel =
+    let w = widths p.src in
+    let y = amount p.imm in
+    let z = result w p.subtract x y in
+    let h : input widths xs p fp s.mem ≡ x =
+        lookup fp xs l s.mem p.src _ x rel good.0.0 live (word w x ok) in
+    let a = execute m s types widths fp n xs p good state (rw h ok) (rw start placed) in
+    let k = D.length widths xs p in
+    let mem : a.0.mem ≡ store s.mem fp xs p.dst 0 z =
+        a.2 ∙ ap (λ u. store s.mem fp xs p.dst 0 (result w p.subtract u y)) h in
+    let move = linear m s a.0 fp n xs k _ a.1 mem in
+    let hy = immediate_fits w p.imm good.4 in
+    let src = action ctx types l p.precise w p.subtract p.dst p.src (immediate w p.imm)
+        x y ok hy good.6 live (literal ctx l w y hy) safe in
+    ((λ tail. rw src (simp (pure-bind))),
+     (a.0, rw (sym start) (written m s a.0 fp n xs (next_pc s.pc k) l p.dst (integer w z) z
+        state rel good.1.0 (word w z (bounded w p.subtract x y)) move)))

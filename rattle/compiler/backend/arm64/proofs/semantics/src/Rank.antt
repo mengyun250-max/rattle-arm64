@@ -1,0 +1,46 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌
+from std.Bool use true, false
+from std.List use List
+from std.Path use subst, ◌≡◌
+from RattleLanguage.Syntax use Ty, Body
+from RattleDenotation.Context use Context
+from RattleDenotation.Expressions use Locals
+from A64.Machine use Map, step
+from A64Lower.Homes use Kind
+
+from A64Semantics.Timed use RealizesLater
+from A64Semantics.Iteration use repeated
+from A64Semantics.Loop use Turn, Loop, catch_exit, done, more
+
+-- Induction over a logical measure.  Neither the number of ARM instructions
+-- nor the successor store is an input, and each turn can have a distinct
+-- trace length.  Invariant and postcondition are parameters.
+mod _ (ctx : Context) (types : List Ty) (p : Body) (m : Map)
+    (fp n : ℕ) (xs : List Kind) (pc end : ℕ)
+    (inv : ℕ → Locals → Type 0) (post : Locals → Type 0) where
+    abbrev pub Base : Type 0
+    Base = (l : Locals) → inv 0 l →
+        (r : Locals) × post r × Turn ctx types p l r m fp n xs pc end false 0
+
+    abbrev pub Step : Type 0
+    Step = (k : ℕ) (l : Locals) → inv (suc k) l →
+        (u : Locals) × inv k u × Turn ctx types p l u m fp n xs pc end true 0
+
+    pub ranked : Base → Step → (k : ℕ) (l : Locals) → inv k l →
+        (r : Locals) × post r × Loop ctx types p l r m fp n xs pc end k
+    ranked base step zero l ok =
+        let a = base l ok in
+        (a.0, a.1, done ctx types p m fp n xs pc end l a.0 0 a.2)
+    ranked base step (suc k) l ok =
+        let a = step k l ok in
+        let b = ranked base step k a.0 a.1 in
+        let e : 0 + suc k ≡ suc k = omega in
+        let h = more ctx types p m fp n xs pc end l a.0 b.0 0 k a.2 b.2 in
+        (b.0, b.1, subst (λ j. Loop ctx types p l b.0 m fp n xs pc end j) e h)
+
+    pub total : Base → Step → (k : ℕ) (l : Locals) → inv k l →
+        (r : Locals) × post r × RealizesLater ctx types (repeated p) l r m fp n xs pc end k
+    total base step k l ok =
+        let a = ranked base step k l ok in
+        (a.0, a.1, catch_exit ctx types p m fp n xs pc end l a.0 k a.2)

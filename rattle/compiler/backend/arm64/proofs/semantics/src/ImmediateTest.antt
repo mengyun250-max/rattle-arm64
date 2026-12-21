@@ -1,0 +1,52 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌<◌
+from native.List use get_elem?
+from std.Bool use Bool
+from std.List use List
+from std.Option use some
+from std.Path use refl, ◌≡◌
+use RattleLanguage.Syntax as S
+from RattleLanguage.Syntax use Ty, copy
+use RattleLanguage.Value as V
+from RattleDenotation.Context use Context, gives
+from RattleDenotation.Expressions use Locals, evaluate, update
+from RattleDenotation.Denotation use run_statement, normally
+from RattleTrees.Tree use pure
+from RattleTrees.Proofs.Tree use pure-bind
+from A64Semantics.Integer use ty, cap
+from A64Semantics.Binary use integer, typed
+from A64Semantics.Order use Test, Equal, Different, Below, AtMost, Above, AtLeast, relation,
+    meaning, op
+
+from A64Semantics.Statement use literal
+
+abbrev pub test_expr : Test → Bool → ℕ → ℕ → S.Rvalue
+test_expr t wide a y = S.binary (op t) (S.int (ty wide)) (copy a) (S.constant (S.int (ty wide)) y)
+
+pub evaluate_test : (ctx : Context) (locals : Locals) (t : Test) (wide : Bool) (a x y : ℕ) →
+    x < cap wide → locals a ≡ some (integer wide x) → y < cap wide →
+    evaluate ctx locals (test_expr t wide a y) ≡ gives (V.bool (relation t x y))
+evaluate_test ctx locals Equal wide a x y ok left right =
+    rw (left, typed ctx wide x ok, literal ctx locals wide y right, meaning Equal wide x y) refl
+evaluate_test ctx locals Different wide a x y ok left right =
+    rw (left, typed ctx wide x ok, literal ctx locals wide y right, meaning Different wide x y) refl
+evaluate_test ctx locals Below wide a x y ok left right =
+    rw (left, typed ctx wide x ok, literal ctx locals wide y right, meaning Below wide x y) refl
+evaluate_test ctx locals AtMost wide a x y ok left right =
+    rw (left, typed ctx wide x ok, literal ctx locals wide y right, meaning AtMost wide x y) refl
+evaluate_test ctx locals Above wide a x y ok left right =
+    rw (left, typed ctx wide x ok, literal ctx locals wide y right, meaning Above wide x y) refl
+evaluate_test ctx locals AtLeast wide a x y ok left right =
+    rw (left, typed ctx wide x ok, literal ctx locals wide y right, meaning AtLeast wide x y) refl
+
+abbrev pub test_stmt : Test → Bool → ℕ → ℕ → ℕ → S.Statement
+test_stmt t wide a y d = S.assign d (test_expr t wide a y)
+
+pub perform : (ctx : Context) (types : List Ty) (locals : Locals)
+    (t : Test) (wide : Bool) (a d x y : ℕ) →
+    x < cap wide → locals a ≡ some (integer wide x) → y < cap wide →
+    get_elem? types d ≡ some S.bool →
+    run_statement ctx types (test_stmt t wide a y d) locals ≡
+        pure (normally (update locals d (V.bool (relation t x y))))
+perform ctx types locals t wide a d x y ok left right dest =
+    rw (evaluate_test ctx locals t wide a x y ok left right) (simp (pure-bind, dest))

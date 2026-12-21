@@ -1,0 +1,125 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌
+from native.List use get_elem?
+from std.Bool use Bool, true, false
+from std.List use List
+from std.Option use some
+from std.Path use refl, ap, sym, ◌≡◌, ◌∙◌
+use RattleLanguage.Syntax as S
+from RattleLanguage.Syntax use Ty, ◌⨾◌
+use RattleLanguage.Value as V
+from RattleDenotation.Context use Context
+from RattleDenotation.Expressions use Locals, update
+from RattleTrees.Proofs.Tree use pure-bind
+from A64.Word use W, wrap, little
+from A64.Machine use State, Map, Next, step, compose
+from A64.Flags use holds, as_bit
+from A64.MovePlan use At, Placed, count, fetch_at
+from A64Lower.Homes use Kind
+from A64Lower.Spill use In, Fits
+from A64Lower.Slots use store
+from A64Semantics.Integer use cap
+from A64Semantics.Binary use integer
+from A64Semantics.Cycle use Goes
+from A64Semantics.Order use Test, condition, relation, flags, valid
+from A64Semantics.WordSlot use issue, commit, slot, delay, load_word, write_word
+from A64Semantics.Simulation use add_steps
+from A64Semantics.Operands use next_pc
+from A64Lower.RegisterOp use compared
+from A64Semantics.Trail use linear
+from A64Semantics.Representation use word, lookup
+from A64Semantics.Segment use written
+from A64Semantics.Composition use Fragment, Realizes
+
+from A64.CompareImmediate use cmp_imm, compare as sub_imm
+from A64Semantics.Execute use within
+from A64Lower.Boolean use canonical, after
+use A64Lower.Boolean as BoolCode
+use A64Semantics.ImmediateTest as T
+
+-- CMP immediate followed by the Boolean materialization sequence.  A
+-- single source home suffices, and source and destination may alias.
+pub record TestI : Type 0 where
+    pub src : ℕ
+    pub dest : ℕ
+    pub read_mask : ℕ
+    pub write_mask : ℕ
+    pub test : Test
+    pub imm : ℕ
+
+pub small : (wide : Bool) (i : ℕ) → i < 4096 → i < cap wide
+small true i h = omega
+small false i h = omega
+
+pub cmp6 : (m : Map) (s : State) (i : ℕ) → i < 4096 → At m s.pc (little (sub_imm 6 i)) →
+    step m s ≡ Next (compared s (s.r 6) i)
+cmp6 m s i ok at = rw (fetch_at m s.pc _ at, cmp_imm 6 i (omega) ok) refl
+
+mod _ (xs : List Kind) (p : TestI) where
+    abbrev pub fits : Type 0
+    fits = Fits xs p.src 0 p.read_mask × Fits xs p.dest 0 p.write_mask × (p.imm < 4096)
+
+    abbrev pub first : ℕ
+    first = delay xs p.src 6 p.read_mask
+
+    abbrev pub before : ℕ
+    before = first + 4
+
+    abbrev pub length : ℕ
+    length = before + count (write_word xs p.dest p.write_mask)
+
+    abbrev pub layout : Map → ℕ → Type 0
+    layout m pc =
+        let mid = next_pc pc first in
+        Placed m pc (load_word xs p.src 6 p.read_mask) ×
+        At m mid (little (sub_imm 6 p.imm)) ×
+        BoolCode.code m (wrap (mid + 4)) (condition p.test) ×
+        Placed m (next_pc pc before) (write_word xs p.dest p.write_mask)
+
+    pub run_test_i : (m : Map) (s : State) (fp n x : ℕ) →
+        In m s fp n xs → fits → layout m s.pc →
+        s.mem (slot xs fp p.src) ≡ x → x < W →
+        (t : State) × Goes m s t fp n xs length ×
+            (t.mem ≡ store s.mem fp xs p.dest 0 (as_bit (relation p.test x p.imm)))
+    run_test_i m s fp n x state good at read_x small_x =
+        let a = issue m s fp n xs p.src 6 p.read_mask state good.0 (omega) at.0 in
+        let u = a.0 in
+        let b = relation p.test x p.imm in
+        let c = condition p.test in
+        let test = compared u (u.r 6) p.imm in
+        let matches : holds test.nzcv c ≡ b =
+            rw (a.3 ∙ read_x) (flags p.test x p.imm small_x (omega good.2)) in
+        let v = after test b in
+        let cmp_step = cmp6 m u p.imm good.2 (rw a.1.1 at.1) in
+        let mid : Goes m u v fp n xs 4 =
+            (compose m 3 u test _ cmp_step
+                (canonical m test c b (valid p.test) (rw a.1.1 at.2) matches),
+             omega, a.1.2, (refl, refl, refl)) in
+        let prev = add_steps m s u v fp n xs first 4 a.1 mid in
+        let last = commit m v fp n xs p.dest p.write_mask prev.2 good.1 (rw prev.1 at.3) in
+        let done = add_steps m s v last.0 fp n xs before (count (write_word xs p.dest p.write_mask))
+            prev last.1 in
+        (last.0, done, last.2 ∙ ap (λ mem. store mem fp xs p.dest 0 (as_bit b)) a.2)
+
+abbrev pub testing : TestI → Bool → Fragment
+testing p wide tail = T.test_stmt p.test wide p.src p.imm p.dest ⨾ tail
+
+abbrev pub saved : TestI → Locals → ℕ → Locals
+saved p l x = update l p.dest (V.bool (relation p.test x p.imm))
+
+pub immediate : (ctx : Context) (types : List Ty) (l : Locals) (p : TestI) (wide : Bool)
+    (m : Map) (fp n x : ℕ) (xs : List Kind) (pc : ℕ) →
+    fits xs p → layout xs p m pc → x < cap wide → l p.src ≡ some (integer wide x) →
+    get_elem? types p.dest ≡ some S.bool →
+    Realizes ctx types (testing p wide) l (saved p l x) m fp n xs pc (next_pc pc (length xs p))
+immediate ctx types l p wide m fp n x xs pc good placed ok live dest s start state rel =
+    let b = relation p.test x p.imm in
+    let left = lookup fp xs l s.mem p.src _ x rel good.0.0 live (word wide x ok) in
+    let a = run_test_i xs p m s fp n x state good (rw start placed) left (within wide x ok) in
+    let k = length xs p in
+    let move = linear m s a.0 fp n xs k _ a.1 a.2 in
+    let src = T.perform ctx types l p.test wide p.src p.dest x p.imm ok live
+        (small wide p.imm good.2) dest in
+    ((λ tail. rw src (simp (pure-bind))),
+     (a.0, rw (sym start) (written m s a.0 fp n xs (next_pc s.pc k) l p.dest (V.bool b) (as_bit b)
+        state rel good.1.0 refl move)))
