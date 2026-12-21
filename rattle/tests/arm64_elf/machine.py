@@ -616,6 +616,15 @@ def verify_integer(name, elf_path, mir_path, work, report, negative, symbol=None
     src.mkdir()
     template = instance_template(src, name, folder)
 
+    if name == "process":
+        from process_proof import verify_process
+        result = verify_process(src, template, elf, mir, main, main_symbol(elf), symbols,
+                                start, data, payload, depth, crates, ident, site, caller,
+                                negative, check_tree, expect_mismatch)
+        if report:
+            publish(report, result)
+        return
+
     def bind(code, body, *, transfer=call_word, target=ident, wrapper=caller):
         source = bind_input(template, start, code, body, depth, crates, target, site, transfer, wrapper)
         (src / "Lib.antt").write_text(source, encoding="utf-8")
@@ -805,6 +814,14 @@ SEMANTICS_REQUIRED = {
     "A64Semantics.StaticTotal": {"safe", "ready", "total"},
     "A64Semantics.StaticTests": {"bounded", "swapped", "stale", "one_arm_only", "merged",
                                  "nonzero", "wrong_registers", "wraps"},
+    "A64Semantics.StackView": {"same", "one", "all", "runs"},
+    "A64Semantics.AtMain": {"bound", "ready"},
+    "A64Semantics.MainFrame": {"restored", "expose"},
+    "A64Semantics.MainTest": {"code", "evaluate"},
+    "A64Semantics.MainSource": {"Shape", "reply", "source"},
+    "A64Semantics.MainExit": {"Compare", "Halt", "Branches", "exit"},
+    "A64Semantics.Construction": {"Executes", "preserved"},
+    "A64Semantics.Screen": {"guard", "erase", "Boot", "exit", "discarded_read"},
     "A64Semantics.WordInputs": {"valid", "supplied", "given"},
     "A64Semantics.UpperBound": {"origin", "shared", "sequence", "left", "right"},
     "A64Semantics.BoundStep": {"assigned", "sound"},
@@ -834,7 +851,7 @@ SEMANTICS_REQUIRED = {
     "A64Semantics.CallStep": {"direct", "completes", "entered", "continue", "outcome"},
     "A64Semantics.FramePath": {"open_frame", "advance", "resume", "close"},
     "A64Semantics.ForwardArgs": {"check", "reload", "supplied"},
-    "A64Semantics.ForwardSource": {"ask", "receive", "operands", "statement"},
+    "A64Semantics.ForwardSource": {"begins", "ask", "receive", "operands", "statement"},
     "A64Semantics.ForwardPlan": {"select", "accepts", "reply", "Space"},
     "A64Semantics.ForwardStart": {"prepare", "spill"},
     "A64Semantics.ForwardEnd": {"finish_call", "suffix"},
@@ -1743,9 +1760,9 @@ def main():
     inputs_group.add_argument("--sdk", type=Path, help="build from the ARM64 SDK (bin/rattle and lib/)")
     parser.add_argument("--literal-mir", type=Path, help="verdict --mir file for --case literal --elf PIE")
     parser.add_argument("--call-site", type=lambda x: int(x, 0),
-                        help="ELF address of the direct BL when multiple calls exist, for invoke, forward or forward-total")
+                        help="ELF address of the direct BL when multiple calls exist, for invoke, forward, forward-total or process")
     parser.add_argument("--symbol", help="exact defined ELF function name for automatic integer proofs")
-    parser.add_argument("--caller-id", type=lambda x: int(x, 0), help="verdict MIR item ID of the caller for forward or forward-total")
+    parser.add_argument("--caller-id", type=lambda x: int(x, 0), help="verdict MIR item ID of the caller for forward, forward-total or process")
     parser.add_argument("--function-id", type=lambda x: int(x, 0), help="verdict MIR item ID for automatic integer proofs")
     parser.add_argument("--checked-mir", type=Path, help="verdict --mir of this checked executable")
     parser.add_argument("--certificate", type=Path, help="also demand a byte-identical compiler certificate")
@@ -1781,10 +1798,10 @@ def main():
         parser.error("--elf requires a single case")
     if args.selection_mir and args.case != "selection":
         parser.error("--selection-mir requires --case selection")
-    if args.caller_id is not None and args.case not in ("forward", "forward-total"):
-        parser.error("--caller-id requires --case forward or forward-total")
-    if args.call_site is not None and args.case not in ("invoke", "forward", "forward-total"):
-        parser.error("--call-site requires --case invoke, forward or forward-total")
+    if args.caller_id is not None and args.case not in ("forward", "forward-total", "process"):
+        parser.error("--caller-id requires --case forward, forward-total or process")
+    if args.call_site is not None and args.case not in ("invoke", "forward", "forward-total", "process"):
+        parser.error("--call-site requires --case invoke, forward, forward-total or process")
     if (args.symbol is not None or args.function_id is not None) and args.case not in AUTOMATIC:
         parser.error("--symbol and --function-id require an automatic integer proof")
     if args.case in SCALARS or args.case in AUTOMATIC:

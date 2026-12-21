@@ -1,0 +1,35 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Machine use Bank, Map, Next, State, put, run
+from A64.Word use wrap
+from A64Semantics.Invoke use Resumes
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌≤◌
+from std.Path use ap, fun_ext, refl, sym, ◌∙◌, ◌≡◌
+
+fixed : (r : Bank) (i x : ℕ) → r i ≡ x → put r i x ≡ r
+fixed r i x h = fun_ext λ j. grind_qf h
+
+-- Re-express the actual continuation state with the known projections
+-- exposed. All unspecified registers, flags and memory remain arbitrary.
+abbrev pub restored : State → State → ℕ → State
+restored s t x =
+    let fp = s.r 29 in
+    record t {
+      pc = wrap (s.pc + 4);
+      sp = s.sp;
+      r = put (put (put (put t.r 6 x) 18 (s.r 18)) 27 (s.r 27)) 29 fp;
+      mem = put (put t.mem fp (s.mem fp)) (fp + 8) (s.mem (fp + 8));
+    }
+
+pub expose : (m : Map) (s : State) (x : ℕ)
+    → s.sp ≤ s.r 29
+    → Resumes m s x
+    → (n : ℕ) × (t : State) × (run m (suc n) s ≡ Next (restored s t x))
+expose m s x room h =
+    let t = h.1 in
+    let fp = s.r 29 in
+    let same : restored s t x ≡ t =
+      rw (fixed t.r 6 x h.9, fixed t.r 18 (s.r 18) h.7, fixed t.r 27 (s.r 27) h.8,
+          fixed t.r 29 fp h.6, fixed t.mem fp (s.mem fp) (h.10 fp room),
+          fixed t.mem (fp + 8) (s.mem (fp + 8)) (h.10 (fp + 8) (omega room)), sym h.3, sym h.5)
+        refl in
+    (h.0, t, h.2 ∙ ap Next (sym same))

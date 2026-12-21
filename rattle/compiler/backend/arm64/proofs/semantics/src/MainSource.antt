@@ -1,0 +1,96 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Machine use Map, State
+from A64.Word use W
+from A64Check.Correct use byte
+from A64Execution.Complete use Completes
+from A64Semantics.Binary use integer
+from A64Semantics.CallStep use ReturnsTo, completes, continue
+from A64Semantics.ForwardSource use begins, receive, request, resume
+from A64Semantics.MainTest use code, evaluate, tail, typed
+from A64Semantics.Order use Test, relation
+from A64Semantics.Statement use literal
+from A64Semantics.WordInputs use Words, pack
+from Prim.Native.Nat use ℕ, ◌<◌
+from RattleDenotation.Context use Context
+from RattleDenotation.Denotation use finish_with, run_function, run_statement
+from RattleDenotation.Expressions use Locals, read, update
+from RattleDenotation.Program use Program
+from RattleLanguage.Options use traverse
+use RattleLanguage.Syntax as S
+from RattleLanguage.Syntax use Function, Operand, Ty, local_types, ◌⨾◌
+from RattleTrees.Proofs.Tree use pure-bind, trigger-bind
+from RattleTrees.Tree use node, op, pure
+from native.List use get_elem?
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inr
+from std.Option use some
+from std.Path use refl, ◌∙◌, ◌≡◌
+
+abbrev pub literals : List ℕ → List Operand
+literals [] = []
+literals (x ∷ xs) = S.constant (S.int S.u64) x ∷ literals xs
+
+reads : (ctx : Context) (l : Locals) (xs : List ℕ)
+    → Words xs
+    → traverse (read ctx l) (literals xs) ≡ some (pack xs)
+reads ctx l [] h = refl
+reads ctx l (x ∷ xs) h = rw (literal ctx l true x h.0, reads ctx l xs h.1) refl
+
+abbrev pub start : ℕ → List ℕ → S.Statement
+start id xs = S.call 2 (S.function id []) (literals xs)
+
+call : (ctx : Context) (ts : List Ty) (id : ℕ) (xs : List ℕ)
+    → Words xs
+    → get_elem? ts 2 ≡ some (S.int S.u64)
+    → run_statement ctx ts (start id xs) (get_elem? [])
+      ≡ node (op (inr (request id (pack xs))) (finish_with ctx ts (get_elem? []) 2))
+call ctx ts id xs h ty = rw (reads ctx (get_elem? []) xs h, ty) (simp (pure-bind, trigger-bind))
+
+small : (on off : ℕ) (b : Bool) → on < 256 → off < 256 → cond b on off < 256
+small on off true h g = h
+small on off false h g = g
+
+-- The limits here constrain the MIR's literals, not the execution length.
+abbrev pub Shape : Function → ℕ → List ℕ → Test → ℕ → ℕ → ℕ → Type 0
+Shape fn id xs t k on off =
+    let ts = local_types fn in
+    (fn.parameters ≡ [])
+    × (fn.result ≡ S.int S.u8)
+    × (fn.body ≡ (start id xs ⨾ tail t k on off))
+    × (get_elem? ts 0 ≡ some (S.int S.u8))
+    × (get_elem? ts 1 ≡ some S.bool)
+    × (get_elem? ts 2 ≡ some (S.int S.u64))
+    × (k < W)
+    × (on < 256)
+    × (off < 256)
+    × Words xs
+
+pub reply : (ctx : Context) (fn : Function) (id : ℕ) (xs : List ℕ) (t : Test) (k on off y : ℕ)
+    → Shape fn id xs t k on off
+    → y < W
+    → resume ctx fn [] 2 (tail t k on off) (integer true y) ≡ pure (byte (code t k on off y))
+reply ctx fn id xs t k on off y h wide =
+    let l = update (get_elem? []) 2 (integer true y) in
+    let a = evaluate ctx (local_types fn) l t k on off y h.3 h.4 h.6 h.7 h.8 wide refl in
+    let fits = small on off (relation t y k) h.7 h.8 in
+    receive ctx fn [] 2 (tail t k on off) y h.5 wide
+    ∙ rw (a, h.1) (simp (pure-bind, typed ctx (code t k on off y) fits))
+
+pub source :
+    (p : Program) (ctx : Context) (fn : Function) (id : ℕ) (xs : List ℕ) (t : Test) (k on off y : ℕ)
+    (m : Map) (s : State)
+    → Shape fn id xs t k on off
+    → y < W
+    → ReturnsTo p (request id (pack xs)) m s (integer true y)
+    → Completes p (run_function ctx fn []) (byte (code t k on off y))
+source p ctx fn id xs t k on off y m s h wide served =
+    let b = tail t k on off in
+    let head =
+      begins ctx fn [] (pack xs) id 2 (literals xs) b (rw h.0 refl) h.2
+        (call ctx (local_types fn) id xs h.9 h.5) in
+    let v = integer true y in
+    let w = byte (code t k on off y) in
+    rw head (
+      continue p (request id (pack xs)) m s v (resume ctx fn [] 2 b) w served
+        (rw (reply ctx fn id xs t k on off y h wide) (completes p 0 w)))

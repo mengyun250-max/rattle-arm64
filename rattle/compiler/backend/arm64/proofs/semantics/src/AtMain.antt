@@ -1,0 +1,62 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Machine use Bank, State
+from A64.Word use W
+from A64Semantics.Entry use Supplied
+from A64Semantics.OneAt use wide
+from A64Semantics.Selector use Arguments
+from A64Semantics.VerifyCode use both
+from A64Semantics.WordInputs use Signature, Words, pack, size, types, valid
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
+from RattleDenotation.Context use Context, have_types
+from RattleLanguage.Syntax use Function
+from RattleLanguage.Value use Value
+from native.Bool use ltb
+from native.List use length
+from std.Bool use Bool, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use some-injective
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Read the actual argument registers at the BL. They will be compared
+-- with the operands evaluated by the linked MIR entry.
+abbrev pub words : Bank → ℕ → ℕ → List ℕ
+words r i zero = []
+words r i (suc n) = r i ∷ words r (suc i) n
+
+abbrev pub fits : Bank → ℕ → ℕ → Bool
+fits r i zero = true
+fits r i (suc n) = ltb (r i) W && fits r (suc i) n
+
+pub bound : (r : Bank) (i n : ℕ) → fits r i n ≡ true → Words (words r i n)
+bound r i zero h = tt
+bound r i (suc n) h =
+    (grind_qf h, bound r (suc i) n (both {a = ltb (r i) W} {b = fits r (suc i) n} h).1)
+
+count : (r : Bank) (i n : ℕ) → length (words r i n) ≡ n
+count r i zero = refl
+count r i (suc n) = ap suc (count r (suc i) n)
+
+input :
+    (r : Bank) (i n : ℕ) → fits r i n ≡ true → Supplied (λ k. r (i + k)) wide (pack (words r i n))
+input r i zero h k v at = grind_qf
+input r i (suc n) h zero v at =
+    let a : i + 0 ≡ i = omega in rw a (omega, grind_qf h, sym (some-injective _ _ at))
+input r i (suc n) h (suc k) v at =
+    let a : i + suc k ≡ suc i + k = omega in
+    let tail = input r (suc i) n (both {a = ltb (r i) W} {b = fits r (suc i) n} h).1 k v at in
+    rw a (omega tail.0, tail.1, tail.2)
+
+abbrev pub args : Function → State → List Value
+args fn s = pack (words s.r 0 (length fn.parameters))
+
+pub ready : (ctx : Context) (fn : Function) (s : State)
+    → Signature fn
+    → fits s.r 0 (length fn.parameters) ≡ true
+    → Arguments ctx fn (args fn s) s
+ready ctx fn s sig h =
+    let n = length fn.parameters in
+    let c = count s.r 0 n in
+    let ts = sig.0 ∙ ap types (sym c) in
+    (size (words s.r 0 n) ∙ c,
+      ap (have_types ctx (args fn s)) ts ∙ (valid ctx (words s.r 0 n) (bound s.r 0 n h)),
+      λ k v at. let eq : k ≡ 0 + k = omega in rw (ap s.r eq) (input s.r 0 n h k v at))

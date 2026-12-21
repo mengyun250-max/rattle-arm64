@@ -1,0 +1,81 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Word use W
+from A64Check.Correct use byte
+from A64Semantics.Binary use integer
+from A64Semantics.Comparison use choose_body
+from A64Semantics.ImmediateTest use perform, test_stmt
+from A64Semantics.Order use Test, relation
+from Prim.Native.Nat use ℕ, ◌<◌
+from RattleDenotation.Context use Context, has_type
+from RattleDenotation.Denotation use and_then, normally, returning, run_body
+from RattleDenotation.Expressions use Locals, read, update
+from RattleIntegers.Integer use pos
+use RattleLanguage.Syntax as S
+from RattleLanguage.Syntax use Body, Ty, ◌⨾◌
+use RattleLanguage.Value as V
+from RattleTrees.Proofs.Tree use pure-bind
+from RattleTrees.Tree use pure
+from native.Bool use ltb
+from native.List use get_elem?
+from std.Bool use Bool, cond, false, true
+from std.List use List
+from std.Option use some
+from std.Path use refl, ◌∙◌, ◌≡◌
+
+abbrev pub branch : ℕ → Body
+branch x = S.assign 0 (S.operand (S.constant (S.int S.u8) x)) ⨾ S.skip
+
+abbrev pub choose : ℕ → ℕ → Body
+choose on off = S.cond (S.copy 1) (branch on) (branch off) ⨾ S.return (S.copy 0) ⨾ S.skip
+
+abbrev pub tail : Test → ℕ → ℕ → ℕ → Body
+tail t k on off = test_stmt t true 2 k 1 ⨾ choose on off
+
+abbrev pub code : Test → ℕ → ℕ → ℕ → ℕ → ℕ
+code t k on off y = cond (relation t y k) on off
+
+pub typed : (ctx : Context) (x : ℕ) → x < 256 → has_type ctx (byte x) (S.int S.u8) ≡ true
+typed ctx x ok = grind_qf
+
+literal : (ctx : Context) (l : Locals) (x : ℕ)
+    → x < 256
+    → read ctx l (S.constant (S.int S.u8) x) ≡ some (byte x)
+literal ctx l x ok =
+    let small : ltb x 256 ≡ true = grind_qf in
+    let fits : V.fits S.u8 (pos x) ≡ true = grind_qf in
+    let bits : V.from_bits S.u8 x ≡ pos x = rw fits refl in rw (small, bits, typed ctx x ok) refl
+
+selected : (ctx : Context) (ts : List Ty) (l : Locals) (x : ℕ)
+    → get_elem? ts 0 ≡ some (S.int S.u8)
+    → x < 256
+    → run_body ctx ts (branch x) l ≡ pure (normally (update l 0 (byte x)))
+selected ctx ts l x dst ok = rw (literal ctx l x ok) (simp (pure-bind, dst, typed ctx x ok))
+
+pick : (ctx : Context) (ts : List Ty) (l : Locals) (on off : ℕ) (b : Bool)
+    → get_elem? ts 0 ≡ some (S.int S.u8)
+    → on < 256
+    → off < 256
+    → l 1 ≡ some (V.bool b)
+    → run_body ctx ts (choose on off) l ≡ pure (returning (byte (cond b on off)))
+pick ctx ts l on off true dst y n h =
+    rw (choose_body ctx ts l 1 true (branch on) (branch off) h, selected ctx ts l on dst y)
+      (simp pure-bind)
+pick ctx ts l on off false dst y n h =
+    rw (choose_body ctx ts l 1 false (branch on) (branch off) h, selected ctx ts l off dst n)
+      (simp pure-bind)
+
+pub evaluate : (ctx : Context) (ts : List Ty) (l : Locals) (t : Test) (k on off y : ℕ)
+    → get_elem? ts 0 ≡ some (S.int S.u8)
+    → get_elem? ts 1 ≡ some S.bool
+    → k < W
+    → on < 256
+    → off < 256
+    → y < W
+    → l 2 ≡ some (integer true y)
+    → run_body ctx ts (tail t k on off) l ≡ pure (returning (byte (code t k on off y)))
+evaluate ctx ts l t k on off y dst flag small hi lo wide h =
+    let flag_value = relation t y k in
+    let after = update l 1 (V.bool flag_value) in
+    rw (perform ctx ts l t true 2 1 y k wide h small flag) (
+      pure-bind (normally after) (and_then (run_body ctx ts (choose on off)))
+      ∙ pick ctx ts after on off flag_value dst hi lo refl)

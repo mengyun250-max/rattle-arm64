@@ -1,0 +1,100 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Decode use
+    AddScaled, ArithI, Bad, Breakpoint, BytePost, CarryOp, CmpImm, CmpWord, CompareZero, CondCmp,
+    Conditional, Direct, ExtendAdd, ExtractByte, FlipBit29, Increment, Indexed, Indirect,
+    InsertByte, Inst, Left3, LoadByte, MaskByte, MoveK, MoveN, MoveR, MoveZ, Mul, Narrow, NarrowReg,
+    Nop, Offset, OrImm, OrRight, Page, PairSP, ReadFlags, RegOffset, RegOp, Return, RoundMask,
+    SaveSP, Scaled, Select01, SelectX, StorePost, SubWord, SumFlags, Supervisor, TestBit, TestLow,
+    Unscaled, WideAdd, WriteFlags
+from A64.Machine use
+    Brk, Fault, Map, Next, Result, State, Svc, allowed, cell, execute, fetch, iterate, run, step
+from A64.Script use Program, memory
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
+from native.Bool use leb
+from std.Bool use Bool, true, ◌&&◌
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+-- The stack of the initial process and the stack granted by mmap
+-- are both live after mprotect. Select the latter for frame bounds.
+abbrev pub live : Program → Map
+live p = record (memory p 6) { low = 0x3001d000; high = 0x3081d000; extra = allowed (memory p 6) }
+
+sufficient :
+    (p : Program) (a : ℕ) (b : Bool) → cell (live p) a ≡ true → allowed (memory p 6) b a ≡ true
+sufficient p a b h =
+    let within : leb 0x30004000 a && leb (a + 8) 0x30820000 ≡ true = grind_qf h in
+    let granted : (memory p 6).extra b a ≡ true = grind_qf only within in grind_qf only (granted, h)
+
+pub same : (p : Program) (b : Bool) (a : ℕ) → allowed (live p) b a ≡ allowed (memory p 6) b a
+same p b a = grind_qf (sufficient p a b)
+
+-- The machine observes permissions only through allowed.
+congruent : (m n : Map) (s : State)
+    → ((b : Bool) (a : ℕ) → allowed m b a ≡ allowed n b a)
+    → (op : Inst) → execute m s op ≡ execute n s op
+congruent first second s h Bad = refl
+congruent first second s h Nop = refl
+congruent first second s h (Direct link imm) = refl
+congruent first second s h (Conditional c imm) = refl
+congruent first second s h (CompareZero x nz t imm) = refl
+congruent first second s h (TestBit nz t i imm) = refl
+congruent first second s h (Indirect link n) = refl
+congruent first second s h (Return n) = refl
+congruent first second s h (Page d imm) = refl
+congruent first second s h (MoveZ d imm unit) = refl
+congruent first second s h (MoveK d imm unit) = refl
+congruent first second s h (MoveR x d m) = refl
+congruent first second s h (Offset sub d n imm) = refl
+congruent first second s h (ArithI wide sub flags d n i) = refl
+congruent first second s h (RegOp sub flags d n m) = refl
+congruent first second s h (AddScaled d n m) = refl
+congruent first second s h (CarryOp sub flags d n m) = refl
+congruent first second s h (CondCmp n m flags c) = refl
+congruent first second s h (SelectX d n m c) = refl
+congruent first second s h (CmpImm n imm) = refl
+congruent first second s h (Select01 d c) = refl
+congruent first second s h (InsertByte d n) = refl
+congruent first second s h (ExtractByte d n) = refl
+congruent first second s h (MaskByte d n) = refl
+congruent first second s h (PairSP load d e imm) = simp h
+congruent first second s h (SaveSP d e imm) = simp h
+congruent first second s h (Unscaled load d n imm) = simp h
+congruent first second s h (Scaled load d n imm) = simp h
+congruent first second s h (ReadFlags d) = refl
+congruent first second s h (FlipBit29 d n) = refl
+congruent first second s h (WriteFlags d) = refl
+congruent first second s h (MoveN d i u) = refl
+congruent first second s h (OrImm d n v) = refl
+congruent first second s h (OrRight d n m) = refl
+congruent first second s h (SumFlags n i) = refl
+congruent first second s h (RegOffset load d n m) = simp h
+congruent first second s h (Indexed d n m) = simp h
+congruent first second s h (BytePost load d n) = simp h
+congruent first second s h (StorePost d n) = simp h
+congruent first second s h (Left3 d n) = refl
+congruent first second s h (Increment d n m c) = refl
+congruent first second s h (TestLow n) = refl
+congruent first second s h (RoundMask d n) = refl
+congruent first second s h (LoadByte d n i) = simp h
+congruent first second s h (Narrow sz op d n scaled i) = simp h
+congruent first second s h (NarrowReg sz op d n m how scale) = simp h
+congruent first second s h (CmpWord sub n i) = refl
+congruent first second s h (SubWord d n i) = refl
+congruent first second s h (Mul d n m) = refl
+congruent first second s h (WideAdd d n m) = refl
+congruent first second s h (ExtendAdd d n m) = refl
+congruent first second s h (Supervisor k) = refl
+congruent first second s h (Breakpoint k) = refl
+
+pub one : (p : Program) (s : State) → step (live p) s ≡ step (memory p 6) s
+one p s = congruent (live p) (memory p 6) s (same p) (fetch (live p) s.pc)
+
+pub all : (p : Program) (k : ℕ) (r : Result) → iterate (live p) k r ≡ iterate (memory p 6) k r
+all p zero r = refl
+all p (suc k) (Next s) = all p k (step (live p) s) ∙ ap (iterate (memory p 6) k) (one p s)
+all p (suc k) Fault = refl
+all p (suc k) (Brk i s) = refl
+all p (suc k) (Svc i s) = refl
+
+pub runs : (p : Program) (k : ℕ) (s : State) → run (live p) k s ≡ run (memory p 6) k s
+runs p k s = all p k (Next s)

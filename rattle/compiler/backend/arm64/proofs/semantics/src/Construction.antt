@@ -1,0 +1,53 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Machine use Bank
+from A64.Script use Started, after_guard
+from A64Check.Correct use byte
+from A64Check.Exit use program, valid
+from A64Replay.Every use Every, every, observed
+from A64Replay.Packed use AllRead, Calls, Crates, linked
+from A64Replay.Sound use Preserved, entry
+from A64Semantics.MainExit use Halt
+from A64Semantics.Screen use Boot, checked, exit
+from Prim.Native.Nat use ℕ
+from RattleMachine.Machine use MayEnd, returned
+from std.Bool use true
+from std.List use []
+from std.Option use none
+from std.Path use sym, ◌≡◌
+
+-- The two proofs of termination may use different derivations for
+-- different foreign-call environments. No evaluator budget is required.
+abbrev pub Executes : ℕ → ℕ → Crates → Bank → ℕ → Type 0
+Executes d id crates file size =
+    let p = program file size in
+    (calls : Calls)
+    → (x : ℕ) × MayEnd (linked d calls crates) (entry id) (returned (byte x)) []
+      × Halt (checked p) (after_guard p) x
+
+-- All observed SVCs have a matching MIR execution. Use this once more
+-- with the concrete path obtained for the empty environment, to get
+-- one exit value for all environments in the original SDK theorem.
+pub preserved : (d id : ℕ) (crates : Crates) (file : Bank) (size : ℕ)
+    → let p = program file size in
+      AllRead crates
+      → valid file size ≡ true
+      → Started p
+      → Boot p
+      → Executes d id crates file size
+      → (n : ℕ) × Preserved d id crates file size n
+preserved d id crates file size parsed image startup boot h =
+    let p = program file size in
+    let all : (calls : Calls) → Every (linked d calls crates) (entry id) p = λ calls.
+      let a = h calls in
+      let z = a.2 in
+      let e = exit p z.0 a.0 z.1 startup boot z.2 z.3 z.4 in
+      every (linked d calls crates) (entry id) p z.0 a.0 e.1 a.1 in
+    let a = h λ _. none in
+    let z = a.2 in
+    let e = exit p z.0 a.0 z.1 startup boot z.2 z.3 z.4 in
+    let path = e.1.1 in
+    (z.0, (parsed, image, e.0, all, (a.0, e.1,
+      λ calls.
+        let seen =
+          observed (linked d calls crates) (entry id) p path.0 0 path.1 (all calls) path.3 in
+        rw (sym path.5) seen.2)))

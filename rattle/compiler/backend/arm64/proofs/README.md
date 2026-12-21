@@ -374,6 +374,39 @@ python3 tests/arm64_elf/machine.py --case forward-total --symbol arm64_debit::de
 因此测试要求 `forward` 通过，`forward-total` 只能在 `initialized` 处失败。
 [fee](../../../../tests/arm64_elf/fee/src/main.rt) 则测试上界来自第二个参数并跨越两个不同分支。
 
+## 由终止证明构造进程级证书
+
+`--case process` 从原始 ELF 和 verdict MIR 构造
+`(n : ℕ) × A64Replay.Sound.Preserved depth main_id crates file size n`。
+这是驱动所用的[同一命题](replay/src/Sound.antt)。这里从函数终止证明取得执行长度，
+无需先为 ARM 循环或 MIR 调度器指定搜索预算。它是独立的复验入口，发行版驱动的
+证书、构建检查和搜索上限保持原样。
+
+```sh
+python3 tests/arm64_elf/machine.py --case process --symbol arm64_debit::debit \
+    --function-id 2752669733290446812 --caller-id 14080107602950755806 \
+    --elf "$out/debit" --checked-mir "$out/debit.mir" --report "$out/process.json" --negative
+```
+
+- [StackView](semantics/src/StackView.antt) 证明选用运行时栈后，对所有地址和指令，
+  取指、读写权限和运行结果与原装载映射一致。[Screen](semantics/src/Screen.antt)
+  在证明用的映射上把触及平台寄存器的指令替换为解码失败，证明任意成功退出路径
+  在原始映射上逐条通过 `audit`，且 `find` 得到相同步数。映射的修改不写入 ELF。
+- [入口](../../../../tests/arm64_elf/process/Entry.antt.in) 检查装载布局与六次内核请求，
+  依重定位条目数执行到 `main`，从实际寄存器取参数，在偏移后的地址验证两层调用。
+  [MainSource](semantics/src/MainSource.antt) 把参数与已链接的 MIR 常量逐个核对。
+  [MainFrame](semantics/src/MainFrame.antt) 利用调用者内存不变性取回栈上的返回地址。
+  [MainExit](semantics/src/MainExit.antt) 验证比较、两个分支、退栈和退出系统调用。
+- [Construction](semantics/src/Construction.antt) 为任意外部调用环境给出同一个退出值、
+  原版 MIR 的无事件 `MayEnd`、原机器的 `Exits`、`Protected` 与任意长度前缀的 `Every`。
+  进程结论仅覆盖上文固定的 `/app` 启动场景。当前入口要求 `main` 对常量调用
+  `forward-total` 形式的函数，以无符号立即数比较结果并从两个字节常量中选一个返回。
+  字节、比较条件及项 ID 均由证明核对。Python 选择的候选值本身不构成证明。
+
+`control/check.sh` 的第一个例子执行相等分支，第二个例子执行小于判断的另一分支。
+反例包括未走到的分支字节、改变类型正确的 MIR 结果和用 `MOV XZR, X18` 代替 NOP。
+最后一项与 NOP 具有相同的正常状态效果，但读取了保留寄存器，必须拒绝。
+
 ## 带度量的循环
 
 [Iteration](semantics/src/Iteration.antt) 展开原版 `run_statement` 中的 `iterate`。

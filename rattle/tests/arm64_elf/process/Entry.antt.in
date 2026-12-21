@@ -1,0 +1,156 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌*◌, ◌/◌
+from native.Bool use ltb
+from native.List use length
+from std.Bool use Bool, false
+from std.Path use sym, subst
+use A64Semantics.MainSource as Source
+use A64Semantics.MainExit as Exit
+use A64Semantics.Order as Order
+use A64Lower.Boolean as Boolean
+from A64Semantics.MainTest use code
+from A64Semantics.Invoke use Resumes
+from A64Execution.Closed use blank
+from A64Check.Correct use byte
+use A64Replay.Sound as Replay
+use A64Semantics.Construction as Construction
+use A64.Machine as M
+use A64.Script as ABI
+use A64Check.Exit as E
+from A64.Elf use dynamic
+use A64Semantics.Screen as Screen
+use A64Semantics.AtMain as At
+from A64Semantics.Selector use size_of
+from A64Semantics.ForwardSound use callable
+@ALWAYS@
+
+-- The count depends on the ELF relocation table. No numerical budget
+-- or result is supplied for the two integer functions.
+abbrev ticks : ℕ
+ticks = 33 + 9 * (dynamic file 5 / 24)
+
+abbrev begin_main : State
+begin_main = Exit.before (M.run m ticks (ABI.after_guard program))
+
+pub entered : (M.run m ticks (ABI.after_guard program) ≡ M.Next begin_main)
+    × (begin_main.pc ≡ @MAIN_PC@)
+entered = (refl, refl)
+
+abbrev site : State
+site = Exit.before (M.run m @PREFIX@ begin_main)
+
+pub reached : (M.run m @PREFIX@ begin_main ≡ M.Next site)
+    × (site.pc ≡ @OUTER@) × (bl_at m site.pc @CALLER_PC@ ≡ true)
+reached = (refl, refl, refl)
+
+abbrev linked_state : State
+linked_state = link_to site @CALLER_PC@
+
+abbrev params : List Value
+params = At.args caller linked_state
+
+pub input : (calls : Calls) → Arguments (ctx calls) caller params linked_state
+unfolding @GRAMMAR@
+input calls = At.ready (ctx calls) caller linked_state signature refl
+
+abbrev fp : ℕ
+fp = linked_state.sp - 16
+
+abbrev child : ℕ
+child = fp - size_of caller - 16
+
+pub frames : Space caller fn m linked_state fp child
+unfolding @GRAMMAR@
+frames = ((refl, omega, omega, omega, omega, omega, omega),
+          (refl, omega, omega, omega, omega, omega, omega))
+
+pub invoked : (calls : Calls) →
+    (y : ℕ) × (y < W) × ReturnsTo (mir calls) (Src.request @CALLER_ID@ params)
+        m site (integer true y)
+invoked calls =
+    let h = always calls linked_state params fp child refl frames (input calls) in
+    let answer = integer true h.0 in
+    (h.0, h.1, callable (mir calls) (ctx calls) caller params m site @CALLER_PC@ @CALLER_ID@ answer
+        (ready_caller calls params) reached.2 h.2)
+
+pub boot : Screen.Boot program
+boot = (refl, refl, refl, refl, refl, refl)
+
+abbrev entry_bytes : List ℕ
+entry_bytes = @MAIN_BODY@
+
+abbrev entry_fn : S.Function
+entry_fn = body entry_bytes
+
+abbrev xs : List ℕ
+xs = At.words linked_state.r 0 (length caller.parameters)
+
+abbrev test : Order.Test
+test = Order.@TEST@
+
+pub exact_main : ((G.function.run entry_bytes).1 ≡ []) × (Shape.accepts K.function entry_bytes ≡ true)
+unfolding @GRAMMAR@ @SHAPES@
+exact_main = (refl, refl)
+
+pub selected_main : (calls : Calls) → (mir calls).functions @MAIN_ID@ ≡ some entry_fn
+unfolding @GRAMMAR@
+selected_main calls = refl
+
+pub ready_main : (calls : Calls) →
+    Ready (mir calls) entry_fn (main @MAIN_ID@) [] (scalar (S.int S.u8)) (ctx calls)
+unfolding @GRAMMAR@
+ready_main calls = (selected_main calls, refl, refl, refl)
+
+pub main_body : Source.Shape entry_fn @CALLER_ID@ xs test @LIMIT@ @ON@ @OFF@
+unfolding @GRAMMAR@
+main_body = (refl, refl, refl, refl, refl, refl, omega, omega, omega,
+             At.bound linked_state.r 0 (length caller.parameters) refl)
+
+pub from_mir : (calls : Calls) (y : ℕ) → y < W →
+    ReturnsTo (mir calls) (Src.request @CALLER_ID@ params) m site (integer true y) →
+    MayEnd (mir calls) (Replay.entry @MAIN_ID@) (returned (byte (code test @LIMIT@ @ON@ @OFF@ y))) []
+from_mir calls y wide served =
+    let v = byte (code test @LIMIT@ @ON@ @OFF@ y) in
+    let a = Source.source (mir calls) (ctx calls) entry_fn @CALLER_ID@ xs test @LIMIT@ @ON@ @OFF@ y
+        m site main_body wide served in
+    end_of (mir calls) (Replay.entry @MAIN_ID@) v [] blank refl
+        (run (mir calls) entry_fn (main @MAIN_ID@) [] (scalar (S.int S.u8))
+            (ctx calls) v (ready_main calls) a)
+
+pub comparison : Exit.Compare m site test @LIMIT@
+comparison z y =
+    (refl, refl, ((refl, omega, omega, refl),
+                  (refl, omega, omega, refl),
+                  (refl, omega, omega, refl)))
+
+abbrev after : State → ℕ → Bool → State
+after z y b = Boolean.after (Exit.comparison m site z y) b
+
+pub taken : (z : State) (y : ℕ) → Exit.End m (after z y true) 15 @ON@
+taken z y = (refl, (refl, refl, refl, refl, omega), refl)
+
+pub other : (z : State) (y : ℕ) → Exit.End m (after z y false) 13 @OFF@
+other z y = (refl, (refl, refl, refl, refl, omega), refl)
+
+pub branches : Exit.Branches m site @ON@ @OFF@
+branches z y true = Exit.finish m (after z y true) 15 @ON@ (taken z y)
+branches z y false = Exit.finish m (after z y false) 13 @OFF@ (other z y)
+
+pub to_exit : (y : ℕ) → y < W → Resumes m site y →
+    Exit.Halt m (ABI.after_guard program) (code test @LIMIT@ @ON@ @OFF@ y)
+to_exit y wide h =
+    let x = code test @LIMIT@ @ON@ @OFF@ y in
+    let e = Exit.exit m site test @LIMIT@ @ON@ @OFF@ y omega comparison branches omega wide h in
+    Exit.prepend m (ABI.after_guard program) begin_main ticks x entered.0
+        (Exit.prepend m begin_main site @PREFIX@ x reached.0 e)
+
+pub executes : Construction.Executes @DEPTH@ @MAIN_ID@ crates file size
+executes calls =
+    let h = invoked calls in
+    let a = h.2.1 in
+    let bits : h.0 ≡ a.0 = grind_qf only (a.1) in
+    (code test @LIMIT@ @ON@ @OFF@ h.0, from_mir calls h.0 h.1 h.2,
+        to_exit h.0 h.1 (subst (Resumes m site) (sym bits) a.2))
+
+pub result : (n : ℕ) × Replay.Preserved @DEPTH@ @MAIN_ID@ crates file size n
+result = Construction.preserved @DEPTH@ @MAIN_ID@ crates file size read_all image startup boot executes

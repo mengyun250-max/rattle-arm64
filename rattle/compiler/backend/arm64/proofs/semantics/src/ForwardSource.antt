@@ -81,18 +81,22 @@ statement ctx ts args id d ty =
     let input = reads ctx (get_elem? args) 0 args λ j. ap (get_elem? args) omega in
     rw (input, ty) (simp (pure-bind, trigger-bind))
 
-pub ask : (ctx : Context) (fn : Function) (args : List Value) (id d : ℕ) (b : Body)
+-- Expose the same call under the actual body and return continuations.
+-- The initial parameter list may differ from the call's evaluated operands.
+pub begins :
+    (ctx : Context) (fn : Function) (args inputs : List Value) (id d : ℕ) (xs : List Operand)
+    (b : Body)
     → have_types ctx args fn.parameters ≡ true
-    → fn.body ≡ (head d id (length args) ⨾ b)
-    → get_elem? (local_types fn) d ≡ some (S.int S.u64)
-    → run_function ctx fn args ≡ node (op (inr (request id args)) (resume ctx fn args d b))
-ask ctx fn args id d b ok code ty =
+    → fn.body ≡ (S.call d (S.function id []) xs ⨾ b)
+    → run_statement ctx (local_types fn) (S.call d (S.function id []) xs) (get_elem? args)
+      ≡ node (op (inr (request id inputs)) (finish_with ctx (local_types fn) (get_elem? args) d))
+    → run_function ctx fn args ≡ node (op (inr (request id inputs)) (resume ctx fn args d b))
+begins ctx fn args inputs id d xs b ok code a =
     let t = local_types fn in
     let l = get_elem? args in
-    let a = statement ctx t args id d ty in
     let fg = and_then (run_body ctx t b) in
-    let h : run_body ctx t (head d id (length args) ⨾ b) l
-        ≡ node (op (inr (request id args)) λ v. finish_with ctx t l d v >>= fg) =
+    let h : run_body ctx t (S.call d (S.function id []) xs ⨾ b) l
+        ≡ node (op (inr (request id inputs)) λ v. finish_with ctx t l d v >>= fg) =
       rw a (node-bind _ fg) in
     let last = finish ctx fn.result in
     let first : run_function ctx fn args ≡ (run_body ctx t fn.body l >>= last) =
@@ -100,7 +104,16 @@ ask ctx fn args id d b ok code ty =
     let middle = ap (λ body. run_body ctx t body l) code ∙ h in
     first
     ∙ ap (λ y. y >>= last) middle
-    ∙ node-bind (op (inr (request id args)) λ v. finish_with ctx t l d v >>= fg) last
+    ∙ node-bind (op (inr (request id inputs)) λ v. finish_with ctx t l d v >>= fg) last
+
+pub ask : (ctx : Context) (fn : Function) (args : List Value) (id d : ℕ) (b : Body)
+    → have_types ctx args fn.parameters ≡ true
+    → fn.body ≡ (head d id (length args) ⨾ b)
+    → get_elem? (local_types fn) d ≡ some (S.int S.u64)
+    → run_function ctx fn args ≡ node (op (inr (request id args)) (resume ctx fn args d b))
+ask ctx fn args id d b ok code ty =
+    begins ctx fn args args id d (copies 0 (length args)) b ok code
+      (statement ctx (local_types fn) args id d ty)
 
 pub receive : (ctx : Context) (fn : Function) (args : List Value) (d : ℕ) (b : Body) (x : ℕ)
     → get_elem? (local_types fn) d ≡ some (S.int S.u64)

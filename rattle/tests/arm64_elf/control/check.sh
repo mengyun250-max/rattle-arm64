@@ -49,6 +49,8 @@ python3 tests/arm64_elf/machine.py --case forward "${target[@]}" --caller-id 140
 "${check[@]}" --case forward-total "${target[@]}" --caller-id 14080107602950755806 \
     --report "$out/forward-total.json"
 python3 "$fixture/bad_balance.py" "$out"
+"${check[@]}" --case process "${target[@]}" --caller-id 14080107602950755806 \
+    --report "$out/process.json"
 # Includes the entire --case debit proof and all of its negative tests.
 "${check[@]}" --case charged --report "$out/total.json"
 "${check[@]}" --case checked --certificate "$elf.certificate.antt" --report "$out/checked.json"
@@ -71,3 +73,6 @@ opts=(--crate-name arm64_fee --target aarch64-android --threads 2)
 python3 tests/arm64_elf/machine.py --case forward-total --symbol arm64_fee::remainder \
     --function-id 4341175856596392549 --caller-id 1729615948630837418 \
     --elf "$out/fee" --checked-mir "$out/fee.mir" --report "$out/fee.json"
+python3 tests/arm64_elf/machine.py --case process --symbol arm64_fee::remainder \
+    --function-id 4341175856596392549 --caller-id 1729615948630837418 \
+    --elf "$out/fee" --checked-mir "$out/fee.mir" --report "$out/fee-process.json"
