@@ -1,0 +1,62 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ
+from std.Bool use true, false
+from std.List use List
+from std.Logic use inl, inr
+from std.Option use some
+from std.Path use refl, ◌≡◌, ◌∙◌
+from RattleLanguage.Syntax use Ty
+use RattleLanguage.Value as V
+from RattleDenotation.Context use Context
+from RattleDenotation.Expressions use Locals
+from A64.Machine use Map
+from A64Lower.Homes use Kind
+from A64Semantics.Order use valid
+from A64Semantics.Operands use next_pc
+
+from A64Semantics.VerifyCode use both
+from A64Semantics.RouteAt use begin, forward_arm
+from A64Semantics.Plan use Plan, stop, single, append, split, source_of, end, evaluate_plan,
+    Ready, verify
+use A64Semantics.PlanSound as Sound
+from A64Semantics.Domain use Valid
+from A64Semantics.LineCase use decide, result_valid
+from A64Semantics.ForkCase use Case, AtPoint, next_arm, route
+
+-- Induction over the selected graph. A rejected operation causes an
+-- upstream fault for every continuation. A failed inactive arm is harmless.
+mod _ (ctx : Context) (ts : List Ty) (m : Map) (fp n : ℕ) (xs : List Kind) where
+    pub classify : (pc : ℕ) (p : Plan) (l : Locals) →
+        verify xs m pc ts p ≡ true → Valid l → AtPoint m fp n xs pc l → Case ctx ts xs l p
+    classify pc stop l h valid loc = inl refl
+    classify pc (single line) l h valid loc = decide ctx ts xs l m pc line h valid
+    classify pc (append p q) l h valid loc =
+        let mid = end xs pc p in
+        let u = evaluate_plan p l in
+        let ok = both h in
+        let cont : Ready p l → Case ctx ts xs l (append p q) =
+            λ ready.
+            let left = Sound.realize ctx ts m fp n xs pc p l ok.0 ready loc.0 loc.1 loc.2 loc.3 in
+            let r = left.1.1 in
+            let next : AtPoint m fp n xs mid u = (left.1.0, r.0.2, r.0.3, r.1) in
+            elim (classify mid q u ok.1 (result_valid l p valid) next) [
+                inl a ↦ inl (ready, a)
+              | inr f ↦ inr (λ tail. left.0 (source_of xs q tail) ∙ f tail)
+            ] in
+        elim (classify pc p l ok.0 valid loc) [
+            inl a ↦ cont a
+          | inr f ↦ inr (λ tail. f (source_of xs q tail))
+        ]
+    classify pc (split i p q) l h valid loc =
+        let start = begin xs pc i in
+        let alt = next_pc (end xs start p) 1 in
+        let a = both h in
+        let b = both a.1 in
+        let c = both b.1 in
+        let yes_arm : l i ≡ some (V.bool true) → Case ctx ts xs l p =
+            λ e.
+            let t = next_arm m fp n xs pc i alt l true a.0 loc e in
+            classify start p l b.0 valid (t.0, t.1 ∙ forward_arm xs pc i alt, t.2, t.3) in
+        let no_arm : l i ≡ some (V.bool false) → Case ctx ts xs l q =
+            λ e. classify alt q l c.1 valid (next_arm m fp n xs pc i alt l false a.0 loc e) in
+        route ctx ts xs l i p q valid yes_arm no_arm

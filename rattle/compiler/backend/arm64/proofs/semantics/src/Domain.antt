@@ -1,0 +1,87 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌<◌
+from native.List use get_elem?
+from std.Bool use Bool, true
+from std.List use List
+from std.Logic use ◌≢◌, ◌⊎◌, inl, inr
+from std.Option use some
+from std.Path use refl, ap, sym, ◌≡◌, ◌∙◌
+from RattleLanguage.Value use Value
+use RattleLanguage.Value as V
+from RattleDenotation.Expressions use Locals, update
+from A64.Word use W
+from A64.Machine use Bank
+from A64Semantics.Binary use integer
+from A64Semantics.Order use relation, valid
+from std.Option use none
+from A64Semantics.Representation use same, other
+
+from A64Lower.ArithImm use amount
+from A64Semantics.Binary use bounded
+from A64Semantics.Entry use Supplied
+from std.Option use Option
+from A64Semantics.OneAt use wide, field
+from A64Semantics.Line use Line, copy64, rr, ri, cmp_rr, cmp_ri
+use A64Semantics.Line as N
+from A64Semantics.Line use Word
+
+-- All initialized values are Booleans or well-formed u64. No type is
+-- assumed for an uninitialized location.
+abbrev pub Other : Locals → ℕ → Type 0
+Other l i = (l i ≡ none) ⊎ ((b : Bool) × (l i ≡ some (V.bool b)))
+
+abbrev pub Valid : Locals → Type 0
+Valid l = (i : ℕ) → Word l i ⊎ Other l i
+
+pub good : (l : Locals) (i x : ℕ) → l i ≡ some (integer true x) → x < W → Word l i
+good l i x h k = rw h (k, refl)
+
+pub initial_slot : (l : Locals) (i x : ℕ) (o : Option Value) →
+    l i ≡ o → ((v : Value) → o ≡ some v → (x < W) × (v ≡ integer true x)) →
+    Word l i ⊎ Other l i
+initial_slot l i x none h k = inr (inl h)
+initial_slot l i x (some v) h k =
+    let a = k v refl in
+    inl (good l i x (h ∙ ap some a.1) a.0)
+
+pub supplied : (args : List Value) (r : Bank) → Supplied r wide args → Valid (get_elem? args)
+supplied args r ok i =
+    initial_slot (get_elem? args) i (r i) (get_elem? args i) refl
+        (λ v h. let a = ok i v h in (a.1, a.2))
+
+pub bound : (l : Locals) (i : ℕ) → Valid l → N.value l i < W
+bound l i valid = elim (valid i) [
+    inl h ↦ h.0
+  | inr bad ↦ elim bad [
+        inl h ↦ rw h (omega)
+      | inr a ↦ rw a.1 (omega)
+    ]
+]
+
+pub store_word : (l : Locals) (i x : ℕ) → Valid l → x < W →
+    Valid (update l i (integer true x))
+store_word l i x valid ok j =
+    let v = integer true x in
+    let test : (i ≡ j) ⊎ (i ≢ j) = omega in
+    elim test [
+        inl h ↦ rw (sym h) (inl (good (update l i v) i x (same l i v) ok))
+      | inr h ↦ rw (other l i j v h) (valid j)
+    ]
+
+pub store_flag : (l : Locals) (i : ℕ) (b : Bool) → Valid l → Valid (update l i (V.bool b))
+store_flag l i b valid j =
+    let v = V.bool b in
+    let test : (i ≡ j) ⊎ (i ≢ j) = omega in
+    elim test [
+        inl h ↦ rw (sym h) (inr (inr (b, same l i v)))
+      | inr h ↦ rw (other l i j v h) (valid j)
+    ]
+
+pub applied : (l : Locals) (line : Line) → Valid l → Valid (N.apply line l)
+applied l (copy64 d a) h = store_word l d (N.value l a) h (bound l a h)
+applied l (rr f s d a b) h =
+    store_word l d _ h (bounded true s (N.value l a) (N.value l b))
+applied l (ri f s d a x) h =
+    store_word l d _ h (bounded true s (N.value l a) (amount (field x)))
+applied l (cmp_rr t d a b) h = store_flag l d (relation t (N.value l a) (N.value l b)) h
+applied l (cmp_ri t d a x) h = store_flag l d (relation t (N.value l a) x) h

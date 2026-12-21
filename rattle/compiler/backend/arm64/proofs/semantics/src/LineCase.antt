@@ -1,0 +1,77 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ
+from std.Bool use true, false
+from std.List use List
+from std.Logic use ◌⊎◌, inl, inr
+from std.Path use sym, ◌≡◌
+use RattleLanguage.Syntax as S
+from RattleLanguage.Syntax use Ty, copy
+from RattleDenotation.Context use Context
+from RattleDenotation.Expressions use Locals
+from A64.Machine use Map
+from A64Lower.Homes use Kind
+from A64Semantics.Order use op
+from A64Semantics.Representation use word
+
+from A64Semantics.Statement use literal
+from A64Lower.ArithImm use amount
+from A64Semantics.Immediate use immediate, immediate_fits
+from A64Semantics.OneAt use copied_at, field, one
+from A64Semantics.Line use Line, copy64, rr, ri, cmp_rr, cmp_ri
+use A64Semantics.Line as N
+from A64Semantics.Plan use Plan, stop, single, append, split, flag, evaluate_plan
+use A64Semantics.Domain as Env
+from A64Semantics.Domain use Valid
+from A64Semantics.Statement use mode
+use A64Semantics.Binary as U
+from A64Semantics.Failure use copy_bad, bad_left
+from A64Semantics.Unsafe use Status, pair_op, check_op, strict
+
+pub decide : (ctx : Context) (ts : List Ty) (xs : List Kind) (l : Locals)
+    (m : Map) (pc : ℕ) (line : Line) →
+    N.matches xs m pc ts line ≡ true → Valid l → Status ctx ts xs l line
+decide ctx ts xs l m pc (copy64 d a) h v =
+    let t = (copied_at xs m pc ts d a h).2 in
+    elim (v a) [
+        inl word ↦ inl word
+      | inr bad ↦ inr (copy_bad ctx ts l d a bad t)
+    ]
+decide ctx ts xs l m pc (rr f s d a b) h v =
+    elim (v a) [
+        inl w ↦ pair_op ctx ts xs l d a b f s w (v b)
+      | inr bad ↦ inr (bad_left ctx ts l d a (U.op s (mode f)) (copy b) bad)
+    ]
+decide ctx ts xs l m pc (ri f s d a x) h v =
+    let fields = one xs m pc ts f s d a x h in
+    let k = field x in
+    let y = amount k in
+    let arg = immediate true k in
+    let hy = immediate_fits true k fields.0.4 in
+    elim (v a) [
+        inl w ↦ elim (strict ctx ts l d a arg y f s w (literal ctx l true y hy)) [
+            inl safe ↦ inl (w, rw (sym fields.2) safe)
+          | inr faulted ↦ inr faulted
+        ]
+      | inr bad ↦ inr (bad_left ctx ts l d a (U.op s (mode f)) arg bad)
+    ]
+decide ctx ts xs l m pc (cmp_rr t d a b) h v =
+    elim (v a) [
+        inl w ↦ check_op ctx ts xs l d a b t w (v b)
+      | inr bad ↦ inr (bad_left ctx ts l d a (op t) (copy b) bad)
+    ]
+decide ctx ts xs l m pc (cmp_ri t d a x) h v =
+    elim (v a) [
+        inl w ↦ inl w
+      | inr bad ↦ inr (bad_left ctx ts l d a (op t) (S.constant (S.int S.u64) x) bad)
+    ]
+
+pub result_valid : (l : Locals) (p : Plan) → Valid l → Valid (evaluate_plan p l)
+result_valid l stop h = h
+result_valid l (single line) h = Env.applied l line h
+result_valid l (append p q) h = result_valid (evaluate_plan p l) q (result_valid l p h)
+result_valid l (split i p q) h =
+    let test : (flag (l i) ≡ true) ⊎ (flag (l i) ≡ false) = grind_qf in
+    elim test [
+        inl a ↦ rw a (result_valid l p h)
+      | inr a ↦ rw a (result_valid l q h)
+    ]

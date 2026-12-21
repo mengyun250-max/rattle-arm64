@@ -1,0 +1,82 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ
+from std.Bool use Bool, true, false
+from std.List use List
+from std.Logic use ◌⊎◌, inl, inr
+from std.Option use some
+from std.Path use refl, ap, ◌≡◌, ◌∙◌
+from RattleLanguage.Syntax use Ty, skip
+use RattleLanguage.Value as V
+from RattleDenotation.Context use Context
+from RattleDenotation.Expressions use Locals
+from A64.Machine use State, Map
+from A64.Flags use as_bit
+from A64Lower.Homes use Kind
+from A64Lower.Spill use In, off
+from A64Semantics.Order use valid
+from A64Semantics.Comparison use choose_body
+use A64Semantics.Split as B
+from std.Option use none
+from A64Semantics.Representation use lookup, Matches
+
+from A64Semantics.TestAt use checked
+from A64Semantics.RouteAt use fork, forked, check_at
+from A64Semantics.Plan use Plan, split, source_of, Ready
+from A64Semantics.Line use Word
+from RattleTrees.Proofs.Tree use fault-bind
+from A64Semantics.Domain use Valid
+from A64Semantics.Failure use Reject
+
+abbrev pub Case : Context → List Ty → List Kind → Locals → Plan → Type 0
+Case ctx ts xs l p = Ready p l ⊎ Reject ctx ts (source_of xs p) l
+
+abbrev pub AtPoint : Map → ℕ → ℕ → List Kind → ℕ → Locals → Type 0
+AtPoint m fp n xs pc l =
+    (s : State) × (s.pc ≡ pc) × In m s fp n xs × Matches fp xs l s.mem
+
+pub next_arm : (m : Map) (fp n : ℕ) (xs : List Kind) (pc i alt : ℕ) (l : Locals) (b : Bool) →
+    check_at xs m pc i alt ≡ true → AtPoint m fp n xs pc l →
+    l i ≡ some (V.bool b) → AtPoint m fp n xs (B.route xs (fork i alt) pc b) l
+next_arm m fp n xs pc i alt l b checked loc h =
+    let q = fork i alt in
+    let code = forked xs m pc i alt checked in
+    let s = loc.0 in
+    let found = lookup fp xs l s.mem i _ (as_bit b) loc.3 code.0.0 h refl in
+    let a = B.branch xs q m s fp n b loc.2 code.0 (rw loc.1 code.1) found in
+    let pos = a.1.2 ∙ ap (λ j. B.route xs q j b) loc.1 in
+    (a.0, pos, a.1.3, rw a.1.5 loc.3)
+
+pub route : (ctx : Context) (ts : List Ty) (xs : List Kind) (l : Locals) (i : ℕ)
+    (p q : Plan) → Valid l →
+    (l i ≡ some (V.bool true) → Case ctx ts xs l p) →
+    (l i ≡ some (V.bool false) → Case ctx ts xs l q) →
+    Case ctx ts xs l (split i p q)
+route ctx ts xs l i p q valid on off =
+    let bad : Word l i → Reject ctx ts (source_of xs (split i p q)) l =
+        λ h tail. rw h.1 (simp (fault-bind)) in
+    let absent : l i ≡ none → Reject ctx ts (source_of xs (split i p q)) l =
+        λ h tail. rw h (simp (fault-bind)) in
+    let positive : l i ≡ some (V.bool true) → Case ctx ts xs l (split i p q) =
+        λ h. elim (on h) [
+            inl a ↦ inl (rw h (refl, (λ _. a), λ e. grind_qf))
+          | inr f ↦ inr (λ tail.
+                let body = choose_body ctx ts l i true (source_of xs p skip) (source_of xs q skip) h in
+                rw (body ∙ f skip) (simp (fault-bind)))
+        ] in
+    let negative_case : l i ≡ some (V.bool false) → Case ctx ts xs l (split i p q) =
+        λ h. elim (off h) [
+            inl a ↦ inl (rw h (refl, (λ e. grind_qf), λ _. a))
+          | inr f ↦ inr (λ tail.
+                let body = choose_body ctx ts l i false (source_of xs p skip) (source_of xs q skip) h in
+                rw (body ∙ f skip) (simp (fault-bind)))
+        ] in
+    elim (valid i) [
+        inl a ↦ inr (bad a)
+      | inr h ↦ elim h [
+            inl e ↦ inr (absent e)
+          | inr v ↦ elim v.0 as (λ b. l i ≡ some (V.bool b) → Case ctx ts xs l (split i p q)) [
+                true ↦ positive
+              | false ↦ negative_case
+            ] v.1
+        ]
+    ]

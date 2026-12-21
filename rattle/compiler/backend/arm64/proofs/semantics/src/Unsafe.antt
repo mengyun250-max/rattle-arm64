@@ -1,0 +1,75 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from std.Bool use Bool, true, false
+from std.List use List
+from std.Logic use ◌⊎◌, inl, inr
+from std.Option use some
+from std.Path use ◌≡◌
+use RattleLanguage.Syntax as S
+from RattleLanguage.Syntax use Ty, ◌⨾◌, copy
+from RattleDenotation.Context use Context
+from RattleDenotation.Expressions use Locals, read
+from A64.Word use W
+from A64Lower.Homes use Kind
+from A64Semantics.Binary use integer, typed
+from A64Semantics.Order use Test, op
+
+from A64Semantics.Statement use Safe
+from A64Semantics.Statement use source
+from A64Semantics.Line use Line, rr, cmp_rr
+use A64Semantics.Line as N
+from A64Semantics.Line use Word
+from RattleTrees.Proofs.Tree use fault-bind
+from A64Semantics.Domain use Other
+from A64Semantics.Statement use mode
+use A64Semantics.Binary as U
+from A64Semantics.Failure use Reject, Failed, missing, underflow, overflow
+
+pub right : (ctx : Context) (ts : List Ty) (l : Locals) (d a b : ℕ)
+    (op : S.BinaryOp) → Word l a → Other l b →
+    Failed ctx ts l d (S.binary op (S.int S.u64) (copy a) (copy b))
+right ctx ts l d a b op left (inl h) tail = missing ctx ts l d a b op left h tail
+right ctx ts l d a b op left (inr h) tail =
+    rw (left.1, typed ctx true (N.value l a) left.0, h.1) (simp (fault-bind))
+
+pub strict : (ctx : Context) (ts : List Ty) (l : Locals) (d a : ℕ)
+    (arg : S.Operand) (y : ℕ) (precise sub : Bool) →
+    Word l a → read ctx l arg ≡ some (integer true y) →
+    Safe precise true sub (N.value l a) y ⊎
+    Reject ctx ts (λ tail. source precise true sub d a arg ⨾ tail) l
+strict ctx ts l d a arg y false sub left h = inl tt
+strict ctx ts l d a arg y true true left h =
+    let x = N.value l a in
+    let cases : (y ≤ x) ⊎ (x < y) = omega in
+    elim cases [
+        inl pass ↦ inl pass
+      | inr fail ↦ inr (λ tail.
+            rw (left.1, typed ctx true x left.0, h, underflow x y fail) (simp (fault-bind)))
+    ]
+strict ctx ts l d a arg y true false left h =
+    let x = N.value l a in
+    let cases : (x + y < W) ⊎ (W ≤ x + y) = omega in
+    elim cases [
+        inl pass ↦ inl pass
+      | inr fail ↦ inr (λ tail.
+            rw (left.1, typed ctx true x left.0, h, overflow x y fail) (simp (fault-bind)))
+    ]
+
+abbrev pub Status : Context → List Ty → List Kind → Locals → Line → Type 0
+Status ctx ts xs l op = N.ready op l ⊎ Reject ctx ts (N.fragment xs op) l
+
+mod _ (ctx : Context) (ts : List Ty) (xs : List Kind) (l : Locals) (d a b : ℕ) where
+    pub pair_op : (f s : Bool) → Word l a → Word l b ⊎ Other l b →
+        Status ctx ts xs l (rr f s d a b)
+    pair_op f s left (inr bad) =
+        inr (right ctx ts l d a b (U.op s (mode f)) left bad)
+    pair_op f s left (inl r) =
+        elim (strict ctx ts l d a (copy b) (N.value l b) f s left r.1) [
+            inl safe ↦ inl (left, r, safe)
+          | inr h ↦ inr h
+        ]
+
+    pub check_op : (t : Test) → Word l a → Word l b ⊎ Other l b →
+        Status ctx ts xs l (cmp_rr t d a b)
+    check_op t left (inr bad) = inr (right ctx ts l d a b (op t) left bad)
+    check_op t left (inl r) = inl (left, r)

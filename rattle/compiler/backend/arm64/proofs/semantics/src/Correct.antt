@@ -1,0 +1,139 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ
+from native.List use get_elem?
+from std.Bool use true
+from std.List use List
+from std.Logic use ◌≢◌, ◌⊎◌, inl, inr
+from std.Option use some, some-injective
+from std.Path use ap, sym, ◌≡◌, ◌∙◌
+use RattleLanguage.Syntax as S
+from RattleLanguage.Syntax use local_types
+from RattleLanguage.Value use Value
+from RattleDenotation.Context use Context
+from RattleDenotation.Denotation use run_function
+from RattleTrees.Tree use pure
+from A64.Machine use State, Map
+from A64Lower.Spill use plan
+from A64Semantics.Binary use integer
+from std.Option use none
+from A64Semantics.Representation use word
+
+from A64Semantics.Binary use result
+from A64Semantics.Entry use begins
+from A64Semantics.Whole use Returns
+from std.Option use Option
+use native.List as L
+from A64Semantics.VerifyCode use both
+use A64Semantics.VerifyFrame as Frame
+from A64Semantics.OperandsAt use pick_word
+from A64Semantics.OneAt use wide
+from A64Semantics.Plan use source_of, evaluate_plan
+use A64Semantics.PlanSound as Sound
+from A64Semantics.SelectBody use Selected, choose
+from A64Semantics.Selector use slots_of, start_at, size_of, Stack, Arguments, answer, validate,
+    accepts, preserve, live
+from A64Semantics.Ticks use Action
+from RattleTrees.Node use ret
+from RattleTrees.Tree use root
+from RattleTrees.Proofs.Tree use root-node
+from A64Semantics.Entry use prologue
+from A64Semantics.Representation use initial
+use A64Semantics.Domain as Env
+from A64Semantics.Failure use failure, distinct
+from A64Semantics.LineCase use result_valid
+from A64Semantics.ForkCase use AtPoint
+from A64Semantics.PlanCase use classify
+from A64Semantics.Abort use before_return, at_return
+
+-- Eliminate every liveness and arithmetic side condition. Either MIR
+-- reaches an actual Tree.fault, or every operand needed by the simulation
+-- is available at the required type, with no strict overflow.
+pub classify_call : (ctx : Context) (fn : S.Function) (args : List Value)
+    (m : Map) (s : State) (fp : ℕ) (a : Option (Selected fn.body)) →
+    validate fn m s.pc a ≡ true → Stack fn m s fp → Arguments ctx fn args s →
+    (run_function ctx fn args ≡ failure) ⊎ live a (get_elem? args)
+classify_call ctx fn args m s fp none ok stack given = grind_qf
+classify_call ctx fn args m s fp (some plan) ok stack given =
+    let ts = local_types fn in
+    let xs = slots_of fn in
+    let n = size_of fn in
+    let p = plan.0 in
+    let i = plan.1 in
+    let f = source_of xs p in
+    let start = start_at fn s.pc in
+    let a = both (both ok).1 in
+    let b = both a.1 in
+    let c = both b.1 in
+    let ty = some-injective _ _ (pick_word (some fn.result) a.0) in
+    let enter = Frame.automatic m s fp xs (L.length fn.parameters)
+        stack.0 stack.1 stack.2 stack.3 stack.4 stack.5 stack.6 b.0 in
+    let init = prologue m s fp n 8192 xs wide args (rw given.0 enter) given.2 in
+    let l = get_elem? args in
+    let r = evaluate_plan p l in
+    let domain = Env.supplied args s.r given.2 in
+    let eq = init.2 ∙ ap (begins s.pc n 8192 xs) given.0 in
+    let loc : AtPoint m fp n xs start l =
+        (init.0, eq, init.3, initial fp xs wide l init.0.mem init.8) in
+    let path = classify ctx ts m fp n xs start p l c.0 domain loc in
+    elim path [
+        inr bad ↦ inl (before_return ctx fn args f i given.1 (plan.2 xs) bad)
+      | inl ready ↦
+            let process = Sound.realize ctx ts m fp n xs start p l c.0 ready loc.0 loc.1 loc.2 loc.3 in
+            elim (result_valid l p domain i) [
+                inl word ↦ inr (ready, word)
+              | inr bad ↦ inl (at_return ctx fn args f i r given.1 (plan.2 xs) ty process.0 bad)
+            ]
+    ]
+
+abbrev pub Runs : Context → S.Function → List Value → Map → State → Type 0
+Runs ctx fn args m s =
+    let x = answer fn args in
+    Returns ctx fn args (integer true x) x m s
+
+pub dichotomy : (ctx : Context) (fn : S.Function) (args : List Value)
+    (m : Map) (s : State) (fp : ℕ) →
+    accepts fn m s.pc ≡ true → Stack fn m s fp → Arguments ctx fn args s →
+    (run_function ctx fn args ≡ failure) ⊎ Runs ctx fn args m s
+dichotomy ctx fn args m s fp ok stack given =
+    elim (classify_call ctx fn args m s fp (choose fn.body) ok stack given) [
+        inl fails ↦ inl fails
+      | inr live ↦ inr (preserve ctx fn args m s fp ok stack given live)
+    ]
+
+-- The only remaining source-side premise is the original MIR does
+-- not fault. No value, step budget or register contents are prescribed.
+pub correct : (ctx : Context) (fn : S.Function) (args : List Value)
+    (m : Map) (s : State) (fp : ℕ) →
+    accepts fn m s.pc ≡ true → Stack fn m s fp → Arguments ctx fn args s →
+    run_function ctx fn args ≢ failure → Runs ctx fn args m s
+correct ctx fn args m s fp ok stack given safe =
+    elim (dichotomy ctx fn args m s fp ok stack given) [
+        inl bad ↦ absurd (safe bad)
+      | inr result ↦ result
+    ]
+
+pub returned : (ctx : Context) (fn : S.Function) (args : List Value)
+    (m : Map) (s : State) (fp : ℕ) (v : Value) →
+    accepts fn m s.pc ≡ true → Stack fn m s fp → Arguments ctx fn args s →
+    run_function ctx fn args ≡ pure v → Runs ctx fn args m s
+returned ctx fn args m s fp v ok stack given h =
+    correct ctx fn args m s fp ok stack given (λ bad. distinct v (sym bad ∙ h))
+
+pub same_result : (a b : Value) →
+    (let t : Action Value = pure a in t ≡ pure b) → a ≡ b
+same_result a b h =
+    let e = sym (root-node (ret a)) ∙ ap root h ∙ root-node (ret b) in
+    grind_qf
+
+-- A direct semantic-preservation statement for any accepted original
+-- MIR function. The register bits and instruction count are conclusions.
+pub preserves_result : (ctx : Context) (fn : S.Function) (args : List Value)
+    (m : Map) (s : State) (fp : ℕ) (v : Value) →
+    accepts fn m s.pc ≡ true → Stack fn m s fp → Arguments ctx fn args s →
+    run_function ctx fn args ≡ pure v →
+    (x : ℕ) × (v ≡ integer true x) × Returns ctx fn args v x m s
+preserves_result ctx fn args m s fp v ok stack given h =
+    let x = answer fn args in
+    let path = returned ctx fn args m s fp v ok stack given h in
+    let eq = same_result v (integer true x) (sym h ∙ path.5) in
+    (x, eq, rw eq path)

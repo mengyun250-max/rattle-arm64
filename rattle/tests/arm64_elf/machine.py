@@ -534,7 +534,7 @@ def verify_integer(name, elf_path, mir_path, work, report, negative, symbol=None
             raise ValueError("selector needs an ELF symbol and a valid ELF64 header")
         entry, = struct.unpack_from("<Q", elf, 24)
         label, folder = symbol, "selector"
-        scope = "automatic MIR and ELF correspondence under Stack, Arguments and live premises"
+        scope = "automatic MIR and ELF correspondence for all normal MIR returns under Stack and Arguments"
     # Neither user-supplied strings nor symbol names enter the AnTT source.
     candidates = [(i, body) for funcs, _ in crates for i, body in funcs
                   if (i != main if function_id is None else i == function_id)]
@@ -575,6 +575,8 @@ def verify_integer(name, elf_path, mir_path, work, report, negative, symbol=None
     needed = {"exact", "place", "all_inputs"}
     if spec:
         needed.add("start")
+    else:
+        needed.add("dichotomy_at_entry")
     if name in ("branches", "distance"):
         needed.update({"ready", "computed", "unconditionally"})
     result = check_tree(src, {"A64Candidate": needed}, ("nat", "char", "string"))
@@ -646,6 +648,14 @@ SEMANTICS_REQUIRED = {
     "A64Semantics.Select": {"select"},
     "A64Semantics.SelectBody": {"choose"},
     "A64Semantics.Selector": {"accepts", "accepted", "preserve"},
+    "A64Semantics.Domain": {"supplied", "applied"},
+    "A64Semantics.Failure": {"underflow", "overflow", "distinct"},
+    "A64Semantics.Unsafe": {"strict", "pair_op", "check_op"},
+    "A64Semantics.LineCase": {"decide", "result_valid"},
+    "A64Semantics.ForkCase": {"next_arm", "route"},
+    "A64Semantics.PlanCase": {"classify"},
+    "A64Semantics.Abort": {"before_return", "at_return"},
+    "A64Semantics.Correct": {"dichotomy", "correct", "preserves_result"},
     "A64Semantics.Order": {"meaning", "flags"},
 }
 

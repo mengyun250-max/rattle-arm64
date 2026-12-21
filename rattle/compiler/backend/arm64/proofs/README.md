@@ -166,10 +166,13 @@ python3 tests/arm64_elf/machine.py --case selector --symbol arm64_clamp::clamp \
     --elf "$out/clamp" --checked-mir "$out/clamp.mir" --negative --report "$out/clamp.json"
 ```
 
-定理量化满足 `Stack`、`Arguments` 和 `live` 的输入。前两项描述对齐、栈空间和传参。
-`live` 要求实际执行的路径上读取的局部变量已经初始化且类型匹配，严格加减不溢出。
-通用入口单独使用时不保证这些前提可满足。下文的 `minimum` 与 `gap` 还消除了对应的
-输入前提，对两个任意 u64 参数证明返回值。循环另由 `--case loop` 检查。
+[Correct](semantics/src/Correct.antt) 已消除单独提供 `live` 的要求。
+对任何由选择器接受、参数和栈满足调用约定的函数，`dichotomy` 证明原版 MIR 进入故障，
+或 ARM64 经过有限步返回与 MIR 相同的 u64 值。`preserves_result` 直接以
+`run_function ctx fn args ≡ pure v` 为前提，推出寄存器中的位模式和还原的 v。
+[PlanCase](semantics/src/PlanCase.antt) 逐层检查选中的路径，未初始化读取、类型不符、
+严格溢出和下溢由原版故障树排除。这不保证传入非法参数时机器也会中止。
+`minimum` 与 `gap` 另对任意两个 u64 参数证明具体返回值。循环由 `--case loop` 检查。
 
 ## 带度量的循环
 

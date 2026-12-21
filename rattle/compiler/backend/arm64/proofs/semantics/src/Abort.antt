@@ -1,0 +1,53 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ
+from native.List use get_elem?
+from std.Bool use true
+from std.List use List
+from std.Logic use inl, inr
+from std.Path use ◌≡◌, ◌∙◌
+use RattleLanguage.Syntax as S
+from RattleLanguage.Syntax use Body, skip, ◌⨾◌, copy, local_types
+from RattleLanguage.Value use Value
+use RattleLanguage.Value as V
+from RattleDenotation.Context use Context
+from RattleDenotation.Expressions use Locals
+from RattleDenotation.Denotation use run_function, run_body, returning
+from RattleTrees.Tree use pure
+from RattleTrees.Proofs.Tree use pure-bind
+from A64Semantics.Integer use ty
+from A64Semantics.Composition use Fragment
+
+from A64Semantics.Whole use full
+from RattleDenotation.Context use have_types
+from A64Semantics.Plan use flag
+from RattleTrees.Proofs.Tree use fault-bind
+from A64Semantics.Domain use Other
+from A64Semantics.Failure use Reject, failure
+
+pub before_return : (ctx : Context) (fn : S.Function) (args : List Value)
+    (p : Fragment) (i : ℕ) →
+    have_types ctx args fn.parameters ≡ true → fn.body ≡ full p i →
+    Reject ctx (local_types fn) p (get_elem? args) →
+    run_function ctx fn args ≡ failure
+before_return ctx fn args p i given code fails =
+    let bad = fails (S.return (copy i) ⨾ skip) in
+    rw (given, code) (simp (pure-bind, bad, fault-bind))
+
+pub at_return : (ctx : Context) (fn : S.Function) (args : List Value)
+    (p : Fragment) (i : ℕ) (l : Locals) →
+    have_types ctx args fn.parameters ≡ true → fn.body ≡ full p i →
+    fn.result ≡ S.int S.u64 →
+    ((q : Body) → run_body ctx (local_types fn) (p q) (get_elem? args) ≡
+        run_body ctx (local_types fn) q l) →
+    Other l i → run_function ctx fn args ≡ failure
+at_return ctx fn args p i l given code ty body (inl absent) =
+    let h = body (S.return (copy i) ⨾ skip) in
+    let bad : run_body ctx (local_types fn) (S.return (copy i) ⨾ skip) l ≡ failure =
+        rw absent (simp (fault-bind)) in
+    rw (given, code) (simp (pure-bind, h ∙ bad, fault-bind))
+at_return ctx fn args p i l given code ty body (inr flag) =
+    let h = body (S.return (copy i) ⨾ skip) in
+    let bad : run_body ctx (local_types fn) (S.return (copy i) ⨾ skip) l ≡
+            pure (returning (V.bool flag.0)) =
+        rw flag.1 (simp (pure-bind)) in
+    rw (given, code, ty) (simp (pure-bind, h ∙ bad))

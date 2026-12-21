@@ -1,0 +1,78 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, suc, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.Bool use leb
+from native.List use get_elem?
+from std.Bool use true, false
+from std.List use List
+from std.Logic use ◌≢◌, inl, inr
+from std.Option use some
+from std.Path use refl, ap, sym, ◌≡◌, ◌∙◌
+use RattleLanguage.Syntax as S
+from RattleLanguage.Syntax use Ty, Body, ◌⨾◌, copy
+use RattleLanguage.Value as V
+from RattleLanguage.Operators use binary_value
+from RattleDenotation.Context use Context
+from RattleDenotation.Expressions use Locals
+from RattleDenotation.Denotation use run_body
+from RattleTrees.Tree use pure
+from RattleTrees.Proofs.Tree use pure-bind
+from A64.Word use W
+from A64Semantics.Binary use integer, typed
+from A64Semantics.Order use op
+from RattleIntegers.Integer use pos, negsuc
+from std.Option use none
+from A64Semantics.Composition use Fragment
+
+use A64Semantics.Line as N
+from A64Semantics.Line use Word
+from A64Semantics.Ticks use Action
+from RattleTrees.Node use ret, fault
+from RattleTrees.Tree use node, root
+from RattleTrees.Proofs.Tree use root-node, fault-bind
+from A64Semantics.Domain use Other
+from A64Semantics.Integer use minus
+
+abbrev pub Reject : Context → List Ty → Fragment → Locals → Type 0
+Reject ctx ts f l = (tail : Body) → run_body ctx ts (f tail) l ≡ node fault
+
+abbrev pub Failed : Context → List Ty → Locals → ℕ → S.Rvalue → Type 0
+Failed ctx ts l d e = Reject ctx ts (λ tail. S.assign d e ⨾ tail) l
+
+abbrev pub failure : {A : Type 0} → Action A
+failure = node fault
+
+pub distinct : {A : Type 0} (v : A) → failure {A = A} ≢ pure v
+distinct v h =
+    let bad = sym (root-node fault) ∙ ap root h ∙ root-node (ret v) in
+    grind_qf
+
+pub copy_bad : (ctx : Context) (ts : List Ty) (l : Locals) (d a : ℕ) →
+    Other l a → get_elem? ts d ≡ some (S.int S.u64) →
+    Failed ctx ts l d (S.operand (copy a))
+copy_bad ctx ts l d a (inl h) dest tail = rw h (simp (fault-bind))
+copy_bad ctx ts l d a (inr h) dest tail = rw h.1 (simp (pure-bind, dest, fault-bind))
+
+pub bad_left : (ctx : Context) (ts : List Ty) (l : Locals) (d a : ℕ)
+    (op : S.BinaryOp) (arg : S.Operand) → Other l a →
+    Failed ctx ts l d (S.binary op (S.int S.u64) (copy a) arg)
+bad_left ctx ts l d a op arg (inl h) tail = rw h (simp (fault-bind))
+bad_left ctx ts l d a op arg (inr h) tail = rw h.1 (simp (fault-bind))
+
+pub missing : (ctx : Context) (ts : List Ty) (l : Locals) (d a b : ℕ)
+    (op : S.BinaryOp) → Word l a → l b ≡ none →
+    Failed ctx ts l d (S.binary op (S.int S.u64) (copy a) (copy b))
+missing ctx ts l d a b op left right tail =
+    rw (left.1, typed ctx true (N.value l a) left.0, right) (simp (fault-bind))
+
+pub underflow : (x y : ℕ) → x < y →
+    binary_value (S.sub S.strict) (integer true x) (integer true y) ≡ none
+underflow x y h =
+    let lt : leb y x ≡ false = grind_qf in
+    let no_fit : V.fits S.u64 (negsuc (y - suc x)) ≡ false = grind_qf in
+    rw (minus x y, lt, no_fit) refl
+
+pub overflow : (x y : ℕ) → W ≤ x + y →
+    binary_value (S.add S.strict) (integer true x) (integer true y) ≡ none
+overflow x y h =
+    let no_fit : V.fits S.u64 (pos (x + y)) ≡ false = grind_qf in
+    rw no_fit refl
