@@ -18,6 +18,7 @@ from A64Semantics.Order use Test
 from A64Semantics.Operands use next_pc
 use A64Semantics.TestOperation as C
 use A64Semantics.Copy as M
+use A64Semantics.LoadConstant as K
 from RattleIntegers.Integer use pos
 from A64Semantics.Representation use word
 from A64Semantics.Execute use tested
@@ -37,6 +38,7 @@ from A64Semantics.TestAt use comparing, test_at, checked, test_i, immediate_at, 
 -- A certificate item names no registers, code offsets, frame displacements
 -- or result value. They are derived from a MIR operation and its uses.
 pub data Line : Type 0 where
+    literal64 : (dst x : ℕ) → x < W → Line
     copy64 : (dst src : ℕ) → Line
     rr : (precise sub : Bool) (dst a b : ℕ) → Line
     ri : (precise sub : Bool) (dst a x : ℕ) → Line
@@ -56,6 +58,7 @@ abbrev pub Word : Locals → ℕ → Type 0
 Word l i = (value l i < W) × (l i ≡ some (integer true (value l i)))
 
 abbrev pub fragment : List Kind → Line → Fragment
+fragment xs (literal64 d x small) = K.source d x
 fragment xs (copy64 d a) = move (copy_to d a)
 fragment xs (rr f s d a b) = R.math (calculate f s d a b)
 fragment xs (ri f s d a x) = change wide xs (unary f s d a x)
@@ -63,6 +66,7 @@ fragment xs (cmp_rr t d a b) = compare (comparing t d a b) true
 fragment xs (cmp_ri t d a x) = J.testing (test_i t d a x) true
 
 abbrev pub apply : Line → Locals → Locals
+apply (literal64 d x small) l = update l d (integer true x)
 apply (copy64 d a) l = update l d (integer true (value l a))
 apply (rr f s d a b) l = R.updated (calculate f s d a b) l (value l a) (value l b)
 apply (ri f s d a x) l = changed wide (unary f s d a x) l (value l a)
@@ -70,6 +74,7 @@ apply (cmp_rr t d a b) l = tested l (comparing t d a b) (value l a) (value l b)
 apply (cmp_ri t d a x) l = J.saved (test_i t d a x) l (value l a)
 
 abbrev pub ready : Line → Locals → Type 0
+ready (literal64 d x small) l = Unit {0}
 ready (copy64 d a) l = Word l a
 ready (rr f s d a b) l = Word l a × Word l b × Safe f true s (value l a) (value l b)
 ready (ri f s d a x) l = Word l a × Safe f true s (value l a) x
@@ -77,6 +82,7 @@ ready (cmp_rr t d a b) l = Word l a × Word l b
 ready (cmp_ri t d a x) l = Word l a
 
 abbrev pub matches : List Kind → Map → ℕ → List Ty → Line → Bool
+matches xs m pc ts (literal64 d x small) = K.check xs m pc ts d x
 matches xs m pc ts (copy64 d a) = copy_at xs m pc ts d a
 matches xs m pc ts (rr f s d a b) = binary_at xs m pc ts f s d a b
 matches xs m pc ts (ri f s d a x) = unary_at xs m pc ts f s d a x
@@ -84,6 +90,7 @@ matches xs m pc ts (cmp_rr t d a b) = test_at xs m pc ts t d a b
 matches xs m pc ts (cmp_ri t d a x) = immediate_at xs m pc ts t d a x
 
 abbrev pub length : List Kind → Line → ℕ
+length xs (literal64 d x small) = K.length xs d x
 length xs (copy64 d a) = M.length xs (copy_to d a)
 length xs (rr f s d a b) = R.length xs (calculate f s d a b)
 length xs (ri f s d a x) = D.length wide xs (unary f s d a x)
@@ -94,6 +101,8 @@ pub realize : (ctx : Context) (ts : List Ty) (l : Locals) (m : Map)
     (fp n : ℕ) (xs : List Kind) (pc : ℕ) (op : Line) →
     matches xs m pc ts op ≡ true → ready op l →
     Realizes ctx ts (fragment xs op) l (apply op l) m fp n xs pc (next_pc pc (length xs op))
+realize ctx ts l m fp n xs pc (literal64 d x small) ok live =
+    K.realize ctx ts l m fp n xs pc d x small ok
 realize ctx ts l m fp n xs pc (copy64 d a) ok live =
     let h = copied_at xs m pc ts d a ok in
     let x = value l a in

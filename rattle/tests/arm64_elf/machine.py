@@ -20,8 +20,8 @@ import tempfile
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from scalar_proof import (AUTOMATIC, FORWARD, LINKED, TOTAL, Wrapper, bind_input, direct_site,
-                          instance_template)
+from scalar_proof import (AUTOMATIC, FORWARD, LINKED, TOTAL, Wrapper, bind_input,
+                          constant_mutations, direct_site, instance_template)
 
 PROJECT = Path("compiler/backend/arm64/proofs")
 
@@ -710,6 +710,17 @@ def verify_integer(name, elf_path, mir_path, work, report, negative, symbol=None
                 if broken != ["layout"]:
                     raise ValueError(f"unexpected failure at caller word {index}: {broken}")
                 result["negative"][key] = broken
+        if name in AUTOMATIC:
+            # Probe each form used for u64 assignments to X6. Mutate an
+            # immediate bit, preserving the destination and opcode.
+            for kind, index, bit in constant_mutations(data):
+                changed = data.copy()
+                changed[index] ^= bit
+                bind(changed, payload)
+                failure = expect_mismatch(src, "A64Candidate")
+                if failure != ["place"]:
+                    raise ValueError(f"unexpected rejection for {kind} at word {index}: {failure}")
+                result["negative"][f"elf_{kind}_{index}"] = failure
         if name in ("control", *LINKED):
             # B with a negative imm26. Redirect every back edge in turn
             # by one instruction, leaving the other edges untouched.
@@ -762,10 +773,12 @@ SEMANTICS_REQUIRED = {
     "A64Semantics.OneAt": {"copied_at", "one"},
     "A64Semantics.TestAt": {"checked", "immediate_ok"},
     "A64Semantics.RouteAt": {"direct", "forked", "forward_arm"},
+    "A64Semantics.MaskSearch": {"candidate", "select", "checked"},
+    "A64Semantics.LoadConstant": {"issue", "check", "realize"},
     "A64Semantics.Line": {"realize"},
     "A64Semantics.Plan": {"verify", "Ready"},
     "A64Semantics.PlanSound": {"realize"},
-    "A64Semantics.Select": {"select"},
+    "A64Semantics.Select": {"literal", "select"},
     "A64Semantics.SelectBody": {"choose"},
     "A64Semantics.Selector": {"accepts", "accepted", "preserve"},
     "A64Semantics.Domain": {"supplied", "applied"},

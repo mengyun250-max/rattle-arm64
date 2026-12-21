@@ -21,7 +21,7 @@ from A64Semantics.Binary use bounded
 from A64Semantics.Entry use Supplied
 from std.Option use Option
 from A64Semantics.OneAt use wide, field
-from A64Semantics.Line use Line, copy64, rr, ri, cmp_rr, cmp_ri
+from A64Semantics.Line use Line, literal64, copy64, rr, ri, cmp_rr, cmp_ri
 use A64Semantics.Line as N
 from A64Semantics.Line use Word
 
@@ -78,6 +78,7 @@ store_flag l i b valid j =
     ]
 
 pub applied : (l : Locals) (line : Line) → Valid l → Valid (N.apply line l)
+applied l (literal64 d x small) h = store_word l d x h small
 applied l (copy64 d a) h = store_word l d (N.value l a) h (bound l a h)
 applied l (rr f s d a b) h =
     store_word l d _ h (bounded true s (N.value l a) (N.value l b))

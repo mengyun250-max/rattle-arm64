@@ -1,0 +1,45 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Pick a canonical field from the constant alone. The candidate never
+-- contributes a proof until the architecture's decoder validates it.
+from A64.LogicalMask use field, valid, value
+from A64.Materialize use Mask, absent
+from A64Semantics.VerifyCode use both
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.Path use refl, ◌≡◌
+
+abbrev cycle : ℕ → ℕ → Bool
+cycle x e = eqb (x / 2 ^ e + (x % 2 ^ e) * 2 ^ (64 - e)) x
+
+abbrev period : ℕ → ℕ
+period x =
+    cond (cycle x 2) 2
+      (cond (cycle x 4) 4 (cond (cycle x 8) 8 (cond (cycle x 16) 16 (cond (cycle x 32) 32 64))))
+
+abbrev ones : ℕ → ℕ → ℕ
+ones zero x = 0
+ones (suc k) x = x % 2 + ones k (x / 2)
+
+abbrev trailing : ℕ → ℕ → ℕ → ℕ
+trailing zero x bit = 0
+trailing (suc k) x bit = cond (eqb (x % 2) bit) (suc (trailing k (x / 2) bit)) 0
+
+abbrev pub candidate : ℕ → ℕ
+candidate x =
+    let e = period x in
+    let n = ones e x in
+    let bit = x % 2 in let t = trailing e x bit in field e n (cond (eqb bit 0) (e - t) (n - t))
+
+abbrev accepts : ℕ → ℕ → Bool
+accepts x f = valid f && eqb (value f) x
+
+abbrev pub select : ℕ → ℕ
+select x = let f = candidate x in cond (accepts x f) f 8192
+
+pub checked : (x : ℕ) → Mask (select x) x
+checked x = test (candidate x) (accepts x (candidate x)) refl
+  where
+    test : (f : ℕ) (b : Bool) → accepts x f ≡ b → Mask (cond b f 8192) x
+    test f false h = absent x
+    test f true h = λ _. let a = both h in (a.0, grind_qf a.1)

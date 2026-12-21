@@ -1,0 +1,94 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Machine use Map, State
+from A64.Materialize use emit, materialize
+from A64.MovePlan use Code, count
+from A64.Word use W
+from A64Lower.Homes use Kind
+from A64Lower.Slots use store
+from A64Lower.Spill use In
+from A64Semantics.Binary use integer, typed
+from A64Semantics.Composition use Fragment, Realizes
+from A64Semantics.Cycle use Goes
+from A64Semantics.MaskSearch use checked, select
+from A64Semantics.Operands use next_pc
+from A64Semantics.OperandsAt use is_word, pick_word, save_at, saving
+from A64Semantics.Representation use word
+from A64Semantics.Segment use written
+from A64Semantics.Simulation use add_steps
+from A64Semantics.Statement use literal
+from A64Semantics.Trail use Path, linear
+from A64Semantics.VerifyCode use both, code_at, placed_at
+from A64Semantics.WordSlot use Writable, commit, write_word
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌
+from RattleDenotation.Context use Context
+from RattleDenotation.Expressions use Locals, update
+use RattleLanguage.Syntax as S
+from RattleLanguage.Syntax use Ty, ◌⨾◌
+from RattleTrees.Proofs.Tree use pure-bind
+from native.List use get_elem?
+from std.Bool use Bool, true, ◌&&◌
+from std.List use List
+from std.Logic use ◌≢◌
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub code : ℕ → ℕ → Code
+code d x = emit d x (select x)
+
+-- The destination may also be a parameter register. Every other
+-- register, all memory and the active frame survive the materialization.
+pub issue : (m : Map) (s : State) (fp n : ℕ) (xs : List Kind) (d x : ℕ)
+    → In m s fp n xs
+    → Writable d
+    → x < W
+    → code_at m s.pc (code d x) ≡ true
+    → (t : State) × Goes m s t fp n xs (count (code d x))
+      × (t.mem ≡ s.mem)
+      × (t.r d ≡ x)
+      × ((q : ℕ) → q ≢ d → t.r q ≡ s.r q)
+issue m s fp n xs d x frame dest bound ok =
+    let a =
+      materialize d x (select x) dest.0 bound (checked x) m s (placed_at m s.pc (code d x) ok) in
+    let keep = a.7 in
+    let post : In m a.0 fp n xs =
+      (frame.0, keep 29 (λ h. dest.1 (sym h)) ∙ frame.1, a.4 ∙ frame.2) in
+    (a.0, (a.1, a.3, post, (keep 18 λ h. dest.4 (sym h), keep 27 λ h. dest.2 (sym h),
+        keep 30 λ h. dest.3 (sym h))),
+      a.5, a.2, keep)
+
+abbrev pub source : ℕ → ℕ → Fragment
+source d x tail = S.assign d (S.operand (S.constant (S.int S.u64) x)) ⨾ tail
+
+abbrev pub length : List Kind → ℕ → ℕ → ℕ
+length xs d x = count (code 6 x) + count (write_word xs d 8192)
+
+abbrev pub check : List Kind → Map → ℕ → List Ty → ℕ → ℕ → Bool
+check xs m pc ts d x =
+    let p = code 6 x in
+    is_word (get_elem? ts d) && (code_at m pc p && save_at xs m (next_pc pc (count p)) d)
+
+pub realize :
+    (ctx : Context) (ts : List Ty) (l : Locals) (m : Map) (fp n : ℕ) (xs : List Kind) (pc d x : ℕ)
+    → x < W
+    → check xs m pc ts d x ≡ true
+    → Realizes ctx ts
+        (source d x)
+        l
+        (update l d (integer true x))
+        m fp n xs pc
+        (next_pc pc (length xs d x))
+realize ctx ts l m fp n xs pc d x small ok s start st rel =
+    let a = both ok in
+    let b = both a.1 in
+    let dst = pick_word (get_elem? ts d) a.0 in
+    let r = issue m s fp n xs 6 x st omega small (rw start b.0) in
+    let k = count (code 6 x) in
+    let at = saving xs m (next_pc pc k) d b.1 in
+    let h = commit m r.0 fp n xs d 8192 r.1.2 at.0 (rw (r.1.1, start) at.1) in
+    let run = add_steps m s r.0 h.0 fp n xs k (count (write_word xs d 8192)) r.1 h.1 in
+    let mem : h.0.mem ≡ store s.mem fp xs d 0 x = h.2 ∙ (rw (r.2, r.3) refl) in
+    let path = linear m s h.0 fp n xs (length xs d x) _ run mem in
+    let end = next_pc pc (length xs d x) in
+    (λ tail. rw (literal ctx l true x small) (simp (pure-bind, dst, typed ctx true x small)), (h.0,
+      written m s h.0 fp n xs end l d (integer true x) x st rel at.0.0 (word true x small) (
+        subst (λ z. Path m s h.0 fp n xs (next_pc z (length xs d x)) (store s.mem fp xs d 0 x))
+          start path)))

@@ -17,7 +17,7 @@ from A64Semantics.Statement use literal
 from A64Lower.ArithImm use amount
 from A64Semantics.Immediate use immediate, immediate_fits
 from A64Semantics.OneAt use copied_at, field, one
-from A64Semantics.Line use Line, copy64, rr, ri, cmp_rr, cmp_ri
+from A64Semantics.Line use Line, literal64, copy64, rr, ri, cmp_rr, cmp_ri
 use A64Semantics.Line as N
 from A64Semantics.Plan use Plan, stop, single, append, split, flag, evaluate_plan
 use A64Semantics.Domain as Env
@@ -30,6 +30,7 @@ from A64Semantics.Unsafe use Status, pair_op, check_op, strict
 pub decide : (ctx : Context) (ts : List Ty) (xs : List Kind) (l : Locals)
     (m : Map) (pc : ℕ) (line : Line) →
     N.matches xs m pc ts line ≡ true → Valid l → Status ctx ts xs l line
+decide ctx ts xs l m pc (literal64 d x small) h v = inl tt
 decide ctx ts xs l m pc (copy64 d a) h v =
     let t = (copied_at xs m pc ts d a h).2 in
     elim (v a) [

@@ -55,6 +55,19 @@ def direct_site(elf, symbols, dest, span, requested):
     return found.pop()
 
 
+def constant_mutations(code):
+    # Probe at most one word of each kind to bound the number of full
+    # negative checks even on functions with many literal assignments.
+    first = {}
+    for index, word in enumerate(code):
+        kind = {0xd2800006: "movz", 0x92800006: "movn", 0xf2800006: "movk"}.get(word & 0xff80001f)
+        if kind:
+            first.setdefault(kind, (index, 1 << 5))
+        elif word & 0xff8003ff == 0xb20003e6:
+            first.setdefault("orr_mask", (index, 1 << 10))
+    return [(kind, i, bit) for kind, (i, bit) in first.items()]
+
+
 def instance_template(src, name, folder):
     def read(file):
         return (BASE / file).read_text(encoding="utf-8")

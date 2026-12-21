@@ -145,12 +145,21 @@ python3 tests/arm64_elf/machine.py --case distance --elf "$out/gap" \
 ## 从函数字节自动选择指令
 
 [SelectBody](semantics/src/SelectBody.antt) 直接递归读取原版 MIR 的 `Statement` 和 `Body`。
-每个成功选择携带还原原语句的等式。操作包含 u64 局部复制、严格或回绕加减、比较、任意长度序列、
+每个成功选择携带还原原语句的等式。操作包含 u64 常量赋值、局部复制、严格或回绕加减、比较、任意长度序列、
 嵌套条件和最后的按局部变量返回。加减的右操作数可以是另一个寄存器或可编码的非负立即数。
 [PlanSound](semantics/src/PlanSound.antt) 组合选择结果。[Selector](semantics/src/Selector.antt)
 从函数类型推导每个栈槽和栈帧总大小，检查两侧分支、落栈、调用约定和实际返回序列。
 [Direct](semantics/src/Direct.antt) 证明直接布局中两处不同有效局部变量的字节不会相互覆盖，
 检查地址的读写权限。依赖动态表和间接存储的类型要用其他证明。
+
+[LoadConstant](semantics/src/LoadConstant.antt) 将 MIR 的 u64 常量赋值关联到 X6 和目标栈槽。
+[MaskSearch](semantics/src/MaskSearch.antt) 从常量推导重复周期、置位数和旋转量，
+再用 [LogicalMask](src/LogicalMask.antt) 解码核对候选字段。若不能还原给定值，使用宽立即数序列。
+[Materialize](src/Materialize.antt) 证明 MOVZ、MOVN、MOVK 组合或 ORR 都产生目标值。
+检查器同时要求指令字与构造结果完全一致，不依赖搜索算法的完备性。
+[tag](../../../../tests/arm64_elf/tag/src/main.rt) 的四个分支分别覆盖零、全一、周期掩码和四个半字。
+替换下例中的 `selector` 目录为 `tag`，将 `clamp` 替换为 `tag`，保留 `--case selector`，
+即可检查每种编码并分别篡改立即数字段。
 
 在完成源码合约和 `verdict --mir` 后，可对其他函数使用同一个入口。
 `--symbol` 为 ELF 中定义的函数全名。存在多个非 main 函数时另给 `--function-id` 选择对应的 MIR 项。

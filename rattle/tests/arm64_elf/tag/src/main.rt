@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: Apache-2.0
+#![total]
+
+pub fn tag(x: u64) -> u64
+    ensures {
+        result ≡ cond (ltb x 2)
+        (cond (ltb x 1) 0 18446744073709551615)
+        (cond (ltb x 3) 71777214294589695 1311768467463790320)
+    }
+{
+    if x < 2 {
+        if x < 1 { 0 } else { 0xffffffffffffffff }
+    } else {
+        if x < 3 { 0x00ff00ff00ff00ff } else { 0x123456789abcdef0 }
+    }
+}
+
+fn main() -> u8
+    ensures { result ≡ 7 }
+{
+    if tag(2) == 0x00ff00ff00ff00ff { 7 } else { 1 }
+}

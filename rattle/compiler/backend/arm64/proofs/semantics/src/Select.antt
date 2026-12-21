@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: Apache-2.0
 from Prim.Native.Nat use ℕ
-from native.Bool use eqb
+from native.Bool use eqb, ltb
+from A64.Word use W
 from std.Bool use Bool, true, false
 from std.List use List
 from std.Option use some
@@ -16,7 +17,7 @@ from A64Semantics.Statement use source
 from std.Option use Option
 from A64Semantics.Order use Above as Greater
 from A64Semantics.OneAt use field
-from A64Semantics.Line use copy64, rr, ri, cmp_rr, cmp_ri
+from A64Semantics.Line use literal64, copy64, rr, ri, cmp_rr, cmp_ri
 from A64Semantics.Plan use Plan, single, source_of
 
 -- Run the selector on Rattle's own syntax. No unrecognized instruction
@@ -38,7 +39,13 @@ imm f sub d a x (some ok) =
     some (single (ri f sub d a x), λ xs tail.
         ap (λ k. source f true sub d a (S.constant (S.int S.u64) k) ⨾ tail) h)
 
+abbrev pub literal : (d x : ℕ) → Option (ltb x W ≡ true) →
+    Option (Chosen (S.assign d (S.operand (S.constant (S.int S.u64) x))))
+literal d x none = none
+literal d x (some ok) = some (single (literal64 d x (grind_qf ok)), λ xs tail. refl)
+
 abbrev pub select : (s : S.Statement) → Option (Chosen s)
+select (S.assign d (S.operand (S.constant (S.int S.u64) x))) = literal d x (prove (ltb x W))
 select (S.assign d (S.operand (copy a))) = some (single (copy64 d a), λ xs tail. refl)
 select (S.assign d (S.binary (S.add S.strict) (S.int S.u64) (copy a) (copy b))) =
     some (single (rr true false d a b), λ xs tail. refl)
