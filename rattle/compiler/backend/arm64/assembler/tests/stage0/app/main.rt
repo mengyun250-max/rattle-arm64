@@ -195,7 +195,62 @@ fn joining() -> bool {
     short.bytes().len() == joined.bytes().len() && one.bytes().len() == 4 && Instruction::WRITES_A64
 }
 
+// Local forwarding must not change the old encoder or cross a boundary.
+fn forwarding() -> bool {
+    let word = Address { base: Register::Rbp, offset: -8 };
+    let other = Address { base: Register::Rdi, offset: 0 };
+    let put = Instruction::Store(Width::Bits64, word, Register::Rax);
+    let take = Instruction::Mov(Register::Rax, Source::Mem(word));
+    let mut plain = Assembler::new();
+    plain.emit(put);
+    plain.emit(take);
+    let original = plain.finish_short();
+    if original.bytes().len() != 8 { return false; }
+    let load = word_at(original.bytes(), 4);
+
+    let mut a = Assembler::new();
+    a.unproved_body();
+    a.emit(put);
+    a.emit(take);
+    a.emit(Instruction::Load(Register::Rdi, Width::Bits64, word));
+    let reduced = a.finish_short();
+    // str x6, [fp, #-8] followed by mov x0, x6. No second load.
+    if reduced.bytes().len() != 8 || word_at(reduced.bytes(), 4) != 0xaa0603e0 {
+        return false;
+    }
+    a.clear();
+    a.emit(put);
+    a.emit(take);
+    if a.finish_short().bytes().len() != 8 { return false; }
+    a.clear();
+    a.unproved_body();
+    a.emit(put);
+    a.emit(Instruction::Store(Width::Bits8, word, Register::Rdx));
+    a.emit(take);
+    a.emit(Instruction::Store(Width::Bits64, other, Register::Rsi));
+    a.emit(take);
+    let here = a.label_here();
+    a.emit(take);
+    a.refer(RelativeOp::Call, symbol(1));
+    a.emit(take);
+    a.jump(RelativeOp::Jump, here);
+    a.emit(take);
+    let done = a.new_label();
+    a.bind(done);
+    a.emit(take);
+    a.emit(Instruction::Mov(Register::Rax, Source::Imm(3)));
+    a.emit(take);
+    let checked = a.finish_short();
+    let bytes = checked.bytes();
+    if bytes.len() != 52 { return false; }
+    for offset in [8,16,20,28,36,40,48] {
+        if word_at(bytes, offset) != load { return false; }
+    }
+    true
+}
+
 fn main() -> u8 {
+    if !forwarding() { return 3; }
     if !plan_matches() {
         return 1;
     }

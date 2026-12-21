@@ -106,6 +106,11 @@ impl Assembler {
         }
     }
 
+    /// Architecture hook. x86 does not change how raw functions are emitted.
+    pub fn unproved_body(&mut self)
+        ensures { self.new ≡ self.old }
+    {}
+
     #[inline(always)]
     pub fn emit(&mut self, instruction: Instruction)
         ensures appends { Appends self.old self.new (Is instruction) }

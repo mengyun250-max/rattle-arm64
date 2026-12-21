@@ -74,6 +74,7 @@ struct Fixup {
 pub struct Assembler {
     bytes: Vec<u8>,
     flags: Flags,
+    window: crate::window::Window,
     relocations: Vec<Relocation<Symbol>>,
     fixups: Vec<Fixup>,
     labels: Vec<Option<u32>>,
@@ -87,6 +88,7 @@ impl Assembler {
         Assembler {
             bytes: Vec::with_capacity(1024),
             flags: Flags::Unknown,
+            window: crate::window::Window::new(),
             relocations: Vec::with_capacity(16),
             fixups: Vec::with_capacity(16),
             labels: Vec::with_capacity(16),
@@ -94,15 +96,22 @@ impl Assembler {
         }
     }
 
+    pub fn unproved_body(&mut self) {
+        self.window.start();
+    }
+
     #[inline(always)]
     pub fn emit(&mut self, instruction: Instruction) {
-        encode::encode(&mut self.bytes, &mut self.flags, instruction);
+        if let Some(next) = self.window.reduce(instruction) {
+            encode::encode(&mut self.bytes, &mut self.flags, next);
+        }
     }
 
     /// Emits an instruction that refers to a symbol: `b` or `bl` with a Branch26; a conditional jump
     /// as `b.!c +8; b`, since a b.cond to another item may need a stub; an address as `adrp; add` with
     /// an AdrpAdd. A call, or a jump that is taken, may overwrite x16, which a stub uses.
     pub fn refer(&mut self, op: RelativeOp, symbol: Symbol) {
+        self.window.barrier();
         match op {
             RelativeOp::Jump => self.branch_to(false, symbol),
             RelativeOp::Call => {
@@ -126,6 +135,7 @@ impl Assembler {
 
     /// Emits an instruction that refers to a label.
     pub fn jump(&mut self, op: RelativeOp, label: Label) {
+        self.window.barrier();
         match op {
             RelativeOp::Jump => self.branch_to_label(false, label),
             RelativeOp::Call => {
@@ -153,6 +163,7 @@ impl Assembler {
 
     /// A new label before the next instruction, for jumps back to it.
     pub fn label_here(&mut self) -> Label {
+        self.window.barrier();
         let index = self.labels.len();
         self.labels.push(Some(nearest_offset(self.bytes.len())));
         self.flags = Flags::Unknown;
@@ -165,12 +176,14 @@ impl Assembler {
     }
 
     fn place(&mut self, label: Label) {
+        self.window.barrier();
         self.labels[label.index] = Some(nearest_offset(self.bytes.len()));
         self.flags = Flags::Unknown;
     }
 
     /// Empties it, and keeps its buffers.
     pub fn clear(&mut self) {
+        self.window.stop();
         self.bytes.clear();
         self.flags = Flags::Unknown;
         self.relocations.clear();
@@ -209,6 +222,7 @@ impl Assembler {
 
     /// Appends finished code. Its relocations move with it, and nothing is known of the flags after it.
     pub fn append(&mut self, code: &Code) {
+        self.window.barrier();
         let start = self.bytes.len();
         self.bytes.extend_from_slice(code.bytes());
 

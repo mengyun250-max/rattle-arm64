@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: Apache-2.0
+//! A single-owner output buffer. Only the used prefix is published.
+//! The kernel owns the descriptor. As with print!, a write error panics.
+
+use crate::intrinsics;
+use crate::io::{self, Write};
+use core::operations;
+
+const SIZE: usize = 65536;
+// Three signs, three strings of up to 56 characters, a two-byte
+// prefix, three separators and up to 23 bytes of scratch = 199 bytes.
+const ROOM: usize = 208;
+
+#[system_call = "__numeric_record"]
+unsafe fn encode(target: *mut u8, tag: u32, a: u64, b: u64, c: u64, d: u64) -> isize;
+
+/// Tagged, space-separated numeric records for a single writer to stdout.
+/// Finish before writing elsewhere to the same descriptor. No global scratch
+/// space, heap allocator, or address into a Vec is retained.
+/// Use flush before handing over the descriptor or to observe errors.
+/// Dropping the writer tries to send remaining output and ignores errors.
+pub struct StdoutRecords {
+    start: *mut u8,
+    used: usize,
+}
+
+impl StdoutRecords {
+    pub fn new() -> Self {
+        let start = unsafe { operations::map_pages(SIZE) };
+        if intrinsics::addr(start) == 0 {
+            panic!("cannot allocate numeric output buffer");
+        }
+        StdoutRecords { start, used: 0 }
+    }
+
+    #[partial]
+    #[unconfined]
+    fn send(&mut self) -> bool {
+        let count = self.used;
+        self.used = 0;
+        let mut sent = 0;
+        while sent < count {
+            let at = intrinsics::with_addr(self.start, intrinsics::addr(self.start) + sent);
+            let n = unsafe { intrinsics::write(1, at, count - sent) };
+            if n > 0 {
+                sent += n as usize;
+            } else if n != -4 {
+                // Short writes continue at the next byte. Only EINTR retries a failure.
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Publish all pending bytes. Panics on a failed or zero-length write.
+    #[partial]
+    #[unconfined]
+    pub fn flush(&mut self) {
+        if !self.send() { panic!("cannot write numeric output"); }
+    }
+
+    #[partial]
+    #[unconfined]
+    pub fn bytes(&mut self, bytes: &[u8]) {
+        let n = bytes.len();
+        if n > SIZE - self.used {
+            self.flush();
+            if n > SIZE {
+                io::stdout().write_all(bytes).unwrap();
+                return;
+            }
+        }
+        let at = intrinsics::with_addr(self.start, intrinsics::addr(self.start) + self.used);
+        unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), at, n); }
+        self.used += n;
+    }
+
+    // Two prefix bytes, one separator, and a selector. The helper writes
+    // directly into fresh room. A zero result commits no bytes.
+    #[partial]
+    #[unconfined]
+    fn line(&mut self, tag: u32, a: u64, b: u64, c: u64, d: u64) -> bool {
+        if self.used > SIZE - ROOM { self.flush(); }
+        let at = intrinsics::with_addr(self.start, intrinsics::addr(self.start) + self.used);
+        let n = unsafe { encode(at, tag, a, b, c, d) };
+        if n <= 0 || n > ROOM as isize { return false; }
+        self.used += n as usize;
+        true
+    }
+
+    /// A leading byte, a space, three ordinary Display values and a newline.
+    #[partial]
+    #[unconfined]
+    pub fn floats(&mut self, key: u8, x: f64, y: f64, z: f64) {
+        let a: u64 = unsafe { intrinsics::retype(x) };
+        let b: u64 = unsafe { intrinsics::retype(y) };
+        let c: u64 = unsafe { intrinsics::retype(z) };
+        if !self.line(0x00202000 | key as u32, a, b, c, 0) {
+            self.flush();
+            let mut out = io::stdout();
+            out.write_all(&[key, b' ']).unwrap();
+            crate::writeln!(out, "{} {} {}", x, y, z).unwrap();
+        }
+    }
+
+    #[partial]
+    #[unconfined]
+    pub fn three(&mut self, key: u8, a: usize, b: usize, c: usize) {
+        if !self.line(0x01202000 | key as u32, a as u64, b as u64, c as u64, 0) {
+            panic!("unsigned record exceeds buffer bound");
+        }
+    }
+
+    #[partial]
+    #[unconfined]
+    pub fn four(&mut self, key: u8, a: usize, b: usize, c: usize, d: usize) {
+        if !self.line(0x02202000 | key as u32, a as u64, b as u64, c as u64, d as u64) {
+            panic!("unsigned record exceeds buffer bound");
+        }
+    }
+}
+
+impl Drop for StdoutRecords {
+    #[partial]
+    fn drop(&mut self) {
+        if self.used != 0 { let _ = self.send(); }
+        unsafe { operations::unmap_pages(self.start, SIZE); }
+    }
+}

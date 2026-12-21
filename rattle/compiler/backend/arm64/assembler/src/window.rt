@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Local forwarding for raw baseline code. A negative, aligned FP offset
+//! names an eight-byte word in this function's frame. Each entry says
+//! which word a register still equals, never that a store may be dropped.
+//! Forget the whole set on aliasing stores, atomics and control transfers.
+//! Never borrow an ABI scratch register or change the condition flags.
+
+use crate::instruction::{Address, AluOp, Instruction, Register, Source, Width};
+use crate::instruction::Instruction::*;
+use crate::instruction::Register::{Rbp, Rsp};
+
+#[derive(Drop)]
+pub(crate) struct Window {
+    active: bool,
+    valid: u32,
+    offsets: [i32; 16],
+}
+
+const REGISTERS: [Register; 16] = [
+    Register::Rax, Register::Rcx, Register::Rdx, Register::Rbx,
+    Rsp, Rbp, Register::Rsi, Register::Rdi,
+    Register::R8, Register::R9, Register::R10, Register::R11,
+    Register::R12, Register::R13, Register::R14, Register::R15,
+];
+
+fn home(at: Address) -> bool {
+    matches!(at.base, Rbp) && at.offset < 0 && at.offset & 7 == 0
+}
+
+impl Window {
+    pub(crate) fn new() -> Self {
+        Window { active: false, valid: 0, offsets: [0; 16] }
+    }
+
+    pub(crate) fn start(&mut self) {
+        self.active = true;
+        self.valid = 0;
+    }
+
+    pub(crate) fn stop(&mut self) {
+        self.active = false;
+        self.valid = 0;
+    }
+
+    pub(crate) fn barrier(&mut self) {
+        self.valid = 0;
+    }
+
+    fn forget(&mut self, r: Register) {
+        if matches!(r, Rbp | Rsp) {
+            self.barrier();
+        } else {
+            self.valid &= !(1u32 << (r as u32));
+        }
+    }
+
+    fn remember(&mut self, r: Register, offset: i32) {
+        if !matches!(r, Rbp | Rsp) {
+            self.offsets[r as usize] = offset;
+            self.valid |= 1u32 << (r as u32);
+        }
+    }
+
+    fn overwrite(&mut self, at: Address, r: Register) {
+        let mut mask = self.valid;
+        while mask != 0 {
+            let i = mask.trailing_zeros();
+            if self.offsets[i as usize] == at.offset {
+                self.valid &= !(1u32 << i);
+            }
+            mask &= mask - 1;
+        }
+        self.remember(r, at.offset);
+    }
+
+    fn source(&self, offset: i32) -> Option<Register> {
+        let mut mask = self.valid;
+        while mask != 0 {
+            let i = mask.trailing_zeros() as usize;
+            if self.offsets[i] == offset {
+                return Some(REGISTERS[i]);
+            }
+            mask &= mask - 1;
+        }
+        None
+    }
+
+    pub(crate) fn reduce(&mut self, ins: Instruction) -> Option<Instruction> {
+        if !self.active { return Some(ins); }
+        match ins {
+            Mov(dst, Source::Mem(at)) | Load(dst, Width::Bits64, at)
+                if home(at) && !matches!(dst, Rbp | Rsp) =>
+            {
+                let found = self.source(at.offset);
+                self.remember(dst, at.offset);
+                if let Some(src) = found {
+                    if src as u32 == dst as u32 { return None; }
+                    return Some(Mov(dst, Source::Reg(src)));
+                }
+            }
+            Store(Width::Bits64, at, src) if home(at) => self.overwrite(at, src),
+            Mov(dst, Source::Reg(src)) => {
+                if src as u32 == dst as u32 { return None; }
+                self.forget(dst);
+                if self.valid & (1u32 << (src as u32)) != 0 {
+                    self.remember(dst, self.offsets[src as usize]);
+                }
+            }
+            Lea(dst, at) if at.offset == 0 => {
+                if dst as u32 == at.base as u32 { return None; }
+                self.forget(dst);
+                return Some(Mov(dst, Source::Reg(at.base)));
+            }
+            Alu(AluOp::Cmp, _, _) | ToXmm(_, _) | Float(..) | Ucomis(..)
+            | FloatToFloat(..) | IntToFloat(..) | MulAdd(..) => (),
+            Mov(dst, _) | MovAbs(dst, _) | Lea(dst, _) | Load(dst, _, _)
+            | ZeroExtend(dst, _) | SignExtend(dst, _) | Alu(_, dst, _)
+            | Imul(dst, _) | FromXmm(_, dst, _) | FloatToInt(_, dst, _)
+            | Shift(_, dst) | ShiftImm(_, dst, _) | Rorx(dst, _)
+            | Set(_, dst) | Cmov(_, dst, _) | Bits(_, dst, _) => self.forget(dst),
+            _ => self.barrier(),
+        }
+        Some(ins)
+    }
+}

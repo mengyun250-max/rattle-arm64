@@ -1,4 +1,4 @@
-# Rattle ARM64 ELF 移植与 0.19.2 机器码证明
+# Rattle ARM64 ELF 移植、机器码证明与 0.20.0 运行库
 
 这是一个独立维护的移植版本。起点为 [Anthropic Rattle 3237c149](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56)，
 A64 指令编码、汇编器和构建调度参考了 [punnerud/rattle 的 arm64-macos 分支 cb2ebf0f](https://github.com/punnerud/rattle/tree/cb2ebf0f7f3bf5e59cddfd7fcca5cf2bfb5372b7)。
@@ -104,6 +104,39 @@ ABI 依据包括 [Arm ELF 规范](https://github.com/ARM-software/abi-aa/blob/ma
 [Android ABI 文档](https://developer.android.com/ndk/guides/abis)、
 [Android 页大小说明](https://developer.android.com/guide/practices/page-sizes)
 和 [Linux 系统调用编号表](https://github.com/torvalds/linux/blob/master/scripts/syscall.tbl)。
+
+## 0.20.0 的 ARM64 输出优化
+
+这版为 ARM64 的未证明构建提供两项独立优化。
+
+- 基线后端在同一段直线代码里跟踪寄存器和栈帧内对齐的 64 位局部变量。遇到标签、调用、控制流转移、可能有别名的写入或原子操作时放弃复用。所有内存写入仍然保留。普通汇编器实例和请求 `proved_only` 的函数不启用这项变换。
+- ARM64 Linux 和 Android 上的 [StdoutRecords](../library/std/src/io/records/arm64.rt) 适用于独占标准输出的数值流。它将带前缀的一组三个双精度数或三、四个无符号整数写入 64 KiB 缓冲区。每个写入器拥有独立内存。完成时调用 `flush()`，以便发现写入错误。调用者应在写入器存活期间避免混用其他标准输出接口。
+
+```rust
+#![dialect(Rust)]
+use std::io::records::StdoutRecords;
+
+fn main() {
+    let mut out = StdoutRecords::new();
+    out.bytes(b"group coordinates\n");
+    out.floats(b'p', 1.25, -2.5, 0.0);
+    out.three(b't', 1, 2, 3);
+    out.four(b'q', 4, 5, 6, 7);
+    out.flush();
+}
+```
+
+普通 `writeln!` 仍走原有格式化代码。要使用整行转换，应用需要调用这个显式接口。转换的 [freestanding C 实现](../compiler/backend/runtime/arm64_linux/numeric.c) 采用与 `core::str::print_float` 相同的舍入区间，使用整数乘法和移位。特殊值、十进制位数超出快速路径范围的值和需要额外一位的窄区间会交给标准格式化器。此时整行重新格式化，未提交的字节不会写出。
+
+运行库通过现有的系统调用适配机制引用内部函数 `__numeric_record`，它没有 Linux 系统调用号。只在引用时链接本地 ARM64 指令和相对常量表。使用 SDK 编译时无需 C 编译器。重建适配器需要 Python 3 及 Zig 0.14.1 提供的 Clang，生成器拒绝不支持的重定位与 x18 寄存器使用。以下命令在仓库的 `rattle` 目录运行。
+
+```bash
+python3 compiler/backend/runtime/arm64_linux/embed_numeric.py \
+    --cc 'zig cc -target aarch64-linux-musl -mcpu=generic' --check
+bash tests/arm64_elf/records.sh "$sdk"
+```
+
+[测试程序](../tests/arm64_elf/records/src/main.rt) 比较相同输入的两条输出路径，包括舍入边界、无穷大、NaN、负零、无符号整数边界、跨缓冲写入和析构时的尾行。以上测试没有提供格式化器或任意 Rattle 程序的通用 AnTT 证明。使用此接口构建的示例需显式传入 `--unproved`。
 
 ## 从源码重建
 

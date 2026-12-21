@@ -1,0 +1,69 @@
+#![dialect(Rust)]
+// SPDX-License-Identifier: Apache-2.0
+//! Compare both modes of this executable byte for byte. The reference
+//! branch deliberately uses the ordinary core and std formatters.
+use std::io::records::StdoutRecords;
+use std::io::{self, Write};
+
+fn sample(fast: &mut StdoutRecords, old: &mut io::BufWriter<io::Stdout>,
+          reference: bool, bits: u64, b: u64, c: u64) {
+    let x = f64::from_bits(bits);
+    let y = f64::from_bits(b);
+    let z = f64::from_bits(c);
+    if reference {
+        writeln!(old, "p {} {} {}", x, y, z).unwrap();
+    } else {
+        fast.floats(b'p', x, y, z);
+    }
+}
+
+fn main() {
+    let reference = std::env::args().count() > 1;
+    let mut fast = StdoutRecords::new();
+    let mut old = io::BufWriter::with_capacity(65536, io::stdout());
+    // Touch the ends of the destination and large literal path.
+    let fill = [b'_'; 65537];
+    for n in [65328usize, 65329, 65536, 65537] {
+        if reference { old.write_all(&fill[..n]).unwrap(); }
+        else { fast.bytes(&fill[..n]); }
+        sample(&mut fast, &mut old, reference, 0, 1 << 63, 0x3ff0000000000000);
+        if reference { old.flush().unwrap(); } else { fast.flush(); }
+    }
+    let integers = [0usize, 1, 9, 10, 99, 100, 999, 1000, 9999, 10000, 99999999,
+                    100000000, 9999999999999999, 10000000000000000, usize::MAX];
+    for &n in &integers {
+        if reference {
+            writeln!(old, "t {} {} {}", n, n, n).unwrap();
+            writeln!(old, "q {} {} {} {}", n, 0, n, usize::MAX).unwrap();
+        } else {
+            fast.three(b't', n, n, n);
+            fast.four(b'q', n, 0, n, usize::MAX);
+        }
+    }
+
+    let other = [0u64, 1, 0x000fffffffffffff, 0x0010000000000000,
+                 0x7fefffffffffffff, 0x7ff0000000000000, 0xfff0000000000000,
+                 0x7ff8000000000001, 0xfff0000000000001, 0x8000000000000000,
+                 0x3fd5555555555555, 0x3ff0000000000000, 0x400921fb54442d18];
+    for &bits in &other {
+        sample(&mut fast, &mut old, reference, bits, bits ^ (1 << 63), bits);
+        sample(&mut fast, &mut old, reference, 0x3ff0000000000000, 0, bits);
+    }
+    let mut seed = 0xef942c1857c09163u64;
+    for exponent in 880u64..1088 {
+        let power = exponent << 52;
+        sample(&mut fast, &mut old, reference, power - 1, power, power + 1);
+        for _ in 0..12 {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            let bits = power | (seed & 0xfffffffffffff);
+            sample(&mut fast, &mut old, reference, bits, bits ^ (1 << 63), bits + 1);
+        }
+    }
+    if reference {
+        old.flush().unwrap();
+        writeln!(old, "last").unwrap();
+    } else {
+        fast.flush();
+        fast.bytes(b"last\n");
+    }
+}

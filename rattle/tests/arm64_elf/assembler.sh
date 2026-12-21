@@ -35,4 +35,4 @@ if [[ $status -ne 42 ]]; then
     echo "ARM64 assembler test expected 42, got $status" >&2
     exit 1
 fi
-echo 'ARM64 assembler passed (39 instructions, 5 fixups and joined code)'
+echo 'ARM64 assembler passed (39 instructions, 5 fixups, joined code and stack forwarding)'

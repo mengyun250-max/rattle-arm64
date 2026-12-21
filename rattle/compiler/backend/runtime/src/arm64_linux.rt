@@ -6,6 +6,7 @@
 
 mod adapters;
 mod numbers;
+mod numeric;
 
 use crate::{Calls, Fills, RuntimeConfig};
 use crate::macos_arm64::{code_of, encode, reserve_for, routines, spawn, start};
@@ -138,6 +139,10 @@ pub fn object(
     defs.push(crate::routine(Runtime::Spawn, "_spawn", code_of(&child, entry)));
     if calls.has(ItemId::root("report")) {
         service(&mut defs, entry, local("report"), "report", "__a64_report", adapters::REPORT);
+    }
+    if calls.has(ItemId::root("__numeric_record")) {
+        service(&mut defs, entry, local("__numeric_record"), "__numeric_record",
+                "__a64_numeric_record", numeric::RECORD);
     }
     let mut need_compat = false;
     for call in crate::calls::CALLS {
