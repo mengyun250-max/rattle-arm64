@@ -1,0 +1,58 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64Semantics.Defined use boolean, condition, left, right
+from A64Semantics.Knowledge use Info, Valid, known, learn, learned, merge
+from A64Semantics.Plan use Plan, Ready, append, evaluate_plan, flag, single, split, stop
+use A64Semantics.StaticLine as L
+from A64Semantics.VerifyCode use both
+from RattleDenotation.Expressions use Locals
+use RattleLanguage.Value as V
+from std.Bool use Bool, false, true, ◌&&◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, ◌∙◌, ◌≡◌
+
+abbrev pub finish : Info → Plan → Info
+finish p stop = p
+finish p (single op) = L.finish p op
+finish p (append a b) = finish (finish p a) b
+finish p (split i a b) = merge (finish (learned p i true) a) (finish (learned p i false) b)
+
+abbrev pub check : Info → Plan → Bool
+check p stop = true
+check p (single op) = L.check p op
+check p (append a b) = check p a && check (finish p a) b
+check p (split i a b) =
+    boolean (p.tags i) && (check (learned p i true) a && check (learned p i false) b)
+
+-- Both branches are checked. At run time Ready and Valid need only
+-- the branch actually taken, even when a comparison is constant.
+pub sound : (p : Info) (l : Locals) (plan : Plan)
+    → Valid p l
+    → check p plan ≡ true
+    → Ready plan l × Valid (finish p plan) (evaluate_plan plan l)
+sound p l stop v ok = (ok, v)
+sound p l (single op) v ok = L.sound p l op v ok
+sound p l (append a b) v ok =
+    let h = both ok in
+    let first = sound p l a v h.0 in
+    let second = sound (finish p a) (evaluate_plan a l) b first.1 h.1 in
+    ((first.0, second.0), second.1)
+sound p l (split i a b) v ok =
+    let h = both ok in
+    let tests = both h.1 in
+    let tag = condition (p.tags i) l i h.0 (v.0 i) in
+    let t = flag (l i) in
+    let u = learned p i true in
+    let w = learned p i false in
+    let yes : t ≡ true → Ready a l × Valid (finish u a) (evaluate_plan a l) =
+      λ e. sound u l a (learn p l i true v (tag ∙ ap (λ b. some (V.bool b)) e)) tests.0 in
+    let no : t ≡ false → Ready b l × Valid (finish w b) (evaluate_plan b l) =
+      λ e. sound w l b (learn p l i false v (tag ∙ ap (λ b. some (V.bool b)) e)) tests.1 in
+    let x = (finish u a).tags in
+    let y = (finish w b).tags in
+    let cases : (t ≡ true) ⊎ (t ≡ false) = grind_qf in
+    let end : Valid (finish p (split i a b)) (evaluate_plan (split i a b) l) = elim cases [
+      | inl e ↦ rw e (known _ (evaluate_plan a l) λ j. left (x j) (y j) _ j ((yes e).1.0 j))
+      | inr e ↦ rw e (known _ (evaluate_plan b l) λ j. right (x j) (y j) _ j ((no e).1.0 j))
+    ] in
+    ((tag, λ e. (yes e).0, λ e. (no e).0), end)

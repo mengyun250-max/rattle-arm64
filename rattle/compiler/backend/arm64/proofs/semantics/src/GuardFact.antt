@@ -1,0 +1,89 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64Semantics.Line use value
+from A64Semantics.Order use Above, AtLeast, AtMost, Below, Different, Equal, Test, relation
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌
+from RattleDenotation.Expressions use Locals
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true
+from std.Path use ◌≡◌
+
+-- A comparison can justify a strict operation on the path taken.
+-- Facts refer to the value at a slot, never its physical address.
+pub data Fact : Type 0 where
+  empty : Fact
+  ordered : (a b : ℕ) → Fact
+  equal : (a b : ℕ) → Fact
+  lower : (a x : ℕ) → Fact
+  upper : (a x : ℕ) → Fact
+  exact : (a x : ℕ) → Fact
+
+abbrev pub Holds : Fact → Locals → Type 0
+Holds empty l = Unit {0}
+Holds (ordered a b) l = value l a ≤ value l b
+Holds (equal a b) l = value l a ≡ value l b
+Holds (lower a x) l = x ≤ value l a
+Holds (upper a x) l = value l a ≤ x
+Holds (exact a x) l = value l a ≡ x
+
+abbrev pub pair : Test → ℕ → ℕ → Bool → Fact
+pair Equal a b true = equal a b
+pair Equal a b false = empty
+pair Different a b true = empty
+pair Different a b false = equal a b
+pair Below a b true = ordered a b
+pair Below a b false = ordered b a
+pair AtMost a b true = ordered a b
+pair AtMost a b false = ordered b a
+pair Above a b true = ordered b a
+pair Above a b false = ordered a b
+pair AtLeast a b true = ordered b a
+pair AtLeast a b false = ordered a b
+
+pub from_pair : (l : Locals) (t : Test) (a b : ℕ) (v : Bool)
+    → relation t (value l a) (value l b) ≡ v
+    → Holds (pair t a b v) l
+from_pair l Equal a b true h = grind_qf h
+from_pair l Equal a b false h = tt
+from_pair l Different a b true h = tt
+from_pair l Different a b false h = grind_qf h
+from_pair l Below a b true h = grind_qf h
+from_pair l Below a b false h = grind_qf h
+from_pair l AtMost a b true h = grind_qf h
+from_pair l AtMost a b false h = grind_qf h
+from_pair l Above a b true h = grind_qf h
+from_pair l Above a b false h = grind_qf h
+from_pair l AtLeast a b true h = grind_qf h
+from_pair l AtLeast a b false h = grind_qf h
+
+abbrev pub excluded : ℕ → ℕ → Fact
+excluded a x = lower a (cond (eqb x 0) 1 0)
+
+abbrev pub immediate : Test → ℕ → ℕ → Bool → Fact
+immediate Equal a x true = exact a x
+immediate Equal a x false = excluded a x
+immediate Different a x true = excluded a x
+immediate Different a x false = exact a x
+immediate Below a x true = upper a (x - 1)
+immediate Below a x false = lower a x
+immediate AtMost a x true = upper a x
+immediate AtMost a x false = lower a (x + 1)
+immediate Above a x true = lower a (x + 1)
+immediate Above a x false = upper a x
+immediate AtLeast a x true = lower a x
+immediate AtLeast a x false = upper a (x - 1)
+
+pub from_immediate : (l : Locals) (t : Test) (a x : ℕ) (v : Bool)
+    → relation t (value l a) x ≡ v
+    → Holds (immediate t a x v) l
+from_immediate l Equal a x true h = grind_qf h
+from_immediate l Equal a x false h = grind_qf h
+from_immediate l Different a x true h = grind_qf h
+from_immediate l Different a x false h = grind_qf h
+from_immediate l Below a x true h = grind_qf h
+from_immediate l Below a x false h = grind_qf h
+from_immediate l AtMost a x true h = grind_qf h
+from_immediate l AtMost a x false h = grind_qf h
+from_immediate l Above a x true h = grind_qf h
+from_immediate l Above a x false h = grind_qf h
+from_immediate l AtLeast a x true h = grind_qf h
+from_immediate l AtLeast a x false h = grind_qf h

@@ -1,0 +1,91 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64Semantics.Defined use Tags, TrueAt, bit, join, mark, put
+from A64Semantics.GuardFact use Fact, Holds, empty, from_immediate, from_pair, immediate, pair
+from A64Semantics.Line use value
+from A64Semantics.Order use Test, relation
+from A64Semantics.Representation use other, same
+from Prim.Native.Nat use ℕ
+from RattleDenotation.Expressions use Locals, update
+use RattleLanguage.Value as V
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use some
+from std.Path use refl, sym, ◌≡◌
+
+abbrev pub Guard : Type 0
+Guard = ℕ → Bool → Fact
+
+abbrev pub Sound : Guard → Locals → Type 0
+Sound guard l = (i : ℕ) (b : Bool) → l i ≡ some (V.bool b) → Holds (guard i b) l
+
+pub record Info : Type 0 where
+  pub tags : Tags
+  pub fact : Fact
+  pub guard : Guard
+
+abbrev pub Valid : Info → Locals → Type 0
+Valid p l = TrueAt p.tags l × Holds p.fact l × Sound p.guard l
+
+-- A write discards all existing relationships. This conservative rule
+-- prevents a comparison from justifying arithmetic on a later value.
+abbrev pub plain : Tags → Info
+plain tags = record { tags = tags; fact = empty; guard = λ _ _. empty }
+
+pub known : (tags : Tags) (l : Locals) → TrueAt tags l → Valid (plain tags) l
+known tags l h = (h, tt, λ _ _ _. tt)
+
+abbrev pub learned : Info → ℕ → Bool → Info
+learned p i b = record (plain p.tags) { fact = p.guard i b }
+
+pub learn : (p : Info) (l : Locals) (i : ℕ) (b : Bool)
+    → Valid p l
+    → l i ≡ some (V.bool b)
+    → Valid (learned p i b) l
+learn p l i b v h = (v.0, v.2 i b h, λ _ _ _. tt)
+
+abbrev pub merge : Info → Info → Info
+merge p q = plain (join p.tags q.tags)
+
+abbrev pub comparison : Info → ℕ → (Bool → Fact) → Info
+comparison p d test = record (plain (put p.tags d bit)) {
+  guard = λ i b. cond (eqb d i) (test b) empty;
+}
+
+pub compare : (p : Info) (l : Locals) (d : ℕ) (b : Bool) (test : Bool → Fact)
+    → Valid p l
+    → Holds (test b) (update l d (V.bool b))
+    → Valid (comparison p d test) (update l d (V.bool b))
+compare p l d b test v h =
+    let w = V.bool b in
+    let g : Sound (comparison p d test).guard (update l d w) = λ i c k.
+      let cases : (d ≡ i) ⊎ (d ≢ i) = omega in
+      elim cases [
+        | inl e ↦
+            let at : update l d w i ≡ some w = rw (sym e) (same l d w) in
+            let q : eqb d i ≡ true = grind_qf e in let r : c ≡ b = grind_qf (k, at) in rw (q, r) h
+        | inr e ↦ let q : eqb d i ≡ false = grind_qf e in rw q tt
+      ] in
+    (mark p.tags l d b v.0, tt, g)
+
+pub registers : (p : Info) (l : Locals) (d a b : ℕ) (t : Test)
+    → Valid p l
+    → d ≢ a
+    → d ≢ b
+    → Valid (comparison p d (pair t a b)) (update l d (V.bool (relation t (value l a) (value l b))))
+registers p l d a b t h da db =
+    let v = relation t (value l a) (value l b) in
+    let r = update l d (V.bool v) in
+    let x : value r a ≡ value l a = rw (other l d a (V.bool v) da) refl in
+    let y : value r b ≡ value l b = rw (other l d b (V.bool v) db) refl in
+    compare p l d v (pair t a b) h (from_pair r t a b v (rw (x, y) refl))
+
+pub constant : (p : Info) (l : Locals) (d a x : ℕ) (t : Test)
+    → Valid p l
+    → d ≢ a
+    → Valid (comparison p d (immediate t a x)) (update l d (V.bool (relation t (value l a) x)))
+constant p l d a x t h da =
+    let v = relation t (value l a) x in
+    let r = update l d (V.bool v) in
+    let y : value r a ≡ value l a = rw (other l d a (V.bool v) da) refl in
+    compare p l d v (immediate t a x) h (from_immediate r t a x v (rw y refl))

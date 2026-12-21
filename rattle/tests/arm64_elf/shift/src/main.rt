@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: Apache-2.0
+#![total]
+
+// Both strict operations need the bound from their own branch.
+pub fn shift(x: u64) -> u64
+    ensures { result ≡ cond (ltb x 1000) (x + 2) (x - 1000) }
+{
+    if x < 1000 { x + 2 } else { x - 1000 }
+}
+
+fn main() -> u8
+    ensures { result ≡ 7 }
+{
+    if shift(1007) == 7 { 7 } else { 1 }
+}

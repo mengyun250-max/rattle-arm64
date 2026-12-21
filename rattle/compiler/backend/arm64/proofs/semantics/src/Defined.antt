@@ -1,0 +1,127 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Machine use Bank
+from A64.Word use W
+from A64Semantics.Binary use integer
+from A64Semantics.Domain use good
+from A64Semantics.Entry use Supplied
+from A64Semantics.Line use Word
+from A64Semantics.OneAt use wide
+from A64Semantics.Plan use flag
+from A64Semantics.Representation use other, same
+from Prim.Native.Nat use ℕ, ◌<◌
+from RattleDenotation.Expressions use Locals, update
+use RattleLanguage.Value as V
+from RattleLanguage.Value use Value
+from native.Bool use eqb, ltb
+from native.List use get_elem?, get_elem?-eq-get_or, get_or, length
+from std.Bool use Bool, cond, false, true
+from std.List use List
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- A must analysis. Unknown says nothing, including whether a slot is
+-- initialized. At a join only information established on both paths survives.
+pub data Slot : Type 0 where
+  unknown number bit : Slot
+
+abbrev pub Tags : Type 0
+Tags = ℕ → Slot
+
+abbrev pub Flag : Locals → ℕ → Type 0
+Flag l i = l i ≡ some (V.bool (flag (l i)))
+
+abbrev pub At : Slot → Locals → ℕ → Type 0
+At unknown l i = Unit {0}
+At number l i = Word l i
+At bit l i = Flag l i
+
+abbrev pub TrueAt : Tags → Locals → Type 0
+TrueAt tags l = (i : ℕ) → At (tags i) l i
+
+abbrev pub numeric : Slot → Bool
+numeric number = true
+numeric _ = false
+
+abbrev pub boolean : Slot → Bool
+boolean bit = true
+boolean _ = false
+
+pub read : (k : Slot) (l : Locals) (i : ℕ) → numeric k ≡ true → At k l i → Word l i
+read number l i ok a = a
+read unknown l i ok a = grind_qf
+read bit l i ok a = grind_qf
+
+pub word : (tags : Tags) (l : Locals) (i : ℕ) → TrueAt tags l → numeric (tags i) ≡ true → Word l i
+word tags l i h ok = read (tags i) l i ok (h i)
+
+pub condition : (k : Slot) (l : Locals) (i : ℕ) → boolean k ≡ true → At k l i → Flag l i
+condition bit l i ok a = a
+condition unknown l i ok a = grind_qf
+condition number l i ok a = grind_qf
+
+abbrev pub initial : ℕ → Tags
+initial n i = cond (ltb i n) number unknown
+
+pub start : (r : Bank) (args : List Value)
+    → Supplied r wide args
+    → TrueAt (initial (length args)) (get_elem? args)
+start r args supplied i = classify (ltb i (length args)) refl
+  where
+    classify : (b : Bool) → ltb i (length args) ≡ b → At (cond b number unknown) (get_elem? args) i
+    classify false ok = tt
+    classify true ok =
+        let d = integer true 0 in
+        let h = get_elem?-eq-get_or args d {n = i} (grind_qf ok) in
+        let p = supplied i (get_or args i d) h in
+        good (get_elem? args) i (r i) (h ∙ ap some p.2) p.1
+
+abbrev pub put : Tags → ℕ → Slot → Tags
+put tags d k i = cond (eqb d i) k (tags i)
+
+pub keep : (a : Slot) (l : Locals) (d i : ℕ) (v : Value) → d ≢ i → At a l i → At a (update l d v) i
+keep unknown l d i v e h = tt
+keep number l d i v e h = rw (other l d i v e) h
+keep bit l d i v e h = rw (other l d i v e) h
+
+pub assign : (tags : Tags) (l : Locals) (d : ℕ) (k : Slot) (v : Value)
+    → TrueAt tags l
+    → At k (update l d v) d
+    → TrueAt (put tags d k) (update l d v)
+assign tags l d k v h ok i =
+    let test : (d ≡ i) ⊎ (d ≢ i) = omega in
+    elim test [
+      | inl e ↦ let z : eqb d i ≡ true = grind_qf e in rw (z, sym e) ok
+      | inr e ↦ let z : eqb d i ≡ false = grind_qf e in rw z (keep (tags i) l d i v e (h i))
+    ]
+
+pub write : (tags : Tags) (l : Locals) (d x : ℕ)
+    → TrueAt tags l
+    → x < W
+    → TrueAt (put tags d number) (update l d (integer true x))
+write tags l d x h small =
+    let v = integer true x in
+    assign tags l d number v h (good (update l d v) d x (same l d v) small)
+
+pub mark : (tags : Tags) (l : Locals) (d : ℕ) (b : Bool)
+    → TrueAt tags l
+    → TrueAt (put tags d bit) (update l d (V.bool b))
+mark tags l d b h = assign tags l d bit (V.bool b) h (rw (same l d (V.bool b)) refl)
+
+abbrev common : Slot → Slot → Slot
+common number number = number
+common bit bit = bit
+common _ _ = unknown
+
+abbrev pub join : Tags → Tags → Tags
+join p q i = common (p i) (q i)
+
+pub left : (a b : Slot) (l : Locals) (i : ℕ) → At a l i → At (common a b) l i
+left number number l i h = h
+left bit bit l i h = h
+left _ _ l i h = tt
+
+pub right : (a b : Slot) (l : Locals) (i : ℕ) → At b l i → At (common a b) l i
+right number number l i h = h
+right bit bit l i h = h
+right _ _ l i h = tt

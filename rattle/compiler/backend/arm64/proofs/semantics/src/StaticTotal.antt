@@ -1,0 +1,56 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Machine use Bank, Map, State
+from A64Semantics.Binary use integer
+from A64Semantics.Defined use initial, numeric, start, word
+from A64Semantics.Entry use Supplied
+from A64Semantics.Knowledge use known, plain
+from A64Semantics.OneAt use wide
+from A64Semantics.Plan use evaluate_plan
+from A64Semantics.SelectBody use Selected, choose
+from A64Semantics.Selector use Arguments, Stack, accepts, answer, live, preserve
+from A64Semantics.StaticPlan use check, finish, sound
+from A64Semantics.VerifyCode use both
+from A64Semantics.Whole use Returns
+from Prim.Native.Nat use ℕ
+from RattleDenotation.Context use Context
+from RattleLanguage.Syntax use Body, Function
+from RattleLanguage.Value use Value
+from native.List use get_elem?, length
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+abbrev pub fits : {b : Body} → ℕ → Option (Selected b) → Bool
+fits n none = false
+fits n (some a) = let p = plain (initial n) in check p a.0 && numeric ((finish p a.0).tags a.1)
+
+abbrev pub safe : Function → Bool
+safe fn = fits (length fn.parameters) (choose fn.body)
+
+pub ready : {b : Body} (n : ℕ) (a : Option (Selected b)) (args : List Value) (r : Bank)
+    → fits n a ≡ true
+    → length args ≡ n
+    → Supplied r wide args
+    → live a (get_elem? args)
+ready n none args r ok count given = grind_qf
+ready n (some a) args r ok count given =
+    let p = plain (initial n) in
+    let l = get_elem? args in
+    let h = both ok in
+    let initial_state = known (initial n) l (rw (← count) (start r args given)) in
+    let result = sound p l a.0 initial_state h.0 in
+    (result.0, word (finish p a.0).tags (evaluate_plan a.0 l) a.1 result.1.0 h.1)
+
+-- For a statically safe function the original denotation is pure and
+-- the real code returns its value. No normal-return hypothesis remains.
+pub total : (ctx : Context) (fn : Function) (args : List Value) (m : Map) (s : State) (fp : ℕ)
+    → let y = answer fn args in
+      accepts fn m s.pc ≡ true
+      → safe fn ≡ true
+      → Stack fn m s fp
+      → Arguments ctx fn args s
+      → Returns ctx fn args (integer true y) y m s
+total ctx fn args m s fp code ok stack given =
+    preserve ctx fn args m s fp code stack given
+      (ready (length fn.parameters) (choose fn.body) args s.r ok given.0 given.2)

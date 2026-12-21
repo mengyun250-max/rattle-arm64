@@ -158,8 +158,7 @@ python3 tests/arm64_elf/machine.py --case distance --elf "$out/gap" \
 [Materialize](src/Materialize.antt) 证明 MOVZ、MOVN、MOVK 组合或 ORR 都产生目标值。
 检查器同时要求指令字与构造结果完全一致，不依赖搜索算法的完备性。
 [tag](../../../../tests/arm64_elf/tag/src/main.rt) 的四个分支分别覆盖零、全一、周期掩码和四个半字。
-替换下例中的 `selector` 目录为 `tag`，将 `clamp` 替换为 `tag`，保留 `--case selector`，
-即可检查每种编码并分别篡改立即数字段。
+下方 `selector/check.sh` 会编译这个例子并分别篡改四种立即数字段。
 
 在完成源码合约和 `verdict --mir` 后，可对其他函数使用同一个入口。
 `--symbol` 为 ELF 中定义的函数全名。存在多个非 main 函数时另给 `--function-id` 选择对应的 MIR 项。
@@ -182,6 +181,36 @@ python3 tests/arm64_elf/machine.py --case selector --symbol arm64_clamp::clamp \
 [PlanCase](semantics/src/PlanCase.antt) 逐层检查选中的路径，未初始化读取、类型不符、
 严格溢出和下溢由原版故障树排除。这不保证传入非法参数时机器也会中止。
 `minimum` 与 `gap` 另对任意两个 u64 参数证明具体返回值。
+
+### 无循环函数的自动全输入证明
+
+`--case total` 对选中的无循环函数额外执行静态检查。
+[Defined](semantics/src/Defined.antt) 从参数建立已初始化的 u64 栈槽集合，
+跟踪每次赋值和布尔槽，在分支汇合点仅保留两侧都能证明的信息。
+[GuardFact](semantics/src/GuardFact.antt) 解释六种无符号比较的真假分支，
+[GuardMath](semantics/src/GuardMath.antt) 用这些事实检查紧随其后的严格加减。
+例如，在 `x < y` 的真分支中 `y - x` 一定安全，假分支中 `x - y` 一定安全。
+任何写入都会清除之前的大小关系。比较还可给出立即数上下界。
+
+[StaticPlan.sound](semantics/src/StaticPlan.antt) 从两侧分支的静态检查推出实际路径满足
+`Ready`。[StaticTotal.total](semantics/src/StaticTotal.antt) 因而只需栈和参数符合调用约定，
+即可推出原版函数正常返回且机器经过有限步返回同一个 u64。
+[all_words](../../../../tests/arm64_elf/selector/Total.antt.in) 用至多六个 u64 构造参数向量，
+在 SP 为 `0x40000`、X27 为 `0x30000` 的入口证明栈空间足够，
+再用整份链接程序证明以该函数为入口的 `MayEnd`。此实例要求无泛型、可按空内存初始化，
+调用参数个数与函数签名一致。拒绝仅表示当前规则不能建立这个全称结论。
+
+```sh
+bash tests/arm64_elf/selector/check.sh "$out/selector-test"
+elf="$out/selector-test/gap"
+python3 tests/arm64_elf/machine.py --case total --symbol arm64_gap::gap \
+    --elf "$elf" --checked-mir "$elf.mir" --negative
+```
+
+脚本为 `minimum`、`clamp`、`gap`、`tag` 和 [shift](../../../../tests/arm64_elf/shift/src/main.rt)
+核对全输入定理，另验证 `plus` 能通过条件式检查器，但在缺少 `x < 1000` 的情况下
+不能通过 `total`。后者必须在 `initialized` 处被 AnTT 拒绝。
+[StaticTests](semantics/src/StaticTests.antt) 还检查失效比较、单侧初始化和交换分支等反例。
 
 ## 自动检查嵌套循环
 
@@ -254,9 +283,9 @@ python3 tests/arm64_elf/machine.py --case invoke --symbol arm64_debit::debit \
   借助 [Complete](execution/src/Complete.antt) 和 [Enter](execution/src/Enter.antt)，
   调用可在任意调用栈和返回续体下完成。给定初始内存布局，还可推出
   `MayEnd`，使用被调用函数本身作为入口，外部事件轨迹为空。
-* [Invocation](../../../../tests/arm64_elf/control/Invocation.antt.in) 用原版链接逻辑和
+* [Linked](../../../../tests/arm64_elf/control/Linked.antt.in) 用原版链接逻辑和
   实际类型深度检查全部 MIR 项、函数编号、参数实例化、结果类型及可用布局。
-  检查从 `BL` 前开始，假设满足调用约定、寄存器参数已就位且 MIR 正常返回。
+  [Invocation](../../../../tests/arm64_elf/control/Invocation.antt.in) 从 `BL` 前开始，假设满足调用约定、寄存器参数已就位且 MIR 正常返回。
   它不证明前序代码一定到达这里，也不要求进程 `main` 能传入所有参数。
   `--case debit` 额外验证 [all_calls](../../../../tests/arm64_elf/control/InvokeDebit.antt.in)，
   消除正常返回前提，证明任意三元组在已链接程序中的 `MayEnd` 和相同值的 ARM64 返回。

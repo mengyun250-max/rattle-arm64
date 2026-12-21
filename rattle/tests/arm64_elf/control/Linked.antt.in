@@ -1,0 +1,44 @@
+-- SPDX-License-Identifier: Apache-2.0
+from std.Option use some
+from RattleDenotation.Program use Program
+from RattleDenotation.Denotation use can_start
+from RattleLanguage.Types use scalar
+from RattleDenotation.Operations use Invocation, call
+from RattleMachine.Machine use MayEnd, returned
+from A64Execution.Enter use Ready
+from A64Execution.Closed use main
+from A64Replay.Packed use Crates, Calls, AllRead, linked
+@RESULT@
+
+-- All entries are retained, even if only one function is selected.
+-- Link with the same depth and ids as the original verdict.
+abbrev crates : Crates
+crates = @CRATES@
+
+abbrev mir : Calls → Program
+mir calls = linked @DEPTH@ calls crates
+
+abbrev ctx : Calls → Context
+ctx calls = record { declarations = (mir calls).declarations; environment = [] }
+
+abbrev invocation : List Value → Invocation
+invocation args = call (main @ID@) args (scalar (S.int S.u64))
+
+pub read_all : AllRead crates
+unfolding @GRAMMAR@ @SHAPES@
+read_all = refl
+
+pub selected : (calls : Calls) → (mir calls).functions @ID@ ≡ some fn
+unfolding @GRAMMAR@
+selected calls = refl
+
+pub plain : (calls : Calls) → (fn.generics.parameter_count ≡ 0) × (fn.generics.terms ≡ []) ×
+    (fn.result ≡ S.int S.u64) × (can_start (ctx calls) fn ≡ true)
+unfolding @GRAMMAR@
+plain calls = (refl, refl, refl, refl)
+
+pub ready_to_call : (calls : Calls) (args : List Value) →
+    Ready (mir calls) fn (main @ID@) args (scalar (S.int S.u64)) (ctx calls)
+ready_to_call calls args =
+    let h = plain calls in
+    (selected calls, rw (h.0, h.1) refl, rw h.3 refl, rw h.2 refl)

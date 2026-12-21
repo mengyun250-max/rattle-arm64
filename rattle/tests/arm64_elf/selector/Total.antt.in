@@ -1,0 +1,45 @@
+-- SPDX-License-Identifier: Apache-2.0
+from native.List use length
+from A64Execution.Closed use blank
+from A64Execution.Complete use may_end
+from A64Semantics.CallStep use entered
+from A64Semantics.StaticTotal use safe, total
+from A64Semantics.Selector use answer
+from A64Semantics.WordInputs use Words, Signature, entry, pack, given
+@LINKED@
+
+-- The kernel checks both the safety of all paths and the existence
+-- of a concrete calling convention for every vector of u64 arguments.
+pub initialized : safe fn ≡ true
+unfolding @GRAMMAR@
+initialized = refl
+
+pub signature : Signature fn
+unfolding @GRAMMAR@
+signature = (refl, omega)
+
+pub start : (before : State) (xs : List ℕ) → Stack fn m (entry before @PC@ xs) 0x3fff0
+unfolding @GRAMMAR@
+start before xs = (refl, omega, omega, omega, omega, omega, omega)
+
+pub always : (c : Context) (s : State) (args : List Value) (fp : ℕ) →
+    s.pc ≡ @PC@ → Stack fn m s fp → Arguments c fn args s →
+    let y = answer fn args in
+    Returns c fn args (integer true y) y m s
+always c s args fp pc = total c fn args m s fp (rw pc place) initialized
+
+pub all_words : (calls : Calls) (before : State) (xs : List ℕ) →
+    length xs ≡ length fn.parameters → Words xs →
+    let args = pack xs in
+    let y = answer fn args in
+    let v = integer true y in
+    MayEnd (mir calls) (invocation args) (returned v) [] ×
+        Returns (ctx calls) fn args v y m (entry before @PC@ xs)
+all_words calls before xs count small =
+    let args = pack xs in
+    let v = integer true (answer fn args) in
+    let a = always (ctx calls) (entry before @PC@ xs) args 0x3fff0 refl (start before xs)
+        (given (ctx calls) fn before @PC@ xs signature count small) in
+    let h = entered (mir calls) fn (main @ID@) args (scalar (S.int S.u64)) (ctx calls)
+        0 v (ready_to_call calls args) a.5 in
+    (may_end (mir calls) (invocation args) v [] blank refl h, a)

@@ -8,11 +8,12 @@ from pathlib import Path
 from certificate import list_of, raw
 
 
-AUTOMATIC = {"selector": "Selector", "control": "ControlCorrect",
+AUTOMATIC = {"selector": "Selector", "total": "Selector", "control": "ControlCorrect",
              "invoke": "ControlCorrect", "forward": "ControlCorrect"}
 FORWARD = ("forward", "charged")
-TOTAL = ("debit", "charged")
-LINKED = ("invoke", "debit", *FORWARD)
+DEBIT = ("debit", "charged")
+DIRECT = ("invoke", "debit", *FORWARD)
+LINKED = ("total", *DIRECT)
 BASE = Path(__file__).parent
 
 
@@ -75,12 +76,16 @@ def instance_template(src, name, folder):
     template = read(f"{folder}/Instance.antt.in")
     if folder != "selector":
         return template
-    mode = "selector" if name == "selector" else "control"
+    mode = "selector" if name in ("selector", "total") else "control"
     template = template.replace("@CHECKER@", AUTOMATIC[mode])
     template = read(f"{mode}/Result.antt.in").replace("@INSTANCE@", template)
     if name in LINKED:
-        template = read("control/Invocation.antt.in").replace("@CONTROL@", template)
-    if name in TOTAL:
+        template = read("control/Linked.antt.in").replace("@RESULT@", template)
+    if name == "total":
+        template = read("selector/Total.antt.in").replace("@LINKED@", template)
+    if name in DIRECT:
+        template = read("control/Invocation.antt.in").replace("@LINKED@", template)
+    if name in DEBIT:
         shutil.copyfile(BASE / "control/Debit.antt", src / "Debit.antt")
         template = read("control/Total.antt.in").replace("@CONTROL@", template)
         template = read("control/InvokeDebit.antt.in").replace("@TOTAL@", template)
@@ -95,10 +100,12 @@ def instance_template(src, name, folder):
 
 def bind_input(template, start, code, body, depth, crates, ident, site, call_word, caller=None):
     image = {start + 4 * i: word for i, word in enumerate(code)}
-    if site:
+    if "@CRATES@" in template:
         units = list_of(f"({raw(fs)}, {raw(ds)})" for fs, ds in crates)
         template = (template.replace("@CRATES@", units).replace("@DEPTH@", str(depth))
-                    .replace("@ID@", str(ident)).replace("@SITE@", hex(site.pc)))
+                    .replace("@ID@", str(ident)))
+    if site:
+        template = template.replace("@SITE@", hex(site.pc))
         if caller:
             template = (template.replace("@CALLER_MIR@", list_of(map(str, caller.payload)))
                         .replace("@CALLER_ID@", str(caller.ident))

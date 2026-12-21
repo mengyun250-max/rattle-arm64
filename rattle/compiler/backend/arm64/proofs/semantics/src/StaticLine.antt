@@ -1,0 +1,60 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64Lower.ArithImm use amount
+from A64Semantics.Binary use bounded, result
+from A64Semantics.Defined use number, numeric, put, word, write
+use A64Semantics.GuardFact as G
+use A64Semantics.GuardMath as M
+from A64Semantics.Knowledge use Info, Valid, comparison, constant, known, plain, registers
+from A64Semantics.Line use Line, apply, cmp_ri, cmp_rr, copy64, literal64, ready, ri, rr, value
+from A64Semantics.OneAt use field
+from A64Semantics.VerifyCode use both
+from Prim.Native.Nat use ℕ
+from RattleDenotation.Expressions use Locals
+from native.Bool use eqb
+from std.Bool use Bool, not, true, ◌&&◌
+from std.Path use ◌≡◌
+
+abbrev pub check : Info → Line → Bool
+check p (literal64 d x small) = true
+check p (copy64 d a) = numeric (p.tags a)
+check p (rr f s d a b) = numeric (p.tags a) && (numeric (p.tags b) && M.pair p.fact f s a b)
+check p (ri f s d a x) = numeric (p.tags a) && M.immediate p.fact f s a x
+check p (cmp_rr t d a b) =
+    numeric (p.tags a) && (numeric (p.tags b) && (not (eqb d a) && not (eqb d b)))
+check p (cmp_ri t d a x) = numeric (p.tags a) && not (eqb d a)
+
+abbrev pub finish : Info → Line → Info
+finish p (literal64 d x small) = plain (put p.tags d number)
+finish p (copy64 d a) = plain (put p.tags d number)
+finish p (rr f s d a b) = plain (put p.tags d number)
+finish p (ri f s d a x) = plain (put p.tags d number)
+finish p (cmp_rr t d a b) = comparison p d (G.pair t a b)
+finish p (cmp_ri t d a x) = comparison p d (G.immediate t a x)
+
+pub sound : (p : Info) (l : Locals) (op : Line)
+    → Valid p l
+    → check p op ≡ true
+    → ready op l × Valid (finish p op) (apply op l)
+sound p l (literal64 d x small) v ok = (tt, known _ _ (write p.tags l d x v.0 small))
+sound p l (copy64 d a) v ok =
+    let w = word p.tags l a v.0 ok in (w, known _ _ (write p.tags l d (value l a) v.0 w.0))
+sound p l (rr f s d a b) v ok =
+    let h = both ok in
+    let z = both h.1 in
+    let x = value l a in
+    let y = value l b in
+    ((word p.tags l a v.0 h.0, word p.tags l b v.0 z.0, M.pair_ok l p.fact f s a b v.1 z.1),
+      known _ _ (write p.tags l d (result true s x y) v.0 (bounded true s x y)))
+sound p l (ri f s d a x) v ok =
+    let h = both ok in
+    let w = word p.tags l a v.0 h.0 in
+    let y = amount (field x) in
+    ((w, M.immediate_ok l p.fact f s a x v.1 w.0 h.1),
+      known _ _ (write p.tags l d (result true s (value l a) y) v.0 (bounded true s (value l a) y)))
+sound p l (cmp_rr t d a b) v ok =
+    let h = both ok in
+    let z = both h.1 in
+    ((word p.tags l a v.0 h.0, word p.tags l b v.0 z.0),
+      registers p l d a b t v (grind_qf z.1) (grind_qf z.1))
+sound p l (cmp_ri t d a x) v ok =
+    let h = both ok in (word p.tags l a v.0 h.0, constant p l d a x t v (grind_qf h.1))

@@ -1,0 +1,59 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Small regression witnesses for the static check, independent of
+-- code layout. The corresponding integration tests use real MIR and ELF.
+from A64Semantics.Defined use initial
+from A64Semantics.Knowledge use plain
+from A64Semantics.Line use cmp_ri, cmp_rr, copy64, ri, rr
+from A64Semantics.Order use Below, Different
+from A64Semantics.Plan use Plan, append, single, split, stop
+from A64Semantics.StaticPlan use check
+from std.Bool use false, true
+from std.Path use refl, ◌≡◌
+
+abbrev test : Plan
+test = single (cmp_ri Below 1 0 1000)
+
+abbrev add : Plan
+add = single (ri true false 2 0 2)
+
+abbrev sub : Plan
+sub = single (ri true true 2 0 1000)
+
+pub bounded : check (plain (initial 1)) (append test (split 1 add sub)) ≡ true
+bounded = refl
+
+pub swapped : check (plain (initial 1)) (append test (split 1 sub add)) ≡ false
+swapped = refl
+
+pub stale :
+    check
+      (plain (initial 2))
+      (append (single (cmp_ri Below 2 0 1000)) (split 2 (append (single (copy64 0 1)) add) stop))
+    ≡ false
+stale = refl
+
+pub one_arm_only :
+    check (plain (initial 1)) (append (append test (split 1 add stop)) (single (copy64 3 2)))
+    ≡ false
+one_arm_only = refl
+
+pub merged :
+    check (plain (initial 1)) (append (append test (split 1 add sub)) (single (copy64 3 2))) ≡ true
+merged = refl
+
+pub nonzero :
+    check
+      (plain (initial 1))
+      (append (single (cmp_ri Different 1 0 0)) (split 1 (single (ri true true 0 0 1)) stop))
+    ≡ true
+nonzero = refl
+
+pub wrong_registers :
+    check
+      (plain (initial 2))
+      (append (single (cmp_rr Below 2 0 1)) (split 2 (single (rr true true 3 0 1)) stop))
+    ≡ false
+wrong_registers = refl
+
+pub wraps : check (plain (initial 2)) (single (rr false false 2 0 1)) ≡ true
+wraps = refl

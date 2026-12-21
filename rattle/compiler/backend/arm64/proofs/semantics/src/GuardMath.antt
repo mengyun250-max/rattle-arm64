@@ -1,0 +1,59 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Word use W
+from A64Semantics.GuardFact use Fact, Holds, empty, equal, exact, lower, ordered, upper
+from A64Semantics.Line use value
+from A64Semantics.Statement use Safe
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌
+from RattleDenotation.Expressions use Locals
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, false, true, ◌&&◌, ◌||◌
+from std.Path use ◌≡◌
+
+-- Only a proved bound can discharge a strict operation. The overflow
+-- tests themselves use naturals, so wraparound cannot satisfy them.
+abbrev pub by_order : Fact → ℕ → ℕ → Bool
+by_order (ordered i j) a b = eqb i b && eqb j a
+by_order (equal i j) a b = (eqb i b && eqb j a) || (eqb i a && eqb j b)
+by_order _ a b = false
+
+abbrev pub pair : Fact → Bool → Bool → ℕ → ℕ → Bool
+pair fact false sub a b = true
+pair fact true true a b = eqb a b || by_order fact a b
+pair fact true false a b = false
+
+pub pair_ok : (l : Locals) (fact : Fact) (strict sub : Bool) (a b : ℕ)
+    → Holds fact l
+    → pair fact strict sub a b ≡ true
+    → Safe strict true sub (value l a) (value l b)
+pair_ok l f false s a b h ok = tt
+pair_ok l f true false a b h ok = grind_qf
+pair_ok l (ordered i j) true true a b h ok = grind_qf (h, ok)
+pair_ok l (equal i j) true true a b h ok = grind_qf (h, ok)
+pair_ok l empty true true a b h ok = grind_qf ok
+pair_ok l (lower i x) true true a b h ok = grind_qf ok
+pair_ok l (upper i x) true true a b h ok = grind_qf ok
+pair_ok l (exact i x) true true a b h ok = grind_qf ok
+
+abbrev pub by_bound : Fact → Bool → ℕ → ℕ → Bool
+by_bound (lower i n) true a x = eqb i a && leb x n
+by_bound (upper i n) false a x = eqb i a && ltb (n + x) W
+by_bound (exact i n) true a x = eqb i a && leb x n
+by_bound (exact i n) false a x = eqb i a && ltb (n + x) W
+by_bound _ _ a x = false
+
+abbrev pub immediate : Fact → Bool → Bool → ℕ → ℕ → Bool
+immediate fact false sub a x = true
+immediate fact true sub a x = eqb x 0 || by_bound fact sub a x
+
+pub immediate_ok : (l : Locals) (fact : Fact) (strict sub : Bool) (a x : ℕ)
+    → Holds fact l
+    → value l a < W
+    → immediate fact strict sub a x ≡ true
+    → Safe strict true sub (value l a) x
+immediate_ok l f false s a x h w ok = tt
+immediate_ok l (lower i n) true true a x h w ok = grind_qf (ok, h)
+immediate_ok l (upper i n) true false a x h w ok = grind_qf (ok, h, w)
+immediate_ok l (exact i n) true true a x h w ok = grind_qf (ok, h)
+immediate_ok l (exact i n) true false a x h w ok = grind_qf (ok, h, w)
+immediate_ok l _ true true a x h w ok = grind_qf ok
+immediate_ok l _ true false a x h w ok = grind_qf (ok, w)

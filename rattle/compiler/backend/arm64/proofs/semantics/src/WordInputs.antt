@@ -1,0 +1,72 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Machine use State
+from A64.Word use W
+from A64Semantics.Binary use integer, typed
+from A64Semantics.Entry use Supplied
+from A64Semantics.OneAt use wide
+from A64Semantics.Selector use Arguments
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
+from RattleDenotation.Context use Context, have_types
+use RattleLanguage.Syntax as S
+from RattleLanguage.Syntax use Function, Ty
+from RattleLanguage.Value use Value
+from native.Bool use eqb, ltb
+from native.List use get_elem?, get_or, length
+from std.Bool use cond, true
+from std.List use List, [], ◌∷◌
+from std.Option use some, some-injective
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub types : ℕ → List Ty
+types zero = []
+types (suc n) = S.int S.u64 ∷ types n
+
+abbrev pub pack : List ℕ → List Value
+pack [] = []
+pack (x ∷ xs) = integer true x ∷ pack xs
+
+abbrev pub Words : List ℕ → Type 0
+Words [] = Unit {0}
+Words (x ∷ xs) = (x < W) × Words xs
+
+abbrev pub Signature : Function → Type 0
+Signature fn = (fn.parameters ≡ types (length fn.parameters)) × (length fn.parameters ≤ 6)
+
+pub size : (xs : List ℕ) → length (pack xs) ≡ length xs
+size [] = refl
+size (x ∷ xs) = ap suc (size xs)
+
+pub valid :
+    (ctx : Context) (xs : List ℕ) → Words xs → have_types ctx (pack xs) (types (length xs)) ≡ true
+valid ctx [] h = refl
+valid ctx (x ∷ xs) h = rw (typed ctx true x h.0) (valid ctx xs h.1)
+
+pub at : (xs : List ℕ) → Words xs → Supplied (λ i. get_or xs i 0) wide (pack xs)
+at [] h i v found = grind_qf
+at (x ∷ xs) h zero v found = (omega, h.0, sym (some-injective _ _ found))
+at (x ∷ xs) h (suc i) v found = let z = at xs h.1 i v found in (omega z.0, z.1, z.2)
+
+abbrev pub entry : State → ℕ → List ℕ → State
+entry before pc xs = record before {
+  pc = pc;
+  sp = 0x40000;
+  r = λ i. cond (ltb i 6) (get_or xs i 0) (cond (eqb i 27) 0x30000 (before.r i));
+}
+
+pub supplied : (before : State) (pc : ℕ) (xs : List ℕ)
+    → length xs ≤ 6
+    → Words xs
+    → Supplied (entry before pc xs).r wide (pack xs)
+supplied before pc xs count h i v found =
+    let a = at xs h i v found in
+    let yes : ltb i 6 ≡ true = grind_qf (a.0, size xs, count) in rw yes a
+
+pub given : (ctx : Context) (fn : Function) (before : State) (pc : ℕ) (xs : List ℕ)
+    → Signature fn
+    → length xs ≡ length fn.parameters
+    → Words xs
+    → Arguments ctx fn (pack xs) (entry before pc xs)
+given ctx fn before pc xs signature count ok =
+    let ts = signature.0 ∙ ap types (sym count) in
+    (size xs ∙ count, rw ts (valid ctx xs ok),
+      supplied before pc xs (omega (count, signature.1)) ok)
