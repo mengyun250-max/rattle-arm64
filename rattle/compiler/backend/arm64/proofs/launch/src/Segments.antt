@@ -1,0 +1,89 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Elf use align, filesz, flags, kind, memsz, pos, read64, va
+from A64.Machine use Bank
+from A64.Word use W
+from A64Check.Exit use valid
+from A64Launch.Pages use Separate, shifted
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌<◌, ◌≤◌
+from std.Bool use true
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+
+-- Describe all load segments, including the file extent of the
+-- zero-filled last segment. Naturally indexed file offsets do not wrap.
+abbrev pub Segment : Bank → ℕ → ℕ → ℕ → Type 0
+Segment f len i perm =
+    (kind f i ≡ 1)
+    × (flags f i ≡ perm)
+    × (pos f i ≡ va f i)
+    × (align f i ≡ 16384)
+    × (va f i % 16384 ≡ 0)
+    × (filesz f i ≤ memsz f i)
+    × (pos f i + filesz f i ≤ len)
+
+pub record Sections (f : Bank) (len : ℕ) : Type 0 where
+  pub count : f 56 % 65536 ≡ 7
+  pub phdr : kind f 0 ≡ 6
+  pub ro : Segment f len 1 4
+  pub rx : Segment f len 2 5
+  pub rw : Segment f len 3 6
+  pub dynamic : kind f 4 ≡ 2
+  pub stack : (kind f 5 ≡ 0x6474e551) × (flags f 5 ≡ 6)
+  pub note : kind f 6 ≡ 4
+  pub first : va f 1 ≡ 0
+  pub size : filesz f 1 ≡ va f 2
+  pub no_ro_tail : memsz f 1 ≡ filesz f 1
+  pub code : va f 2 + filesz f 2 ≡ va f 3
+  pub no_rx_tail : memsz f 2 ≡ filesz f 2
+  pub entry : (va f 2 ≤ read64 f 24) × (read64 f 24 + 4 ≤ va f 3) × (read64 f 24 % 4 ≡ 0)
+  pub end : va f 3 + memsz f 3 ≤ 0x1fffc000
+
+pub sections : (f : Bank) (len : ℕ) → valid f len ≡ true → Sections f len
+sections f len h = record {
+  count = grind_qf h;
+  phdr = grind_qf h;
+  ro = (grind_qf h, grind_qf h, grind_qf h, grind_qf h, grind_qf h, grind_qf h, grind_qf h);
+  rx = (grind_qf h, grind_qf h, grind_qf h, grind_qf h, grind_qf h, grind_qf h, grind_qf h);
+  rw = (grind_qf h, grind_qf h, grind_qf h, grind_qf h, grind_qf h, grind_qf h, grind_qf h);
+  dynamic = grind_qf h;
+  stack = (grind_qf h, grind_qf h);
+  note = grind_qf h;
+  first = grind_qf h;
+  size = grind_qf h;
+  no_ro_tail = grind_qf h;
+  code = grind_qf h;
+  no_rx_tail = grind_qf h;
+  entry = (grind_qf h, grind_qf h, grind_qf h);
+  end = grind_qf h;
+}
+
+pub loads :
+    (f : Bank) (len i : ℕ) → Sections f len → i < 7 → kind f i ≡ 1 → (i ≡ 1) ⊎ ((i ≡ 2) ⊎ (i ≡ 3))
+loads f len i h in_bounds load = grind_qf (h.phdr, h.dynamic, h.stack.0, h.note, in_bounds, load)
+
+abbrev pub Inside : Bank → ℕ → ℕ → Type 0
+Inside f i x = (va f i ≤ x) × (x < va f i + memsz f i)
+
+abbrev pub Base : Bank → ℕ → Type 0
+Base f b = (b % 16384 ≡ 0) × (b + va f 3 + memsz f 3 ≤ W)
+
+-- Both file-backed and zero-filled writable bytes are covered.
+pub exclude : (f : Bank) (len b x y : ℕ)
+    → Sections f len
+    → Base f b
+    → Inside f 2 x
+    → Inside f 3 y
+    → (b + x < W) × (b + y < W) × Separate (b + x) (b + y)
+exclude f len b x y h base code writable =
+    let below : x < va f 3 = omega (h.code, h.no_rx_tail, code.1) in
+    (omega (base.1, below), omega (writable.1, base.1),
+      shifted b (va f 3) x y base.0 h.rw.4 below writable.0)
+
+pub separate_ro : (f : Bank) (len b x y : ℕ)
+    → Sections f len
+    → Base f b
+    → Inside f 1 x
+    → Inside f 2 y
+    → Separate (b + x) (b + y)
+separate_ro f len b x y h base input code =
+    shifted b (va f 2) x y base.0 h.rx.4 (omega (h.first, h.no_ro_tail, h.size, input.1)) code.0

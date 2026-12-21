@@ -1,0 +1,64 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Elf use flags, kind, read64, va
+from A64.Machine use Bank
+from A64.Word use W
+from A64Check.Exit use valid
+from A64Launch.Pages use Separate
+from A64Launch.Permissions use Protected, protect
+use A64Launch.Relocations as R
+from A64Launch.Segments use Base, Inside, Sections, exclude, loads, sections, separate_ro
+from A64Replay.Packed use Crates
+from A64Replay.Sound use Preserved
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌
+from std.Bool use true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ◌≡◌
+
+-- This is a layout theorem for the ARM64 certificate's ELF profile.
+-- The segment result ranges over every aligned, non-wrapping bias.
+-- Step and store permissions refer to the actual Script maps.
+pub record SafeImage (f : Bank) (len : ℕ) : Type 0 where
+  pub layout : Sections f len
+  pub descriptors : (i : ℕ) → i < 7 → kind f i ≡ 1 → (i ≡ 1) ⊎ ((i ≡ 2) ⊎ (i ≡ 3))
+  pub permissions :
+      (i : ℕ) → i < 7 → kind f i ≡ 1 → (flags f i ≡ 4) ⊎ ((flags f i ≡ 5) ⊎ (flags f i ≡ 6))
+  pub entry :
+      (b j : ℕ) → Base f b → j < 4 → Inside f 2 (read64 f 24 + j) × (b + (read64 f 24 + j) < W)
+  pub read_only : (b x y : ℕ) → Base f b → Inside f 1 x → Inside f 2 y → Separate (b + x) (b + y)
+  pub no_writable_code :
+      (b x y : ℕ) → Base f b → Inside f 2 x → Inside f 3 y → Separate (b + x) (b + y)
+  pub relocations : R.Table f
+  pub no_text_relocations : (b x i j : ℕ)
+      → Base f b
+      → Inside f 2 x
+      → i < R.count f
+      → j < 8
+      → Separate (b + x) (b + (R.target f i + j))
+  pub runtime : Protected f len
+
+pub checked : (f : Bank) (len : ℕ) → valid f len ≡ true → SafeImage f len
+checked f len h =
+    let s = sections f len h in
+    let t = R.table f len h s in
+    record {
+      layout = s;
+      descriptors = λ i. loads f len i s;
+      permissions = λ i n load. elim (loads f len i s n load) [
+        | inl one ↦ inl (rw one s.ro.1)
+        | inr other ↦
+            inr (elim other [ inl two ↦ inl (rw two s.rx.1) | inr three ↦ inr (rw three s.rw.1) ])
+      ];
+      entry = λ b j base small. ((omega s.entry.0, omega (s.entry.1, small, s.code, s.no_rx_tail)),
+          omega (base.1, s.entry.1, small));
+      read_only = λ b x y. separate_ro f len b x y s;
+      no_writable_code = λ b x y base code store. (exclude f len b x y s base code store).2;
+      relocations = t;
+      no_text_relocations =
+          λ b x i j base code n byte. (R.apart f len b x i j s t base code n byte).2;
+      runtime = protect f len s;
+    }
+
+pub preserved : (depth main : ℕ) (crates : Crates) (f : Bank) (len fuel : ℕ)
+    → Preserved depth main crates f len fuel
+    → SafeImage f len
+preserved depth main crates f len fuel result = checked f len result.1

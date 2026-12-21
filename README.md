@@ -2,6 +2,11 @@
 
 [中文构建与验证说明](rattle/docs/ARM64_ELF.md) · [引导包和校验值](https://github.com/mengyun250-max/rattle-arm64/tree/aarch64-seed-v0.19.0/rattle/bootstrap/prebuilt) · [汇编器](rattle/compiler/backend/arm64/assembler/src) · [ELF 链接器](rattle/compiler/backend/link/src/arm64_elf.rt) · [系统调用](rattle/compiler/backend/runtime/src/arm64_linux.rt)
 
+本开发分支包含[ARM64 机器码证明](rattle/compiler/backend/arm64/proofs/README.md)的新工作。
+原有回放保持默认。使用同版源码和驱动，可另外选择无须展开长循环的 `process`，
+或增加调用点全输入证明的 `chain`。这些选项和独立的 ELF 布局检查见[复验说明](rattle/docs/ARM64_ELF.md#当前分支的已验证构建)。
+下方 0.20.0 下载仍对应已发布版本。
+
 ## 下载 0.20.0
 
 | 用途 | 对应归档 |

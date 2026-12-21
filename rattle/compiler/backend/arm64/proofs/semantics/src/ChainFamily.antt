@@ -11,6 +11,7 @@ from A64Semantics.Binary use integer
 from A64Semantics.ChainLink use Table, fn
 use A64Semantics.ChainPlan as Plan
 from A64Semantics.ChainProof use total
+use A64Semantics.ChainSpace as Space
 from A64Semantics.ChainWords use Audited, erase, given, prepare
 from A64Semantics.CountedTotal use AtMost
 from A64Semantics.ForwardSource use request
@@ -55,6 +56,15 @@ mod _ (d id : ℕ) (crates : Crates) (file : Bank) (size : ℕ) where
       × (Plan.placed db route (checked image) s.pc s.sp (s.r 27) ≡ true)
       × Signature callee
 
+  abbrev pub needed : ℕ
+  needed = Space.bytes db route
+
+  abbrev pub Budget : Type 0
+  Budget = Space.Exact db route (checked image) s.pc s.sp (s.r 27)
+
+  pub budget : Certified → Budget
+  budget ok = Space.exact db route (checked image) s.pc s.sp (s.r 27) ok.1
+
   abbrev pub All : Type 0
   All =
       (calls : Calls) (xs : List ℕ)
@@ -63,23 +73,27 @@ mod _ (d id : ℕ) (crates : Crates) (file : Bank) (size : ℕ) where
       → (y : ℕ) × (y < W)
         × AtMost (pack xs) y (Plan.bound db route)
         × MayEnd (linked d calls crates) (request outer (pack xs)) (returned (integer true y)) []
-        × ((before : State) → Audited (ABI.memory image 6) (prepare s before xs) y)
+        × ((before : State)
+            → Space.Fits (checked image) before.sp (before.r 27) needed
+            → Audited (ABI.memory image 6) (prepare s.pc before xs) y)
 
   pub all_words : ((calls : Calls) → C.Linked d id crates (checked image) s calls) → Certified → All
   all_words link ok calls xs count small =
       let p = linked d calls crates in
       let m = checked image in
       let pc = dest m s.pc in
-      let a = given p.declarations callee s s pc xs ok.2 count small in
-      let h = total p (pack xs) route (link_to (prepare s s xs) pc) ok.0 a in
-      let base = h.3 m (prepare s s xs) ok.1 a in
+      let a = given p.declarations callee s.pc s pc xs ok.2 count small in
+      let h = total p (pack xs) route (link_to (prepare s.pc s xs) pc) ok.0 a in
+      let base = h.3 m (prepare s.pc s xs) ok.1 a in
       let origin = Plan.root db (C.count crates) outer in
       let v = integer true h.0 in
       let end = may_end p (request (Plan.head route) (pack xs)) v [] blank (link calls).1 base.0 in
       (h.0, h.1, h.2, subst (λ i. MayEnd p (request i (pack xs)) (returned v) []) origin end,
-        λ before.
-          let u = prepare s before xs in
+        λ before fits.
+          let u = prepare s.pc before xs in
+          let code =
+            Space.relocate db route m s.pc s.sp (s.r 27) before.sp (before.r 27) ok.1 fits in
           let result =
-            (h.3 m u ok.1 (given p.declarations callee s before pc xs ok.2 count small)).1 in
+            (h.3 m u code (given p.declarations callee s.pc before pc xs ok.2 count small)).1 in
           let bits : h.0 ≡ result.0 = grind_qf only result.1 in
           erase image u h.0 (subst (Resumes m u) (sym bits) result.2))

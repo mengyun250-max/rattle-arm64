@@ -8,7 +8,9 @@ and ask the standalone kernel to recheck from source, with no cache.
 """
 import hashlib
 import json
+import os
 import struct
+import subprocess
 from pathlib import Path
 
 PROOFS = Path("compiler/backend/arm64/proofs")
@@ -30,7 +32,7 @@ NEEDED = {
 
 
 PROCESS_NEEDED = {
-    "A64Candidate": {"crates", "file", "depth", "main_id", "parsed", "image", "startup", "boot",
+    "A64Candidate": {"crates", "file", "depth", "main_id", "parsed", "image", "pages", "startup", "boot",
                      "entered", "reached", "linked", "route", "inputs", "main_body", "comparison",
                      "taken", "other", "result", "requests", "audit", "start", "same",
                      "open_route", "open_inputs", "open_comparison", "open_taken", "open_other",
@@ -46,6 +48,7 @@ PROCESS_NEEDED = {
     "A64Semantics.ChainLink": {"linked"},
     "A64Semantics.ChainReply": {"total"},
     "A64Semantics.ReplyBound": {"lift"},
+    "A64Launch.Layout": {"SafeImage", "checked"},
     "A64Launch.PlatformRun": {"CleanAt", "Matches"},
     "A64Semantics.Process": {"sound"},
     "A64Semantics.Construction": {"preserved"},
@@ -127,6 +130,10 @@ def elftree(elf):
     end = data + read(264)
     if not code <= entry < data <= end <= len(elf) or end % 4:
         raise ValueError("invalid segment boundaries")
+    return word_tree(elf, end)
+
+
+def word_tree(elf, end):
     runs = []
     for at in range(0, end, 4):
         value = struct.unpack_from("<I", elf, at)[0]
@@ -180,6 +187,19 @@ def render(elf, depth, main, crates, *, mode="replay"):
             + statement)
 
 
+def stack_bytes(unit):
+    # Normalize the very definition used by the checked frames theorem.
+    # No symbol lookup, disassembly, or scan of a sample execution.
+    result = subprocess.run(
+        [os.environ.get("ANTT", "antt"), "nf", "--no-cache", "--memory-limit", "1920MiB",
+         "--arena-nodes", "48000000", "-j", "2", str(unit), "stack_bytes"],
+        stdout=subprocess.PIPE, check=True)
+    raw = result.stdout.strip()
+    if not raw.isdigit():
+        raise ValueError("expected a closed stack footprint in bytes")
+    return int(raw)
+
+
 def replay(elf_path, mir_path, transcript, work, report, negative, check_tree, expect_mismatch,
            *, mode="replay"):
     if report and report.exists() and any(p and p.samefile(report) for p in (elf_path, mir_path, transcript)):
@@ -198,9 +218,10 @@ def replay(elf_path, mir_path, transcript, work, report, negative, check_tree, e
     if structural:
         needed = {**NEEDED, **PROCESS_NEEDED}
         if mode == "chain":
-            needed["A64Candidate"] = needed["A64Candidate"] | {"certified", "all_words"}
+            needed["A64Candidate"] = needed["A64Candidate"] | {"certified", "stack_bytes", "frames", "all_words"}
             needed["A64Semantics.ChainWords"] = {"prepare", "erase", "Audited"}
-            needed["A64Semantics.ChainFamily"] = {"Certified", "All", "all_words"}
+            needed["A64Semantics.ChainFamily"] = {"Certified", "Budget", "budget", "All", "all_words"}
+            needed["A64Semantics.ChainSpace"] = {"bytes", "required", "relocate", "exact"}
         config["mounts"].update(A64Lower="../lowering", A64Semantics="../semantics",
                                 A64Launch="../launch", A64Initial="../initial")
     config["mounts"] = {k: str((root / v).resolve()) for k, v in config["mounts"].items()}
@@ -215,6 +236,7 @@ def replay(elf_path, mir_path, transcript, work, report, negative, check_tree, e
     missing = needed.keys() - {row["name"] for row in result["modules"]}
     if missing:
         raise ValueError(f"incomplete kernel dependency closure: {sorted(missing)}")
+    footprint = stack_bytes(unit) if mode == "chain" else None
     rejected = {}
 
     def bad(label, text, expected):
@@ -233,7 +255,7 @@ def replay(elf_path, mir_path, transcript, work, report, negative, check_tree, e
                 raise ValueError(f"unexpected process rejection for {label}: {failures}")
             if label.startswith("initial_"):
                 # The new obligations alone must distinguish this state.
-                reference = {"image", "startup", "boot", "parsed", "entered", "reached",
+                reference = {"image", "pages", "startup", "boot", "parsed", "entered", "reached",
                              "linked", "route", "inputs", "main_body", "comparison",
                              "taken", "other", "result"}
                 if reference.intersection(failures):
@@ -277,11 +299,17 @@ def replay(elf_path, mir_path, transcript, work, report, negative, check_tree, e
         "initial_state": ("A64Initial.Outcome.Uniform: all GPRs, NZCV, unused initial stack cells"
                           if structural else "A64.Script.begin"),
     }
+    if structural:
+        result["arm64"]["layout"] = "A64Launch.Layout.SafeImage"
     if mode == "chain":
+        result["arm64"]["stack_bytes"] = footprint
         result["arm64"]["all_words"] = (
             "A64Semantics.ChainFamily.All: main's actual BL with all u64 vectors of the "
-            "selected arity, fixed PC/SP/x27, other registers, flags and memory arbitrary")
+            "selected arity, verified PC, any admissible SP/x27 with room for these frames, "
+            "other registers, flags and memory arbitrary")
     if report:
         report.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    if mode == "chain":
+        print(f"Verified stack requirement from main's BL: {footprint} bytes")
     print(f"{mode} linked MIR MayEnd and ELF checked: {len(result['modules'])} modules, "
           f"{result['arm64']['functions']} functions, {len(rejected)} mutations rejected")

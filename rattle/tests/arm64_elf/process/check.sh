@@ -93,6 +93,17 @@ RATTLE_ARM64_PROOF=chain "$driver" verdict "${args[@]}" --output "$out/long-chai
 cmp "$out/long" "$out/long-chain"
 python3 "$root/machine.py" --case chain --elf "$out/long-chain" --checked-mir "$out/long.mir" \
     --certificate "$out/long-chain.certificate.antt" --report "$out/long-chain.json"
+# The deepest active frames depend on static layout, even for 2^64 restarts.
+python3 - "$out" <<'CHECK'
+import json
+import sys
+from pathlib import Path
+
+for case, expected in (("chain", 384), ("long-chain", 288)):
+    report = Path(sys.argv[1]) / f"{case}.json"
+    if json.loads(report.read_text())["arm64"]["stack_bytes"] != expected:
+        raise SystemExit(f"unexpected stack requirement in {case}")
+CHECK
 # Establish the exact loop count and saturation law on this very ELF.
 python3 "$root/machine.py" --case charged --elf "$out/long" --checked-mir "$out/long.mir" \
     --report "$out/long-charged.json"

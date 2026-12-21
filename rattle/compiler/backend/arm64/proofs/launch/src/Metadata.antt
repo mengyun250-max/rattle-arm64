@@ -1,0 +1,30 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Machine use Bank
+from A64Check.Exit use valid
+from A64Launch.Layout use SafeImage, checked
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from native.Bool use ltb
+from std.Bool use cond, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use fun_ext, subst, ◌≡◌
+
+-- A standalone layout proof can omit code bytes altogether. The
+-- manifest is checked with an arbitrary function for all later words.
+abbrev pub fill : Bank → ℕ → Bank → Bank
+fill prefix end rest a = cond (ltb a end) (prefix a) (rest a)
+
+abbrev pub Same : Bank → ℕ → Bank → Type 0
+Same prefix end file = (a : ℕ) → a < end → file a ≡ prefix a
+
+pub same :
+    (prefix : Bank) (end : ℕ) (file : Bank) → Same prefix end file → fill prefix end file ≡ file
+same prefix end file h = fun_ext λ a.
+    let cases : (a < end) ⊎ (end ≤ a) = omega in
+    elim cases [ inl below ↦ grind_qf (below, h a below) | inr after ↦ grind_qf after ]
+
+pub applies : (prefix : Bank) (end len : ℕ)
+    → ((rest : Bank) → valid (fill prefix end rest) len ≡ true)
+    → (file : Bank) → Same prefix end file
+    → SafeImage file len
+applies prefix end len all file h =
+    checked file len (subst (λ f. valid f len ≡ true) (same prefix end file h) (all file))

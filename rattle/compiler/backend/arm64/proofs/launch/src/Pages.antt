@@ -1,0 +1,21 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+from std.Path use ◌≡◌
+
+-- A 16 KiB boundary also separates 4 KiB pages. State the property
+-- on bytes, including the last byte on one side and the first on
+-- the other, so that rounding by a loader cannot merge permissions.
+abbrev pub Separate : ℕ → ℕ → Type 0
+Separate x y = (x / 4096 < y / 4096) × (x / 16384 < y / 16384)
+
+pub apart : (x y boundary : ℕ) → boundary % 16384 ≡ 0 → x < boundary → boundary ≤ y → Separate x y
+apart x y boundary aligned lo hi = (omega, omega)
+
+pub shifted : (bias boundary x y : ℕ)
+    → bias % 16384 ≡ 0
+    → boundary % 16384 ≡ 0
+    → x < boundary
+    → boundary ≤ y
+    → Separate (bias + x) (bias + y)
+shifted bias boundary x y base page lo hi =
+    apart (bias + x) (bias + y) (bias + boundary) (omega (base, page)) (omega lo) (omega hi)

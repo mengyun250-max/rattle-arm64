@@ -29,7 +29,9 @@ A64 指令编码、汇编器和构建调度参考了 [punnerud/rattle 的 arm64-
 [扩展启动证明](../compiler/backend/arm64/proofs/README.md#任意初始寄存器和初始栈空闲单元)
 保证相同的退出字节。程序参数、装载地址和内核回复仍受模型限制。默认模式为 `replay`。
 `RATTLE_ARM64_PROOF=chain` 还要求[多层直接调用与全输入证明](../compiler/backend/arm64/proofs/README.md#多层直接调用与全输入证明)。
-该结论从 `main` 的实际调用点开始，覆盖所有符合参数个数的 u64 向量。
+该结论从 `main` 的实际调用点开始，覆盖所有符合参数个数的 u64 向量，并给出同时在栈上的帧所需字节数。
+[`--case layout`](../compiler/backend/arm64/proofs/README.md#elf-页权限与重定位)
+可独立检查本移植布局的 ELF，覆盖 4 KiB / 16 KiB 页隔离及相对重定位的写入范围。
 使用 `RATTLE="$sdk/bin/rattle" bash tests/arm64_elf/process/check.sh` 复查三个模式。
 下文关于拒绝 `verdict` 写可执行文件的记录仅适用于早期版本。
 

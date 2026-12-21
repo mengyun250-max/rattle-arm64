@@ -815,8 +815,9 @@ SEMANTICS_REQUIRED = {
     "A64Semantics.ChainReply": {"safe", "bound", "total"},
     "A64Semantics.ChainPlan": {"choose", "root", "bound", "safe", "placed"},
     "A64Semantics.ChainProof": {"Service", "total"},
+    "A64Semantics.ChainSpace": {"bytes", "Fits", "split", "required", "relocate", "Exact", "exact"},
     "A64Semantics.ChainWords": {"prepare", "given", "Audited", "erase"},
-    "A64Semantics.ChainFamily": {"Certified", "All", "all_words"},
+    "A64Semantics.ChainFamily": {"Certified", "Budget", "budget", "All", "all_words"},
     "A64Semantics.Dispatch": {"Verified", "Uniform", "uniform", "run"},
     "A64Semantics.Common": {"Across", "value"},
     "A64Semantics.MainCall": {"invoke", "finish"},
@@ -880,6 +881,12 @@ SEMANTICS_REQUIRED = {
 
 
 LAUNCH_REQUIRED = {
+    "A64Launch.Pages": {"Separate", "apart", "shifted"},
+    "A64Launch.Segments": {"Sections", "sections", "loads", "exclude", "separate_ro"},
+    "A64Launch.Relocations": {"Entry", "every", "Table", "table", "apart"},
+    "A64Launch.Permissions": {"Instruction", "executable", "writable", "Protected", "protect"},
+    "A64Launch.Layout": {"SafeImage", "checked", "preserved"},
+    "A64Launch.Metadata": {"fill", "Same", "same", "applies"},
     "A64Launch.Retag": {"state", "result", "set_reg", "put_reg"},
     "A64Launch.RetagStep": {"commute"},
     "A64Launch.RetagTrace": {"trace", "safe", "length", "at_budget"},
@@ -1804,8 +1811,8 @@ def verify(inputs, work, report=None, negative=False, mir_dir=None, crate_dir=No
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--case", choices=[*CASES, "checked", "process", "chain", *AUTOMATIC, *SCALARS, "semantics", "lowering", "launch", "startup", "boot", "literal", "selection", "constants", "syscalls", "adapters", "buffers", "contracts", "all"], default="contract",
-                        help="replay checked builds or construct process or all-input call chain proofs, check x18 independence, allocation and stack lowering, an ELF, startup, entry to main, literal, selection, constant loads, syscall wrappers, compatibility adapters, buffer conversions, both contracts, or all three main examples")
+    parser.add_argument("--case", choices=[*CASES, "checked", "process", "chain", "layout", *AUTOMATIC, *SCALARS, "semantics", "lowering", "launch", "startup", "boot", "literal", "selection", "constants", "syscalls", "adapters", "buffers", "contracts", "all"], default="contract",
+                        help="replay checked builds or construct process or all-input call chain proofs, check ELF page isolation, x18 independence, allocation and stack lowering, an ELF, startup, entry to main, literal, selection, constant loads, syscall wrappers, compatibility adapters, buffer conversions, both contracts, or all three main examples")
     inputs_group = parser.add_mutually_exclusive_group()
     inputs_group.add_argument("--elf", type=Path, help="read this already built PIE, never execute it")
     inputs_group.add_argument("--elf-dir", type=Path, help="read PIEs named contract, minimum, wide")
@@ -1862,6 +1869,13 @@ def main():
         with tempfile.TemporaryDirectory() as tmp:
             verify_integer(args.case, args.elf, args.checked_mir, Path(tmp), args.report, args.negative,
                            args.symbol, args.function_id, args.call_site, args.caller_id)
+        return
+    if args.case == "layout":
+        if not args.elf or args.checked_mir or args.certificate or args.literal_mir:
+            parser.error("--case layout requires --elf alone")
+        from layout_proof import verify as verify_layout
+        with tempfile.TemporaryDirectory() as tmp:
+            verify_layout(args.elf, Path(tmp), args.report, args.negative, check_tree, expect_mismatch, publish)
         return
     if args.case in ("checked", "process", "chain"):
         if not args.elf or not args.checked_mir or args.literal_mir:

@@ -52,6 +52,35 @@ python3 tests/arm64_elf/machine.py --case checked --elf "$out/contract-exe" \
 改动证明库后从 `rattle/` 重新运行
 `bash bootstrap/arm64-proof-hashes.sh > compiler/cli/rattle/src/arm64/hashes.rt` 后再构建编译器。
 
+## ELF 页权限与重定位
+
+在 `rattle/` 下可直接检查使用本移植固定布局的 ARM64 ELF。无需符号表和 MIR。
+下面的例子检查自举编译器。SDK 中链接了宿主 C 库的完整驱动采用另一种装载布局。
+
+```sh
+python3 tests/arm64_elf/machine.py --case layout --elf "$sdk/bin/rattle-bootstrap" \
+    --negative --report "$out/layout.json"
+```
+
+- [Segments](launch/src/Segments.antt) 从 `A64Check.Exit.valid` 推出七项程序头的分类、
+  三个 `PT_LOAD` 段的字节区间和权限、入口四个字节的位置，以及不可执行的栈请求。
+  对每个 16 KiB 对齐、地址加法不回绕的装载基址，[Pages](launch/src/Pages.antt) 证明
+  只读段与代码段、代码段与可写段（含 BSS）在 4 KiB 和 16 KiB 页面上分别隔开。
+- [Relocations](launch/src/Relocations.antt) 对表长归纳。每条记录的 24 个字节在只读段中，
+  类型及符号字段为 1027，每次写入的 8 个字节都在可写段的文件范围内，起始地址按 8 字节对齐。
+  [Permissions](launch/src/Permissions.antt) 对脚本固定的实际映射证明，
+  非错误步骤取得完整的指令字，任意阶段允许写入的单元与这条指令不共页。
+- [Layout.preserved](launch/src/Layout.antt) 可将这项结论应用于任何原有 `Preserved` 证书。
+  新的 `process` 和 `chain` 证书也直接包含 `pages`。
+  独立模式中，[检查器](../../../../tests/arm64_elf/layout_proof.py) 只编码第一个 16 KiB
+  以及 RELA 目标、类型和符号字段。[Metadata](launch/src/Metadata.antt) 要求对任意后续字节、
+  任意重定位加数成立。报告同时记录原 ELF 和生成命题的 SHA-256。
+
+`layout` 只证明映射、取指权限和写入目的地，不检查代码行为、指针内容或 MIR。
+页大小和装载基址的全称结论针对段的布局，执行证明仍采用脚本给出的地址。
+`--negative` 分别改动段权限、栈权限、入口、区间和程序头。存在重定位时还检查指向代码、
+类型错误、越界和未对齐的记录。测试从不执行改动的文件。
+
 ## Android 平台寄存器的任意初值
 
 [PlatformRun.all](launch/src/PlatformRun.antt) 把任一通过核验的
@@ -448,7 +477,7 @@ python3 tests/arm64_elf/machine.py --case process --elf "$out/debit" \
 例如 `plus(5)` 的具体调用可通过 `process`，严格加法无法覆盖所有 u64，因此 `chain` 拒绝它。
 
 - [ChainPlan](semantics/src/ChainPlan.antt) 从链接后的函数表提取候选链。
-  按 MIR 定义数限制搜索深度，耗尽时仍须通过不含调用的叶函数检查。递归调用无法蒙混通过。
+  按 MIR 定义数限制搜索深度，耗尽时仍须通过不含调用的叶函数检查。遇到递归调用时检查失败。
   路径中的每个转发函数首先直接调用下一个函数，最多六个 u64 参数，次序不变。
   返回后的计算可含前述分支和递减循环。这个子集不含间接调用或同一层的第二个调用。
 - [ChainProof.total](semantics/src/ChainProof.antt) 对调用链归纳，逐层检查 MIR 编号与类型、
@@ -457,9 +486,17 @@ python3 tests/arm64_elf/machine.py --case process --elf "$out/debit" \
   [购票样例](../../../../tests/arm64_elf/chain/src/main.rt) 的调用顺序为
   `main → spent → after_service → after_ticket`。最内层和服务费扣减都保留第二个参数给出的上界，
   最外层据此证明严格减法不会下溢。
-- [ChainWords](semantics/src/ChainWords.antt) 设置参数寄存器。
-  调用点的 PC、SP 和 `x27` 固定，其他非实参寄存器、标志位和内存任取。
-  [Screen.transfer](semantics/src/Screen.antt) 把返回路径还原到未经筛选的机器映射。
+- [ChainWords](semantics/src/ChainWords.antt) 设置实际调用点的 PC 和实参寄存器。
+  SP 与 `x27` 可取满足 [ChainSpace.Fits](semantics/src/ChainSpace.antt) 的任意值。
+  其余寄存器、标志位和内存任取。[Screen.transfer](semantics/src/Screen.antt)
+  把返回路径还原到未经筛选的机器映射。
+- [ChainSpace.bytes](semantics/src/ChainSpace.antt) 对链上每层累加保存 FP 和 LR 的 16 字节及
+  按 16 字节对齐的局部空间。定理 `frames` 证明实际调用点的栈满足要求，并给出检查器的精确边界。
+  将栈限制设为调用时 SP 减去所需字节数仍能通过，再升高 1 字节就不能通过。
+  这不表示所有拒绝的程序都会在实际运行中溢出。
+  复验时独立执行 `antt nf --no-cache` 求出证书中的 `stack_bytes` 并写入报告。
+  购票样例需要 384 字节，两种循环规模的 `charged` 都需要 288 字节。它们均从该 BL 算起，
+  不含 `main` 已有栈帧、运行时预留空间和初始进程栈。
 
 用上面的集成测试生成文件后，在 `rattle/` 目录复验完整证书并测试反例。
 

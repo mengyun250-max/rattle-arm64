@@ -1,0 +1,63 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Elf use dynamic, filesz, rela, va
+from A64.Machine use Bank
+from A64.Word use W
+from A64Check.Exit use relocations, valid
+from A64Launch.Pages use Separate
+from A64Launch.Segments use Base, Inside, Sections, exclude
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+from std.Bool use true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ◌≡◌
+
+abbrev pub count : Bank → ℕ
+count f = dynamic f 5 / 24
+
+abbrev pub target : Bank → ℕ → ℕ
+target f i = rela f (3 * i)
+
+abbrev pub Entry : Bank → ℕ → Type 0
+Entry f i =
+    let a = target f i in
+    (rela f (3 * i + 1) ≡ 1027) × (a % 8 ≡ 0) × (va f 3 ≤ a) × (a + 8 ≤ va f 3 + filesz f 3)
+
+pub every : (f : Bank) (n i : ℕ) → relocations f n ≡ true → i < n → Entry f i
+every f zero i h member = omega
+every f (suc n) i h member =
+    let cases : (i ≡ n) ⊎ (i < n) = omega member in
+    elim cases [
+      | inl last ↦ rw last (grind_qf h, grind_qf h, grind_qf h, grind_qf h)
+      | inr before ↦ every f n i (grind_qf h) before
+    ]
+
+-- All 24 input bytes of each RELA record belong to RO. All eight
+-- bytes of each written cell are in the file-backed part of RW.
+pub record Table (f : Bank) : Type 0 where
+  pub size : dynamic f 5 ≡ count f * 24
+  pub kind : (i : ℕ) → i < count f → Entry f i
+  pub source : (i j : ℕ) → i < count f → j < 24 → Inside f 1 (dynamic f 3 + i * 24 + j)
+  pub writes : (i j : ℕ) → i < count f → j < 8 → Inside f 3 (target f i + j)
+
+pub table : (f : Bank) (len : ℕ) → valid f len ≡ true → Sections f len → Table f
+table f len h keys =
+    let size : dynamic f 5 ≡ count f * 24 = grind_qf h in
+    let end : dynamic f 3 + dynamic f 5 ≤ filesz f 1 = grind_qf h in
+    let all = every f (count f) in
+    let entries : (i : ℕ) → i < count f → Entry f i = λ i. all i (grind_qf h) in
+    record {
+      size = size;
+      kind = entries;
+      source = λ i j hi lo. (omega keys.first, omega (end, size, hi, lo, keys.no_ro_tail));
+      writes = λ i j hi lo. let k = entries i hi in (omega k.2, omega (k.3, keys.rw.5, lo));
+    }
+
+pub apart : (f : Bank) (len b pc i j : ℕ)
+    → Sections f len
+    → Table f
+    → Base f b
+    → Inside f 2 pc
+    → i < count f
+    → j < 8
+    → let a = target f i + j in (b + pc < W) × (b + a < W) × Separate (b + pc) (b + a)
+apart f len b pc i j h t base code n byte =
+    exclude f len b pc (target f i + j) h base code (t.writes i j n byte)

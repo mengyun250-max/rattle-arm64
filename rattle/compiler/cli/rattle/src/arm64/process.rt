@@ -3,6 +3,7 @@
 //! feed both modes. No addresses, symbols or test values are inputs.
 
 pub const IMPORTS: &str = "\
+use A64Launch.Layout as Layout
 use A64Initial.Environment as E
 use A64Initial.Body as B
 use A64Initial.Closed as F
@@ -43,6 +44,9 @@ unfolding body_of nested G.int_ty G.format G.ty G.term G.mode G.rounding G.unary
 const STATEMENT: &str = "\
 pub image : valid file size ≡ true
 image = refl
+
+pub pages : Layout.SafeImage file size
+pages = Layout.checked file size image
 
 pub startup : Started (program file size)
 startup = (
@@ -169,6 +173,12 @@ const CHAIN: &str = "\
 pub certified : Family.Certified depth main_id crates file size
 @grammar@
 certified = (refl, refl, (refl, omega))
+
+abbrev pub stack_bytes : ℕ
+stack_bytes = Family.needed depth main_id crates file size
+
+pub frames : Family.Budget depth main_id crates file size
+frames = Family.budget depth main_id crates file size certified
 
 pub all_words : Family.All depth main_id crates file size
 all_words = Family.all_words depth main_id crates file size linked certified
