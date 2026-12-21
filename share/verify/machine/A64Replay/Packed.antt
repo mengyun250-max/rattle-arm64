@@ -1,0 +1,91 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+-- Adapted from compiler/backend/codegen/specs/Program.antt. The input
+-- items are the serialized MIR from the checked verdict. Keep each id,
+-- the original order of units and the actual configured type limit.
+from Prim.Native.Nat use ℕ
+from Prim.Native.String use String
+from Rattle.mir.specs.Items use function_of, impl_of, static_of, thread_local_of, type_definition_of
+from Rattle.mir.specs.Types.Items.ItemDeclaration use Declaration
+from Rattle.mir.types use item-Declaration as Kinds
+from Rattle.mir.specs.Internal.Parser use parse
+use Rattle.mir.specs.Internal.Grammar as G
+from RattleDenotation.Program use Program
+from RattleDenotation.Platform use SystemCall
+from RattleGuarantees.Crates use CrateCode, link
+use RattleLanguage.Syntax as Mir
+from std.List use List, [], map, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+from std.Bool use Bool, true, false, ◌&&◌
+from A64Execution.Closed use target
+from A64Replay.Shape use accepts
+use Rattle.mir.specs.Internal.Shapes as S
+
+abbrev pub Raw : Type 0
+Raw = List (ℕ × List ℕ)
+
+abbrev pub Crates : Type 0
+Crates = List (Raw × Raw)
+
+abbrev pub as_type : Declaration → Option Mir.TypeDefinition
+as_type (Kinds.«Type» it) = some (type_definition_of it)
+as_type _ = none
+
+abbrev pub as_impl : Declaration → Option Mir.Impl
+as_impl (Kinds.Impl it) = some (impl_of it)
+as_impl _ = none
+
+abbrev pub as_static : Declaration → Option Mir.Static
+as_static (Kinds.Static it) = some (static_of it)
+as_static _ = none
+
+abbrev pub as_thread_local : Declaration → Option Mir.ThreadLocal
+as_thread_local (Kinds.ThreadLocal it) = some (thread_local_of it)
+as_thread_local _ = none
+
+abbrev pub with_entry : {X : Type 0} (id : ℕ) → Option X → List (ℕ × X) → List (ℕ × X)
+with_entry id (some it) rest = (id, it) ∷ rest
+with_entry _ none rest = rest
+
+abbrev pub selected : {X : Type 0} → (Declaration → Option X) → Raw → List (ℕ × X)
+selected _ [] = []
+selected pick (it ∷ rest) =
+    with_entry it.0 (pick (parse G.declaration it.1)) (selected pick rest)
+
+abbrev pub function_entry : ℕ × List ℕ → ℕ × Mir.Function
+function_entry it = (it.0, function_of (parse G.function it.1))
+
+abbrev pub code_of : Raw × Raw → CrateCode
+code_of it = record {
+    types = selected as_type it.1;
+    impls = selected as_impl it.1;
+    functions = map function_entry it.0;
+    statics = map (λ x. x.1) (selected as_static it.1);
+    thread_locals = selected as_thread_local it.1;
+}
+
+abbrev pub Calls : Type 0
+Calls = String → Option SystemCall
+
+abbrev pub linked : ℕ → Calls → Crates → Program
+linked depth calls crates =
+    link target (record { max_type_depth = depth }) calls (map code_of crates)
+
+abbrev pub empty : List ℕ → Bool
+empty [] = true
+empty (_ ∷ _) = false
+
+abbrev pub read : (List ℕ → Bool) → (List ℕ → List ℕ) → Raw → Bool
+read check remaining [] = true
+read check remaining (it ∷ rest) =
+    check it.1 && empty (remaining it.1) && read check remaining rest
+
+abbrev pub all_read : Crates → Bool
+all_read [] = true
+all_read (it ∷ rest) =
+    read (accepts S.function) (λ bytes. (G.function.run bytes).1) it.0 &&
+    read (accepts S.declaration) (λ bytes. (G.declaration.run bytes).1) it.1 && all_read rest
+
+abbrev pub AllRead : Crates → Type 0
+AllRead crates = all_read crates ≡ true

@@ -1,0 +1,67 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, zero, suc
+from std.List use []
+from std.Path use refl, ap, sym, ◌≡◌, ◌∙◌
+from RattleDenotation.Operations use Invocation
+from RattleDenotation.Program use Program
+from RattleMachine.Machine use Steps, no_steps, MayEnd, returned, halted, trace_of
+use RattleMachine.Machine as M
+from A64.Machine use Map, State, Result, Next, Svc, Brk, Fault, step, run, iterate
+from A64Check.Correct use byte
+from A64Check.Exit use Clean
+from A64Replay.Progress use Relation, Related, Advances, Only, simulation
+from A64.Script use captured
+from RattleMemory.Memory use Memory
+from RattleMemory.Result use done, undefined, impossible
+use RattleMemory.Result as Ram
+from RattleMachine.Machine use start
+from RattleMachine.Statics use initial_memory
+from std.Option use some, some-injective
+
+pub quiet : (entry : Invocation) (memory : Ram.Result Memory) (u : M.State) →
+    start entry memory ≡ some u → trace_of u ≡ []
+quiet entry (done b) u h = ap trace_of (sym (some-injective _ _ h))
+quiet entry undefined u h = ap trace_of (sym (some-injective _ _ h))
+quiet entry impossible u h = grind_qf
+
+abbrev code : Result → ℕ
+code (Svc k s) = k
+code _ = 1
+
+-- The concrete validator has a terminating replay on each side and no
+-- intervening I/O. Stutter at the initial MIR state, then consume the
+-- upstream schedule at exit. This relation does not equate local stores.
+mod _ (mir : Program) (m : Map) (first : M.State) (last : State)
+    (ok : Clean last) (steps : Steps mir first (halted (returned (byte (last.r 0))) [])) where
+    abbrev pub Rel : Relation
+    Rel s u = (u ≡ first) × ((n : ℕ) × (run m n s ≡ Svc 0 last))
+
+    pub advance : (r : Result) (n : ℕ) → iterate m n r ≡ Svc 0 last →
+        (v : M.State) × Steps mir first v × Related Rel r v
+    advance (Next t) n path = (first, no_steps first, (refl, (n, path)))
+    advance (Svc k t) zero path =
+        let a : t ≡ last = ap captured path in
+        (halted (returned (byte (last.r 0))) [], steps,
+         (ap code path, rw a ok, rw a refl))
+    advance (Svc k t) (suc n) path = grind_qf
+    advance (Brk k t) zero path = grind_qf
+    advance (Brk k t) (suc n) path = grind_qf
+    advance Fault zero path = grind_qf
+    advance Fault (suc n) path = grind_qf
+
+    pub local : Advances mir m Rel
+    local s u (h, (zero, path)) = grind_qf
+    local s u (h, (suc n, path)) = rw h (advance (step m s) n path)
+
+pub all_prefixes : (mir : Program) (entry : Invocation) (m : Map) (s last : State) (n : ℕ) →
+    run m n s ≡ Svc 0 last → Clean last →
+    MayEnd mir entry (returned (byte (last.r 0))) [] → Only mir entry m s
+all_prefixes mir entry m s last n target ok source =
+    let first = source.0 in
+    let started = source.1 in
+    let proof = quiet entry (initial_memory mir started.0) first started.1 in
+    let rel = Rel mir m first last ok source.2 in
+    let silent : (t : State) (u : M.State) → rel t u → trace_of u ≡ [] =
+        λ t u h. ap trace_of h.0 ∙ proof in
+    simulation mir entry m s rel silent (local mir m first last ok source.2)
+        first started (refl, (n, target))

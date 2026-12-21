@@ -1,0 +1,94 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The invariant after processing j halfwords: all lower fields of x
+-- are in place, all remaining fields retain the chosen starting bit.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌%◌, ◌*◌, ◌/◌, ◌<◌
+from native.Bool use eqb
+from std.Bool use Bool, true, false, cond
+from std.Path use refl, ap, ◌≡◌, ◌∙◌
+from A64.Word use W
+from A64.Relocation use keep
+from A64.MoveStep use base, place
+from A64.MovePlan use Code, Empty, extend, Correct, count, initial, append
+
+abbrev pub half : ℕ → ℕ → ℕ
+half x j = x / place j % 65536
+
+abbrev pub skip : Bool → ℕ
+skip b = cond b 65535 0
+
+abbrev pub value : Bool → ℕ → ℕ → ℕ
+value b x j = x % place j + base b / place j * place j
+
+pub small : (x j : ℕ) → half x j < 65536
+small x j = omega
+
+pub start : (b : Bool) (x : ℕ) → value b x 0 ≡ base b
+start b x = omega
+
+pub finish : (b : Bool) (x : ℕ) → x < W → value b x 4 ≡ x
+finish false x valid = omega
+finish true x valid = omega
+
+pub write : (b : Bool) (x j : ℕ) → j < 4 →
+    keep (value b x j) (half x j) (place j) ≡ value b x (j + 1)
+write b x zero hj = omega
+write b x (suc zero) hj = omega
+write b x (suc (suc zero)) hj = omega
+write b x (suc (suc (suc zero))) hj = omega
+write b x (suc (suc (suc (suc z)))) hj = omega
+
+pub omit : (b : Bool) (x j : ℕ) → j < 4 → half x j ≡ skip b → value b x j ≡ value b x (j + 1)
+omit false x zero hj same = omega
+omit false x (suc zero) hj same = omega
+omit false x (suc (suc zero)) hj same = omega
+omit false x (suc (suc (suc zero))) hj same = omega
+omit false x (suc (suc (suc (suc z)))) hj same = omega
+omit true x zero hj same = omega
+omit true x (suc zero) hj same = omega
+omit true x (suc (suc zero)) hj same = omega
+omit true x (suc (suc (suc zero))) hj same = omega
+omit true x (suc (suc (suc (suc z)))) hj same = omega
+
+abbrev pub skipping : Bool → ℕ → ℕ → Bool
+skipping b x j = eqb (half x j) (skip b)
+
+abbrev pub advance : Bool → ℕ → ℕ → ℕ → Code → Code
+advance b d x j p = cond (skipping b x j) p (extend b d (half x j) j p)
+
+pub length : (b : Bool) (d x j : ℕ) (p : Code) →
+    count (advance b d x j p) ≡ count p + cond (skipping b x j) 0 1
+length b d x j p = sizes (skipping b x j)
+  where
+    sizes : (q : Bool) → count (cond q p (extend b d (half x j) j p)) ≡ count p + cond q 0 1
+    sizes true = omega
+    sizes false = refl
+
+pub advance_ok : (b : Bool) (d x j : ℕ) (p : Code) → d < 31 → j < 4 →
+    Correct b d p (value b x j) → Correct b d (advance b d x j p) (value b x (j + 1))
+advance_ok b d x j p hd hj proof = update (skipping b x j) refl
+  where
+    update : (q : Bool) → skipping b x j ≡ q →
+        Correct b d (cond q p (extend b d (half x j) j p)) (value b x (j + 1))
+    update true h =
+        let same : half x j ≡ skip b = grind_qf only (h) in
+        rw (← omit b x j hj same) proof
+    update false h =
+        rw (← write b x j hj) (append b d (half x j) j (value b x j) p hd (small x j) hj proof)
+
+abbrev pub body : Bool → ℕ → ℕ → Code
+body b d x = advance b d x 3 (advance b d x 2 (advance b d x 1 (advance b d x 0 Empty)))
+
+pub transfer : (b : Bool) (d : ℕ) (p : Code) (u v : ℕ) → u ≡ v →
+    Correct b d p u → Correct b d p v
+transfer b d p u v h proof = rw (← h) proof
+
+pub generated : (b : Bool) (d x : ℕ) → d < 31 → x < W → Correct b d (body b d x) x
+generated b d x rd ok =
+    let init : Correct b d Empty (value b x 0) = rw (start b x) (initial b d) in
+    let a = advance_ok b d x 0 Empty rd (omega) init in
+    let p = advance b d x 0 Empty in
+    let c = advance_ok b d x 1 p rd (omega) a in
+    let q = advance b d x 1 p in
+    let f = advance_ok b d x 2 q rd (omega) c in
+    transfer b d (body b d x) (value b x 4) x (finish b x ok)
+        (advance_ok b d x 3 (advance b d x 2 q) rd (omega) f)

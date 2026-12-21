@@ -1,0 +1,180 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- __a64_start @ 0xc41c..0xc427 copies an argv string including its NUL.
+-- x2 and x8 are the source and destination pointers. The two ranges may
+-- share a cell and need not be aligned. Every instruction is fetched.
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌*◌, ◌%◌, ◌<◌, ◌≤◌
+from native.Bool use eqb
+from std.Bool use true, false, cond
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Path use ap, refl, sym, ◌≡◌, ◌∙◌
+from A64.Word use W, wrap, signed_add
+from A64.Decode use BytePost, CompareZero
+from A64.Machine use State, Next, put, step, run, compose, chain, allowed, Fault
+from A64.Frame use Entry, space, at_word, pc_ok, advance
+from A64.Byte use base, get, store, size, stored, unchanged, fits
+
+abbrev pub byte : State → ℕ
+byte s = get s.mem (s.r 2)
+
+pub record Ready (e : Entry) (s : State) (n : ℕ) : Type 0 where
+    pub pc : s.pc ≡ e.bias + 0xc41c
+    pub bounded : (a : ℕ) → s.mem a < W
+    pub src : s.r 2 + n + 1 < W
+    pub dst : s.r 8 + n + 1 < W
+    pub disjoint : (s.r 2 + n < s.r 8) ⊎ (s.r 8 + n < s.r 2)
+    pub readable : (i : ℕ) → i ≤ n → allowed (space e) true (base (s.r 2 + i)) ≡ true
+    pub writable : (i : ℕ) → i ≤ n → allowed (space e) false (base (s.r 8 + i)) ≡ true
+    pub nonzero : (i : ℕ) → i < n → get s.mem (s.r 2 + i) ≢ 0
+    pub nul : get s.mem (s.r 2 + n) ≡ 0
+
+abbrev loaded : Entry → State → State
+loaded e s = record s {
+    pc = e.bias + 0xc420;
+    r = put (put s.r 2 (s.r 2 + 1)) 3 (byte s);
+}
+
+abbrev copied : Entry → State → State
+copied e s = record (loaded e s) {
+    pc = e.bias + 0xc424;
+    r = put (loaded e s).r 8 (s.r 8 + 1);
+    mem = store s.mem (s.r 8) (byte s);
+}
+
+abbrev iteration : Entry → State → ℕ → State
+iteration e s addr = record (copied e s) { pc = e.bias + addr }
+
+pub load_step : (e : Entry) (s : State) (n : ℕ) → Ready e s n →
+    step (space e) s ≡ Next (loaded e s)
+load_step e s n r =
+    let ok : allowed (space e) true (base (s.r 2)) ≡ true =
+            let h : s.r 2 + 0 ≡ s.r 2 = omega in
+            ap (λ a. allowed (space e) true (base a)) (sym h) ∙ r.readable 0 (omega) in
+    let inc : wrap (s.r 2 + 1) ≡ s.r 2 + 1 = omega r.src in
+    let pc : wrap (s.pc + 4) ≡ e.bias + 0xc420 = omega (r.pc, pc_ok e) in
+    at_word e s 0xc41c (BytePost true 3 2) _ r.pc refl (omega) refl (rw (ok, inc, pc) refl)
+
+pub store_step : (e : Entry) (s : State) (n : ℕ) → Ready e s n →
+    step (space e) (loaded e s) ≡ Next (copied e s)
+store_step e s n r =
+    let ok : allowed (space e) false (base (s.r 8)) ≡ true =
+            let h : s.r 8 + 0 ≡ s.r 8 = omega in
+            ap (λ a. allowed (space e) false (base a)) (sym h) ∙ r.writable 0 (omega) in
+    let inc : wrap (s.r 8 + 1) ≡ s.r 8 + 1 = omega r.dst in
+    at_word e (loaded e s) 0xc420 (BytePost false 3 8) _ refl refl (omega) refl
+        (rw (ok, inc, advance e 0xc420 (omega)) refl)
+
+pub branch_step : (e : Entry) (s : State) →
+    step (space e) (copied e s) ≡ Next (iteration e s (cond (eqb (byte s) 0) 0xc428 0xc41c))
+branch_step e s =
+    let to : signed_add (e.bias + 0xc424) 0x7fffe 262144 4 ≡ e.bias + 0xc41c = omega (pc_ok e) in
+    let small : byte s % 4294967296 ≡ byte s = omega (size s.mem (s.r 2)) in
+    at_word e (copied e s) 0xc424 (CompareZero false true 3 0x7fffe) _ refl refl (omega) refl
+        (rw (small, to, advance e 0xc424 (omega)) (ap (λ addr. Next (record (copied e s) { pc = addr })) (grind_qf)))
+
+pub once : (e : Entry) (s : State) (n : ℕ) → Ready e s n →
+    run (space e) 3 s ≡ Next (iteration e s (cond (eqb (byte s) 0) 0xc428 0xc41c))
+once e s n r =
+    compose (space e) 2 _ _ _ (load_step e s n r)
+        (compose (space e) 1 _ _ _ (store_step e s n r) (branch_step e s))
+
+-- If the string is nonempty, the tail is still readable, NUL-terminated
+-- and disjoint. The proof covers the case where two ranges share a cell.
+pub source : (e : Entry) (s : State) (n : ℕ) → Ready e s (suc n) →
+    (i : ℕ) → i ≤ n →
+    get (copied e s).mem (s.r 2 + 1 + i) ≡ get s.mem (s.r 2 + suc i)
+source e s n r i bound =
+    unchanged s.mem (s.r 8) (byte s) (s.r 2 + 1 + i)
+        (elim r.disjoint [ inl left ↦ omega | inr right ↦ omega ]) ∙
+    ap (get s.mem) (omega)
+
+pub tail : (e : Entry) (s : State) (n : ℕ) → Ready e s (suc n) →
+    Ready e (iteration e s 0xc41c) n
+tail e s n r = record {
+    pc = refl;
+    bounded = fits s.mem (s.r 8) (byte s) r.bounded;
+    src = omega r.src; dst = omega r.dst;
+    disjoint = elim r.disjoint [ inl left ↦ inl omega | inr right ↦ inr omega ];
+    readable = λ i ok. let plus : s.r 2 + 1 + i ≡ s.r 2 + suc i = omega in
+        ap (λ a. allowed (space e) true (base a)) plus ∙ r.readable (suc i) (omega);
+    writable = λ i ok. let plus : s.r 8 + 1 + i ≡ s.r 8 + suc i = omega in
+        ap (λ a. allowed (space e) false (base a)) plus ∙ r.writable (suc i) (omega);
+    nonzero = λ i lt z. r.nonzero (suc i) (omega) (sym (source e s n r i (omega)) ∙ z);
+    nul = source e s n r n (omega) ∙ r.nul;
+}
+
+pub record Copied (e : Entry) (s : State) (n : ℕ) (t : State) : Type 0 where
+    pub path : run (space e) (3 * (n + 1)) s ≡ Next t
+    pub pc : t.pc ≡ e.bias + 0xc428
+    pub sp : t.sp ≡ s.sp
+    pub flags : t.nzcv ≡ s.nzcv
+    pub src : t.r 2 ≡ s.r 2 + n + 1
+    pub dst : t.r 8 ≡ s.r 8 + n + 1
+    pub nul : t.r 3 ≡ 0
+    pub other : (i : ℕ) → i ≢ 2 → i ≢ 3 → i ≢ 8 → t.r i ≡ s.r i
+    pub bounded : (a : ℕ) → t.mem a < W
+    pub correct : (i : ℕ) → i ≤ n → get t.mem (s.r 8 + i) ≡ get s.mem (s.r 2 + i)
+    pub intact : (a : ℕ) → (a < s.r 8) ⊎ (s.r 8 + n < a) → get t.mem a ≡ get s.mem a
+
+pub first : (e : Entry) (s : State) (n : ℕ) → Ready e s n →
+    get (copied e s).mem (s.r 8) ≡ byte s
+first e s n r =
+    stored s.mem (s.r 8) (byte s) (r.bounded (base (s.r 8))) ∙ (omega (size s.mem (s.r 2)))
+
+pub empty : (e : Entry) (s : State) → Ready e s 0 → Copied e s 0 (iteration e s 0xc428)
+empty e s r =
+    let stop : byte s ≡ 0 = ap (get s.mem) (omega) ∙ r.nul in
+    let done : cond (eqb (byte s) 0) 0xc428 0xc41c ≡ 0xc428 = rw stop refl in
+    record {
+        path = once e s 0 r ∙ ap (λ a. Next (iteration e s a)) done;
+        pc = refl; sp = refl; flags = refl; src = omega; dst = omega; nul = stop;
+        other = λ i a b c. grind_qf;
+        bounded = fits s.mem (s.r 8) (byte s) r.bounded;
+        correct = λ i ok. ap (get (copied e s).mem) (omega) ∙ first e s 0 r ∙ ap (get s.mem) (omega);
+        intact = λ a h. unchanged s.mem (s.r 8) (byte s) a
+            (elim h [ inl left ↦ omega | inr right ↦ omega ]);
+    }
+
+pub extend : (e : Entry) (s : State) (n : ℕ) (t : State) → Ready e s (suc n) →
+    Copied e (iteration e s 0xc41c) n t → Copied e s (suc n) t
+extend e s n t r u =
+    let nz : byte s ≢ 0 = λ z. r.nonzero 0 (omega) (ap (get s.mem) (omega) ∙ z) in
+    let again : cond (eqb (byte s) 0) 0xc428 0xc41c ≡ 0xc41c = grind_qf only (nz) in
+    let head : run (space e) 3 s ≡ Next (iteration e s 0xc41c) =
+            once e s (suc n) r ∙ ap (λ a. Next (iteration e s a)) again in
+    let count : 3 * (suc n + 1) ≡ 3 + 3 * (n + 1) = omega in
+    record {
+        path = ap (λ k. run (space e) k s) count ∙
+            chain (space e) 3 (3 * (n + 1)) s (iteration e s 0xc41c) _ head u.path;
+        pc = u.pc; sp = u.sp; flags = u.flags; src = u.src ∙ omega; dst = u.dst ∙ omega; nul = u.nul;
+        other = λ i a b c. u.other i a b c ∙ (grind_qf only (a, b, c));
+        bounded = u.bounded;
+        correct = λ i. elim i as (λ j. j ≤ suc n → get t.mem (s.r 8 + j) ≡ get s.mem (s.r 2 + j)) [
+            zero ↦ λ _. u.intact (s.r 8 + 0) (inl omega) ∙
+                ap (get (copied e s).mem) (omega) ∙ first e s (suc n) r ∙ ap (get s.mem) (omega)
+          | suc k ↦ λ ok. ap (get t.mem) (omega) ∙ u.correct k (omega) ∙ source e s n r k (omega)
+        ];
+        intact = λ a h. u.intact a (elim h [ inl left ↦ inl omega | inr right ↦ inr omega ]) ∙
+            unchanged s.mem (s.r 8) (byte s) a (elim h [ inl left ↦ omega | inr right ↦ omega ]);
+    }
+
+-- n is the number of nonzero bytes. Exactly n+1 iterations, including
+-- the terminating NUL. The induction is on length, not simulation fuel.
+pub argv : (n : ℕ) (e : Entry) (s : State) → Ready e s n → (t : State) × Copied e s n t
+argv zero e s r = (iteration e s 0xc428, empty e s r)
+argv (suc n) e s r =
+    let u = argv n e (iteration e s 0xc41c) (tail e s n r) in
+    (u.0, extend e s n u.0 r u.1)
+
+-- No permission is silently manufactured on the error paths, even when
+-- the data address happens to be inside a valid 64-bit word.
+pub no_read : (e : Entry) (s : State) → s.pc ≡ e.bias + 0xc41c →
+    allowed (space e) true (base (s.r 2)) ≡ false →
+    step (space e) s ≡ Fault
+no_read e s pc miss =
+    at_word e s 0xc41c (BytePost true 3 2) _ pc refl (omega) refl (rw miss refl)
+
+pub no_write : (e : Entry) (s : State) → s.pc ≡ e.bias + 0xc420 →
+    allowed (space e) false (base (s.r 8)) ≡ false →
+    step (space e) s ≡ Fault
+no_write e s pc miss =
+    at_word e s 0xc420 (BytePost false 3 8) _ pc refl (omega) refl (rw miss refl)

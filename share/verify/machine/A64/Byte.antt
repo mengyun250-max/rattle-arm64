@@ -1,0 +1,103 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- LDRB/STRB copy argv and parse RATTLE_STACK_BYTES. Model bytes as
+-- projections of the same aligned little-endian cells used by LDR/STR.
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌/◌, ◌<◌, ◌^◌
+from std.Logic use ◌≢◌, ◌⊎◌, inl, inr
+from std.Path use refl, ◌≡◌
+from A64.Word use W
+from A64.Machine use insert8, extract8, Bank, put, unit8
+from native.Bool use eqb
+from std.Bool use true, false
+
+pub eight : (p : ℕ → Type 0) (a : ℕ) → p 0 → p 1 → p 2 → p 3 → p 4 → p 5 → p 6 → p 7 → p (a % 8)
+eight p a p0 p1 p2 p3 p4 p5 p6 p7 =
+    let h : (a % 8 ≡ 0) ⊎ ((a % 8 ≡ 1) ⊎ ((a % 8 ≡ 2) ⊎ ((a % 8 ≡ 3) ⊎ ((a % 8 ≡ 4) ⊎ ((a % 8 ≡ 5) ⊎ ((a % 8 ≡ 6) ⊎ ((a % 8 ≡ 7)))))))) = omega in
+    elim h [
+        inl k ↦ rw k p0
+      | inr h ↦ elim h [
+          inl k ↦ rw k p1
+        | inr h ↦ elim h [
+            inl k ↦ rw k p2
+          | inr h ↦ elim h [
+              inl k ↦ rw k p3
+            | inr h ↦ elim h [
+                inl k ↦ rw k p4
+              | inr h ↦ elim h [
+                  inl k ↦ rw k p5
+                | inr h ↦ elim h [
+                    inl k ↦ rw k p6
+                  | inr h ↦ rw h p7 ] ] ] ] ] ] ]
+
+abbrev pub Slot : ℕ → ℕ → ℕ → Type 0
+Slot word v unit =
+    (insert8 word v unit < W) ×
+    (extract8 (insert8 word v unit) unit ≡ v % 256) ×
+    (insert8 word v unit % unit ≡ word % unit) ×
+    (insert8 word v unit / (unit * 256) ≡ word / (unit * 256))
+
+-- A write truncates the source register to its low byte. It preserves
+-- every bit below and above the selected lane, including the end lanes.
+pub lane : (word v a : ℕ) → word < W → Slot word v (2 ^ (8 * (a % 8)))
+lane word v a bounded = eight (λ i. Slot word v (2 ^ (8 * i))) a
+    (omega, omega, omega, omega) (omega, omega, omega, omega)
+    (omega, omega, omega, omega) (omega, omega, omega, omega)
+    (omega, omega, omega, omega) (omega, omega, omega, omega)
+    (omega, omega, omega, omega) (omega, omega, omega, omega)
+
+abbrev other : ℕ → ℕ → ℕ → ℕ → Type 0
+other word v i j = i ≢ j →
+    extract8 (insert8 word v (2 ^ (8 * i))) (2 ^ (8 * j)) ≡ extract8 word (2 ^ (8 * j))
+
+neighbors : (word v a b : ℕ) → other word v (a % 8) (b % 8)
+neighbors word v a b =
+    eight (λ i. other word v i (b % 8)) a
+        (eight (other word v 0) b
+            (λ h. omega) (λ h. omega) (λ h. omega) (λ h. omega) (λ h. omega) (λ h. omega) (λ h. omega) (λ h. omega))
+        (eight (other word v 1) b
+            (λ h. omega) (λ h. omega) (λ h. omega) (λ h. omega) (λ h. omega) (λ h. omega) (λ h. omega) (λ h. omega))
+        (eight (other word v 2) b
+            (λ h. omega) (λ h. omega) (λ h. omega) (λ h. omega) (λ h. omega) (λ h. omega) (λ h. omega) (λ h. omega))
+        (eight (other word v 3) b
+            (λ h. omega) (λ h. omega) (λ h. omega) (λ h. omega) (λ h. omega) (λ h. omega) (λ h. omega) (λ h. omega))
+        (eight (other word v 4) b
+            (λ h. omega) (λ h. omega) (λ h. omega) (λ h. omega) (λ h. omega) (λ h. omega) (λ h. omega) (λ h. omega))
+        (eight (other word v 5) b
+            (λ h. omega) (λ h. omega) (λ h. omega) (λ h. omega) (λ h. omega) (λ h. omega) (λ h. omega) (λ h. omega))
+        (eight (other word v 6) b
+            (λ h. omega) (λ h. omega) (λ h. omega) (λ h. omega) (λ h. omega) (λ h. omega) (λ h. omega) (λ h. omega))
+        (eight (other word v 7) b
+            (λ h. omega) (λ h. omega) (λ h. omega) (λ h. omega) (λ h. omega) (λ h. omega) (λ h. omega) (λ h. omega))
+
+abbrev pub base : ℕ → ℕ
+base a = a / 8 * 8
+
+abbrev pub get : Bank → ℕ → ℕ
+get mem a = extract8 (mem (base a)) (unit8 a)
+
+abbrev pub store : Bank → ℕ → ℕ → Bank
+store mem a v = put mem (base a) (insert8 (mem (base a)) v (unit8 a))
+
+pub size : (mem : Bank) (a : ℕ) → get mem a < 256
+size mem a = omega
+
+pub stored : (mem : Bank) (a v : ℕ) → mem (base a) < W →
+    get (store mem a v) a ≡ v % 256
+stored mem a v h =
+    let self : eqb (base a) (base a) ≡ true = grind_qf in
+    rw self (lane (mem (base a)) v a h).1
+
+pub unchanged : (mem : Bank) (a v b : ℕ) → a ≢ b →
+    get (store mem a v) b ≡ get mem b
+unchanged mem a v b apart =
+    let cases : (base a ≡ base b) ⊎ (base a ≢ base b) = omega in
+    elim cases [
+        inl h ↦ let hit : eqb (base a) (base b) ≡ true = grind_qf in
+            rw (hit, h) (neighbors (mem (base b)) v a b (omega))
+      | inr h ↦ let miss : eqb (base a) (base b) ≡ false = grind_qf in
+            rw miss refl
+    ]
+
+pub fits : (mem : Bank) (a v : ℕ) → ((addr : ℕ) → mem addr < W) →
+    (addr : ℕ) → store mem a v addr < W
+fits mem a v ok addr =
+    grind_qf only ((lane (mem (base a)) v a (ok (base a))).0, ok addr)

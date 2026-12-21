@@ -1,0 +1,74 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, zero, suc
+from std.Bool use true, false
+from std.List use []
+from std.Path use subst, ◌≡◌
+from RattleDenotation.Operations use Invocation
+from RattleDenotation.Program use Program
+from RattleMachine.Machine use Steps, first_step, no_steps, Starts, MayEnd, returned, halted,
+    trace_of, MayHaveTrace
+use RattleMachine.Machine as M
+from A64.Machine use Map, State, Result, Next, Svc, Brk, Fault, step
+from A64Check.Correct use byte
+from A64Check.Exit use Clean
+from A64Check.Finish use find
+
+-- Step-index free simulation for the interval after the runtime has
+-- received its last kernel reply.  A target transition can realize any
+-- number of upstream MIR small steps, including a stutter.
+abbrev pub Relation : Type 1
+Relation = State → M.State → Type 0
+
+abbrev pub Related : Relation → Result → M.State → Type 0
+Related rel (Next t) u = rel t u
+Related rel (Svc k t) u = (k ≡ 0) × Clean t × (u ≡ halted (returned (byte (t.r 0))) [])
+Related rel (Brk k t) u = false ≡ true
+Related rel Fault u = false ≡ true
+
+abbrev pub Advances : Program → Map → Relation → Type 0
+Advances mir m rel = (s : State) (u : M.State) → rel s u →
+    (v : M.State) × Steps mir u v × Related rel (step m s) v
+
+pub compose : (mir : Program) {a b c : M.State} →
+    Steps mir a b → Steps mir b c → Steps mir a c
+compose mir (no_steps a) rest = rest
+compose mir (first_step h k) rest = first_step h (compose mir k rest)
+
+mod _ (mir : Program) (m : Map) (rel : Relation) (local : Advances mir m rel) where
+    pub progress : (fuel : ℕ) (r : Result) (u : M.State) → Related rel r u →
+        (v : M.State) × Steps mir u v × Related rel (find m fuel r).1 v
+    progress zero r u h = (u, no_steps u, h)
+    progress (suc n) (Next s) u h =
+        let a = local s u h in
+        let b = progress n (step m s) a.0 a.2 in
+        (b.0, compose mir a.1 b.1, b.2)
+    progress (suc n) (Svc k t) u h = (u, no_steps u, h)
+    progress (suc n) (Brk k t) u h = (u, no_steps u, h)
+    progress (suc n) Fault u h = (u, no_steps u, h)
+
+abbrev pub Agrees : Program → Invocation → Result → Type 0
+Agrees mir entry (Next t) = MayHaveTrace mir entry []
+Agrees mir entry (Svc k t) = (k ≡ 0) × Clean t × MayEnd mir entry (returned (byte (t.r 0))) []
+Agrees mir entry (Brk k t) = false ≡ true
+Agrees mir entry Fault = false ≡ true
+
+abbrev pub Only : Program → Invocation → Map → State → Type 0
+Only mir entry m s = (budget : ℕ) → Agrees mir entry (find m budget (Next s)).1
+
+pub finish : (mir : Program) (entry : Invocation) (rel : Relation) →
+    ((s : State) (u : M.State) → rel s u → trace_of u ≡ []) →
+    (r : Result) (first last : M.State) → Starts mir entry first → Steps mir first last →
+    Related rel r last → Agrees mir entry r
+finish mir entry rel quiet (Next s) a b start steps h = (a, b, start, steps, quiet s b h)
+finish mir entry rel quiet (Svc k t) a b start steps h =
+    (h.0, h.1, (a, start, subst (Steps mir a) h.2 steps))
+finish mir entry rel quiet (Brk k t) a b start steps h = h
+finish mir entry rel quiet Fault a b start steps h = h
+
+pub simulation : (mir : Program) (entry : Invocation) (m : Map) (s : State) (rel : Relation) →
+    ((t : State) (u : M.State) → rel t u → trace_of u ≡ []) →
+    Advances mir m rel → (first : M.State) → Starts mir entry first → rel s first →
+    Only mir entry m s
+simulation mir entry m s rel quiet local first start h budget =
+    let a = progress mir m rel local budget (Next s) first h in
+    finish mir entry rel quiet _ first a.0 start a.1 a.2

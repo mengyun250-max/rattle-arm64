@@ -1,0 +1,44 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ
+from std.Bool use Bool, true, false
+from std.Logic use inl, inr
+from std.List use List, [], ◌∷◌
+from std.Option use some
+from std.Path use refl, ap, sym, ◌≡◌, ◌∙◌
+from RattleLanguage.Value use Value
+from RattleDenotation.Operations use Invocation, Room, reserve
+from RattleDenotation.Program use Program, enter
+from RattleMachine.Thread use Thread, ThreadStep, new_thread, at_node, Computation,
+    Caller, reserves, calls, returns, chooses
+from RattleMachine.History use empty_history
+from RattleMachine.World use World
+from RattleMachine.Statics use Placement, initial_memory
+from RattleMemory.Result use done
+from RattleMemory.Memory use Memory
+from RattleMachine.Machine use State, Step, Steps, running, halted, returned, moves,
+    halts, schedules, first_step, no_steps, MayEnd, Starts
+from RattleTrees.Node use op, ret
+from RattleTrees.Tree use node, root, pure
+from RattleTrees.Proofs.Tree use root-node
+
+-- The original Rattle abstract machine, with one runnable thread.
+abbrev pub initial : Memory → World
+initial mem = record { memory = mem; history = empty_history; sleepers = []; trace = [] }
+
+abbrev pub single : Memory → Thread → State
+single mem t = running [ t ] (initial mem)
+
+pub tick : (p : Program) (mem : Memory) (s t : Thread) →
+    ThreadStep p s t → Step p (single mem s) (single mem t)
+tick p mem s t h = schedules [ s ] (initial mem) 0 s refl refl (moves h)
+
+pub halt : (p : Program) (mem : Memory) (v : Value) →
+    Step p (single mem (at_node (ret v) [])) (halted (returned v) [])
+halt p mem v =
+    let t = at_node (ret v) [] in
+    schedules [ t ] (initial mem) 0 t refl refl (halts t (returned v) refl)
+
+pub boot : (p : Program) (i : Invocation) (mem : Memory)
+    (where_at : Placement p.declarations.target) → initial_memory p where_at ≡ done mem →
+    Starts p i (single mem (new_thread i))
+boot p i mem where_at ok = (where_at, rw ok refl)

@@ -1,0 +1,46 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌<◌
+from std.Bool use true, false
+from std.List use List, [], ◌∷◌
+from std.Path use refl, ◌≡◌
+from A64.Machine use Bank
+from A64.Script use Started
+from A64Check.Exit use Exits, valid, program, status, Observed, sound
+from Rattle.mir.specs.Internal.Grammar use function as parser
+from Rattle.mir.specs.Internal.Parser use parse
+from Rattle.mir.specs.Items use function_of
+from RattleDenotation.Context use Context
+from RattleDenotation.Denotation use run_function
+from RattleTrees.Tree use pure
+from RattleIntegers.Integer use pos
+use RattleLanguage.Syntax as S
+use RattleLanguage.Value as V
+
+abbrev pub body : List ℕ → S.Function
+body bytes = function_of (parse parser bytes)
+
+abbrev pub Parses : List ℕ → Type 0
+Parses bytes = ((parser.run bytes).1 ≡ []) ×
+    ((body bytes).parameters ≡ []) × ((body bytes).result ≡ S.int S.u8)
+
+abbrev pub byte : ℕ → V.Value
+byte n = V.int S.u8 (pos n)
+
+abbrev pub Returns : List ℕ → ℕ → Type 0
+Returns bytes x = (c : Context) → run_function c (body bytes) [] ≡ pure (byte x)
+
+-- This theorem is quantified over packed MIR, the ELF word function,
+-- and a finite search budget. Individual builds must discharge every
+-- premise on the candidate's own bytes. An unproved premise is a refusal.
+abbrev pub Agrees : List ℕ → Bank → ℕ → ℕ → Type 0
+Agrees bytes f size fuel =
+    Parses bytes × (valid f size ≡ true) ×
+    ((x : ℕ) × Exits (program f size) fuel x × Returns bytes x)
+
+pub checked : (bytes : List ℕ) (f : Bank) (size fuel : ℕ) →
+    let p = program f size in
+    Parses bytes → valid f size ≡ true → Started p → Observed p fuel →
+    Returns bytes (status p fuel) → Agrees bytes f size fuel
+checked bytes f size fuel parsed elf boot stop meaning =
+    let p = program f size in
+    (parsed, elf, (status p fuel, sound p fuel boot stop, meaning))

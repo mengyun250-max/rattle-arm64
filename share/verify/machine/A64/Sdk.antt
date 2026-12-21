@@ -1,0 +1,119 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Additional scalar instructions used by the SDK frame cleanup, checked
+-- from their words. A reserved encoding, unknown operand, x18, or missing
+-- permission ends the trace. Opcode masks are for this fragment only.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌%◌, ◌*◌, ◌/◌, ◌^◌, bit_and, bit_xor, bit_or
+from native.Bool use eqb, ltb, leb
+from std.Bool use Bool, true, false, cond, not, ◌&&◌
+from std.Path use ap, ◌≡◌, ◌∙◌
+from A64.Word use W, H, wrap, signed_add
+from A64.Relocation use page_field
+from A64.Decode use Inst, Bad, Scaled, Conditional, matches, set, rd, rn, rm, decode
+from A64.Flags use cmp, arithmetic, add_word
+from A64.Machine use State, Map, forward, base_reg, aligned_sp,
+    assign, read, execute
+from A64.Access use byte, half, word, load64
+from A64.Monitor use Event, Go, Fail, lift, reserve, commit
+from A64.Platform use free, avoids
+
+-- A subset of the 64-bit logical immediates. N=1, immr=0,
+-- imms < 63 gives an unrotated mask of imms+1 low ones.
+abbrev pub mask : ℕ → ℕ
+mask w = 2 ^ (w / 1024 % 64 + 1) - 1
+
+abbrev logic : State → ℕ → ℕ → Event
+logic s d v =
+    Go (record (assign s d v) {
+        nzcv = record { n = leb H v; z = eqb v 0; c = false; v = false };
+    }) W
+
+abbrev sum : State → Bool → ℕ → ℕ → ℕ → Event
+sum s sub d n imm =
+    let x = base_reg s n in
+    let y = cond sub (W - 1 - imm) imm in
+    Go (record (assign s d (add_word H x y sub)) { nzcv = arithmetic H x y sub }) W
+
+-- DMB ISH has no observable reorderings in the single-thread trace.
+-- Only the intervening comparison and conditional branch are used
+-- with an active reservation in the traced compare/exchange sequences.
+abbrev sync : Map → State → ℕ → ℕ → Event
+sync m s mark w =
+    let d = rd w in
+    let n = rn w in
+    let status = rm w in
+    let addr = base_reg s n in
+    let ok = free d && free n && aligned_sp s n in
+    cond (eqb w 0xd5033bbf) (Go (forward s) mark) (
+    cond (eqb w 0xd5033f5f) (Go (forward s) W) (
+    cond (matches w 0xfffffc00 0xc85ffc00 && ok)
+        (reserve m s d addr) (
+    cond (matches w 0xffe0fc00 0xc800fc00 && ok && free status &&
+        not (eqb status d) && not (eqb status n))
+        (commit m s mark status d addr) (
+    cond (matches w 0xffbffc00 0x889ffc00 && ok)
+        (lift W (word m s (set w 22) d addr)) Fail))))
+
+abbrev pub extra : Map → State → ℕ → ℕ → Event
+extra m s mark w =
+    let d = rd w in
+    let n = rn w in
+    let t = rm w in
+    let x = read s.r n in
+    let y = read s.r t in
+    let ok = free d && free n in
+    let tri = ok && free t in
+    let valid = ok && aligned_sp s n in
+    let imm = (w / 1024 % 4096) * cond (set w 22) 4096 1 in
+    cond (matches w 0x9f000000 0x10000000 && free d)
+        (Go (assign s d (signed_add s.pc (page_field w) 1048576 1)) W) (
+    cond (matches w 0xbf800000 0xb1000000 && ok)
+        (sum s (set w 30) d n imm) (
+    cond (matches w 0xffe0fc1f 0xeb20601f && tri)
+        (Go (record (forward s) { nzcv = cmp (base_reg s n) y }) mark) (
+    cond (matches w 0xfffffc00 0xd3407c00 && ok)
+        (Go (assign s d (x % 4294967296)) W) (
+    cond (matches w 0xffffffe0 0xb2407fe0 && free d && not (eqb d 31))
+        (Go (assign s d 4294967295) W) (
+    cond (matches w 0xffc0fc00 0xd340fc00 && ok)
+        (Go (assign s d (x / (2 ^ (w / 65536 % 64)))) W) (
+    cond (matches w 0xffe0f800 0x9ac02000 && tri)
+        (let unit = 2 ^ (y % 64) in
+         Go (assign s d (cond (set w 10) (x / unit) (wrap (x * unit)))) W) (
+    cond (matches w 0xffe0fc00 0xaa000000 && tri)
+        (Go (assign s d (bit_or x y)) W) (
+    cond (matches w 0xffe0fc00 0xea000000 && tri)
+        (logic s d (bit_and x y)) (
+    cond (matches w 0xffff0000 0xf2400000 && ok && ltb (w / 1024 % 64) 63)
+        (logic s d (bit_and x (mask w))) (
+    cond (matches w 0xffff0000 0xd2400000 && ok && not (eqb d 31) && ltb (w / 1024 % 64) 63)
+        (Go (assign s d (bit_xor x (mask w))) W) (
+    cond (matches w 0xffa00c00 0x38000000 && valid)
+        (lift W (byte m s (set w 22) d (signed_add (base_reg s n) (w / 4096 % 512) 256 1))) (
+    cond (matches w 0xffc00000 0x79400000 && valid)
+        (lift W (half m s d (wrap (base_reg s n + 2 * (w / 1024 % 4096)))))
+        (sync m s mark w)))))))))))))
+
+-- LDR X may cross an aligned cell boundary in the packed read-only
+-- tables. The other instructions run with the exact base semantics.
+abbrev pub dispatch : Map → State → ℕ → ℕ → Inst → Event
+dispatch m s mark w Bad = extra m s mark w
+dispatch m s mark w (Scaled true d n i) =
+    cond (free d && free n && aligned_sp s n)
+        (lift W (load64 m s d (wrap (base_reg s n + 8 * i)))) Fail
+dispatch m s mark w (Conditional c i) = lift mark (execute m s (Conditional c i))
+dispatch m s mark w op = cond (avoids op) (lift W (execute m s op)) Fail
+
+abbrev pub step : Map → State → ℕ → Event
+step m s mark =
+    let w = m.image (s.pc - m.base) in
+    cond (eqb (s.pc % 4) 0 && leb m.base s.pc && leb (s.pc + 4) W && ltb w 4294967296)
+        (dispatch m s mark w (decode w)) Fail
+
+abbrev pub run : Map → ℕ → Event → Event
+run m zero e = e
+run m (suc n) (Go s mark) = run m n (step m s mark)
+run m (suc n) _ = Fail
+
+pub compose : (m : Map) (n : ℕ) (s : State) (mark : ℕ) (mid out : Event) →
+    step m s mark ≡ mid → run m n mid ≡ out → run m (suc n) (Go s mark) ≡ out
+compose m n s mark mid out h tail = ap (run m n) h ∙ tail

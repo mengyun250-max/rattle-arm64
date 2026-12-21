@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: Apache-2.0
+#![total]
+
+pub fn gap(x: u64, y: u64) -> u64
+    ensures { result ≡ cond (ltb x y) (y - x) (x - y) }
+{
+    if x < y { y - x } else { x - y }
+}
+
+fn main() -> u8
+    ensures { result ≡ 7 }
+{
+    if gap(10, 17) == 7 { 7 } else { 1 }
+}

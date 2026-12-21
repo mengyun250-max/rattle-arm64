@@ -1,0 +1,106 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Matching a relocation means preserving *all* non-immediate bits, including
+-- opcode, conditional selector, and register fields, even for a dirty slot.
+from Prim.Native.Nat use ℕ, bit_and, bit_or, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from native.Bits use bit_laws, bit_or-eq-add, bit_and_assoc,
+    bit_and-zero, bit_and_comm, zero-bit_and
+from native.Bool use ltb
+from std.Bool use true, false
+from std.Path use refl, ◌≡◌
+from A64.Word use little, fetch32, W, wrap
+from A64.Decode use decode, Direct, Conditional, set
+from A64.Machine use Map, State, Next, execute, put
+from A64.Flags use holds
+from std.Bool use cond
+from A64.Relocation use imm19, imm26, in_range, aligned, target19, target26, page_bits
+
+-- Same AND/OR operations and 32-bit complement as object::relocation::patch.
+abbrev pub patch : ℕ → ℕ → ℕ → ℕ
+patch old preserve bits = bit_or (bit_and old preserve) (bit_and bits (0xffffffff - preserve))
+
+pub disjoint : (old m bits n : ℕ) → bit_and m n ≡ 0 →
+    bit_or (bit_and old m) (bit_and bits n) ≡ bit_and old m + bit_and bits n
+disjoint old m bits n masks = bit_or-eq-add _ _
+    (rw (bit_and_assoc old m, bit_and_comm bits n, ← bit_and_assoc m n bits,
+         masks, zero-bit_and bits, bit_and-zero old) refl)
+
+pub direct_bits : (w i : ℕ) → w < 2 ^ 32 → i < 2 ^ 26 →
+    patch w 0xfc000000 i ≡ w / 67108864 * 67108864 + i
+direct_bits w i ok bound = rw (disjoint w 0xfc000000 i 0x03ffffff refl) (grind bit_laws)
+
+pub condition_bits : (w i : ℕ) → w < 2 ^ 32 → i < 2 ^ 19 →
+    patch w 0xff00001f (i * 32) ≡ w / 16777216 * 16777216 + i * 32 + w % 32
+condition_bits w i ok bound = rw (disjoint w 0xff00001f (i * 32) 0x00ffffe0 refl) (grind bit_laws)
+
+pub low12_bits : (w i : ℕ) → w < 2 ^ 32 → i < 4096 →
+    patch w 0xffc003ff (i * 1024) ≡ w / 4194304 * 4194304 + i * 1024 + w % 1024
+low12_bits w i ok bound = rw (disjoint w 0xffc003ff (i * 1024) 0x003ffc00 refl) (grind bit_laws)
+
+pub wide_bits : (w i : ℕ) → w < 2 ^ 32 → i < 65536 →
+    patch w 0xffe0001f (i * 32) ≡ w / 2097152 * 2097152 + i * 32 + w % 32
+wide_bits w i ok bound = rw (disjoint w 0xffe0001f (i * 32) 0x001fffe0 refl) (grind bit_laws)
+
+pub page_patch : (rd old i : ℕ) → rd < 32 → old < 2097152 → i < 2097152 →
+    patch (0x90000000 + page_bits old + rd) 0x9f00001f (page_bits i) ≡ 0x90000000 + page_bits i + rd
+page_patch rd old i r a b =
+    rw (disjoint (0x90000000 + page_bits old + rd) 0x9f00001f (page_bits i) 0x60ffffe0 refl)
+        (grind bit_laws)
+
+abbrev pub direct : ℕ → ℕ → ℕ
+direct old i = little (patch old 0xfc000000 i)
+
+abbrev pub conditional : ℕ → ℕ → ℕ
+conditional old i = little (patch old 0xff00001f (i * 32))
+
+pub decode_b : (w i : ℕ) → w / 67108864 ≡ 5 → i < 67108864 →
+    decode (direct w i) ≡ Direct false i
+decode_b w i op small =
+    let a : ltb (5 * 67108864 + i) 4294967296 ≡ true = grind_qf in
+    let b : (5 * 67108864 + i) / 67108864 ≡ 5 = omega in
+    let c : (5 * 67108864 + i) % 67108864 ≡ i = omega in
+    rw (direct_bits w i (omega) small, op, fetch32 (5 * 67108864 + i) (omega), a, b, c) refl
+
+pub decode_bl : (w i : ℕ) → w / 67108864 ≡ 37 → i < 67108864 →
+    decode (direct w i) ≡ Direct true i
+decode_bl w i op small =
+    let a : ltb (37 * 67108864 + i) 4294967296 ≡ true = grind_qf in
+    let b : (37 * 67108864 + i) / 67108864 ≡ 37 = omega in
+    let c : (37 * 67108864 + i) % 67108864 ≡ i = omega in
+    rw (direct_bits w i (omega) small, op, fetch32 (37 * 67108864 + i) (omega), a, b, c) refl
+
+pub decode_cc : (w i : ℕ) → w / 16777216 ≡ 84 → w % 32 < 16 → i < 524288 →
+    decode (conditional w i) ≡ Conditional (w % 32) i
+decode_cc w i op valid small =
+    let x = 84 * 16777216 + i * 32 + w % 32 in
+    let ok : ltb x 4294967296 ≡ true = grind_qf in
+    let major : x / 67108864 ≡ 21 = omega in
+    let head : x / 16777216 ≡ 84 = omega in
+    let bit : set x 4 ≡ false = grind_qf in
+    let code : x % 16 ≡ w % 32 = omega in
+    let imm : x / 32 % 524288 ≡ i = omega in
+    rw (condition_bits w i (omega) small, op, fetch32 x (omega), ok, major, head, bit, code, imm) refl
+
+-- Composition from the exact relocation masks to decoded state changes.
+-- The starting instruction can contain any previous in-field displacement.
+pub jump_to : (map : Map) (s : State) (t w : ℕ) →
+    w / 67108864 ≡ 5 → s.pc < W → t < W → aligned s.pc → aligned t →
+    in_range s.pc t 134217728 →
+    execute map s (decode (direct w (imm26 s.pc t))) ≡ Next (record s { pc = t })
+jump_to map s t w op p q a b r =
+    rw (decode_b w (imm26 s.pc t) op (omega), target26 s.pc t p q a b r) refl
+
+pub call_to : (map : Map) (s : State) (t w : ℕ) →
+    w / 67108864 ≡ 37 → s.pc < W → t < W → aligned s.pc → aligned t →
+    in_range s.pc t 134217728 →
+    execute map s (decode (direct w (imm26 s.pc t))) ≡
+    Next (record s { pc = t; r = put s.r 30 (wrap (s.pc + 4)) })
+call_to map s t w op p q a b r =
+    rw (decode_bl w (imm26 s.pc t) op (omega), target26 s.pc t p q a b r) refl
+
+pub jump_if : (map : Map) (s : State) (t w : ℕ) →
+    w / 16777216 ≡ 84 → w % 32 < 16 → s.pc < W → t < W → aligned s.pc → aligned t →
+    in_range s.pc t 1048576 →
+    execute map s (decode (conditional w (imm19 s.pc t))) ≡
+    Next (record s { pc = cond (holds s.nzcv (w % 32)) t (wrap (s.pc + 4)) })
+jump_if map s t w op valid p q a b r =
+    rw (decode_cc w (imm19 s.pc t) op valid (omega), target19 s.pc t p q a b r) refl

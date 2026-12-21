@@ -1,0 +1,52 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Bind each statement to its own ELF64 program headers. A wrong
+-- architecture, entry, permission, alignment, size or RELA tag fails here.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌
+from std.Bool use true
+from std.Path use refl, ◌≡◌
+from A64.Decode use decode, Bad
+from A64.Elf use shape, relative, read64, address, readable, maps, outside, after_rx, va, memsz
+from A64.ContractImage use file as c, length as clen, image as program, offset, addend
+from A64.MinimumImage use file as m, length as mlen, image as minimum
+from A64.WideImage use file as w, length as wlen, image as wide
+
+pub contract_header : shape c clen 0xc050 0x18000 ≡ true
+contract_header = refl
+
+pub minimum_header : shape m mlen 0xc120 0x18000 ≡ true
+minimum_header = refl
+
+pub wide_header : shape w wlen 0x114c0 0x20000 ≡ true
+wide_header = refl
+
+pub rela_table : (relative c ≡ true) ×
+    (va c 3 ≤ offset) × (offset + 8 ≤ va c 3 + memsz c 3) ×
+    (va c 2 ≤ addend) × (addend + 4 ≤ va c 2 + memsz c 2) ×
+    (0x1c010 ≤ va c 3 + memsz c 3)
+rela_table = (refl, omega, omega, omega, omega, omega)
+
+pub process_entry : read64 c 24 ≡ 0xc050
+process_entry = refl
+
+pub contract_code : (a : ℕ) → 0xc000 ≤ a → a + 4 ≤ 0x18000 →
+    (address c a ≡ a) × (readable c clen a ≡ true) × (program a ≡ c a)
+contract_code a = maps c clen 0xc050 0x18000 a contract_header
+
+pub minimum_code : (a : ℕ) → 0xc000 ≤ a → a + 4 ≤ 0x18000 →
+    (address m a ≡ a) × (readable m mlen a ≡ true) × (minimum a ≡ m a)
+minimum_code a = maps m mlen 0xc120 0x18000 a minimum_header
+
+pub wide_code : (a : ℕ) → 0xc000 ≤ a → a + 4 ≤ 0x20000 →
+    (address w a ≡ a) × (readable w wlen a ≡ true) × (wide a ≡ w a)
+wide_code a = maps w wlen 0x114c0 0x20000 a wide_header
+
+pub no_ro : (a : ℕ) → a + 1 ≤ 0xc000 →
+    (decode (program a) ≡ Bad) × (decode (minimum a) ≡ Bad) × (decode (wide a) ≡ Bad)
+no_ro a h = (rw (outside c clen a h) refl, rw (outside m mlen a h) refl, rw (outside w wlen a h) refl)
+
+pub no_data : (a : ℕ) → 0x18000 ≤ a →
+    (decode (program a) ≡ Bad) × (decode (minimum a) ≡ Bad)
+no_data a h = (rw (after_rx c clen a h) refl, rw (after_rx m mlen a h) refl)
+
+pub no_wide_data : (a : ℕ) → 0x20000 ≤ a → decode (wide a) ≡ Bad
+no_wide_data a h = rw (after_rx w wlen a h) refl

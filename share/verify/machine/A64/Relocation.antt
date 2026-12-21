@@ -1,0 +1,97 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from native.Bool use ltb
+from std.Bool use Bool, true, cond
+from std.Path use ◌≡◌
+from A64.Word use W, wrap, signed_add
+
+-- A64 offsets are relative to the address of the branch, not to PC + 4.
+-- These equations model Field::value and close_or in object/src/relocation.rt.
+abbrev pub distance : ℕ → ℕ → ℕ
+distance pc target = wrap (target + W - pc)
+
+abbrev pub in_range : ℕ → ℕ → ℕ → Type 0
+in_range pc target half = (pc ≤ target + half) × (target < pc + half)
+
+abbrev pub aligned : ℕ → Type 0
+aligned p = p % 4 ≡ 0
+
+abbrev pub imm26 : ℕ → ℕ → ℕ
+imm26 p t = distance p t / 4 % 67108864
+
+abbrev pub imm19 : ℕ → ℕ → ℕ
+imm19 p t = distance p t / 4 % 524288
+
+abbrev pub imm14 : ℕ → ℕ → ℕ
+imm14 p t = distance p t / 4 % 16384
+
+pub target26 : (p t : ℕ) → p < W → t < W → aligned p → aligned t →
+    in_range p t 134217728 → signed_add p (imm26 p t) 33554432 4 ≡ t
+target26 p t hp ht apc at range = grind_qf (range.0, range.1)
+
+pub target19 : (p t : ℕ) → p < W → t < W → aligned p → aligned t →
+    in_range p t 1048576 → signed_add p (imm19 p t) 262144 4 ≡ t
+target19 p t hp ht apc at range = grind_qf (range.0, range.1)
+
+pub target14 : (p t : ℕ) → p < W → t < W → aligned p → aligned t →
+    in_range p t 32768 → signed_add p (imm14 p t) 8192 4 ≡ t
+target14 p t hp ht apc at range = grind_qf (range.0, range.1)
+
+-- ADRP splits a 21-bit delta between immlo and immhi. The ELF segment
+-- alignment (16 KiB on Android) does not change this architectural 4 KiB page.
+abbrev pub pages : ℕ → ℕ → ℕ
+pages p t = distance (p / 4096) (t / 4096) % 2097152
+
+abbrev pub page_bits : ℕ → ℕ
+page_bits n = n % 4 * 536870912 + n / 4 % 524288 * 32
+
+abbrev pub page_field : ℕ → ℕ
+page_field w = w / 536870912 % 4 + 4 * (w / 32 % 524288)
+
+pub adrp_split : (n rd : ℕ) → n < 2097152 → rd < 32 →
+    page_field (2415919104 + page_bits n + rd) ≡ n
+adrp_split n rd small reg = omega
+
+pub target_page : (p t : ℕ) → p < W → t < W →
+    in_range (p / 4096) (t / 4096) 1048576 →
+    signed_add (p / 4096 * 4096) (pages p t) 1048576 4096 + t % 4096 ≡ t
+target_page p t hp ht range = grind_qf (range.0, range.1)
+
+-- True exactly for [-half,half) when both addresses are in the low half
+-- of the 64-bit address space. This models the unsigned wrapping test.
+abbrev pub close : ℕ → ℕ → ℕ → Bool
+close p t half = ltb (wrap (distance p t + half)) (half + half)
+
+pub fits_iff : (p t half : ℕ) → p < 9223372036854775808 → t < 9223372036854775808 →
+    half < 9223372036854775808 →
+    ((close p t half ≡ true → in_range p t half) × (in_range p t half → close p t half ≡ true))
+fits_iff p t half hp ht hh = (λ taken. (grind_qf, grind_qf), λ r. grind_qf (r.0, r.1))
+
+abbrev pub choose : ℕ → ℕ → ℕ → ℕ → ℕ
+choose p t half gap = cond (close p t half) (distance p t) gap
+
+pub stub26 : (p t gap : ℕ) → p < 9223372036854775808 → t < 9223372036854775808 →
+    aligned p → aligned t → aligned gap → gap < 134217728 →
+    signed_add p (choose p t 134217728 gap / 4 % 67108864) 33554432 4
+      ≡ cond (close p t 134217728) t (p + gap)
+stub26 p t gap hp ht a b c g = grind_qf (target26 p t (omega) (omega) a b, fits_iff p t 134217728 hp ht (omega))
+
+pub stub19 : (p t gap : ℕ) → p < 9223372036854775808 → t < 9223372036854775808 →
+    aligned p → aligned t → aligned gap → gap < 1048576 →
+    signed_add p (choose p t 1048576 gap / 4 % 524288) 262144 4
+      ≡ cond (close p t 1048576) t (p + gap)
+stub19 p t gap hp ht a b c g = grind_qf (target19 p t (omega) (omega) a b, fits_iff p t 1048576 hp ht (omega))
+
+-- Linker-generated MOVZ then three MOVKs. Each replaces one entire lane.
+abbrev pub keep : ℕ → ℕ → ℕ → ℕ
+keep x imm place = x % place + (imm % 65536 + x / (65536 * place) * 65536) * place
+
+abbrev pub load64 : ℕ → ℕ
+load64 x =
+    let a = x % 65536 in
+    let b = keep a (x / 65536 % 65536) 65536 in
+    let c = keep b (x / 4294967296 % 65536) 4294967296 in
+    keep c (x / 281474976710656) 281474976710656
+
+pub materialize : (x : ℕ) → x < W → load64 x ≡ x
+materialize x h = omega

@@ -1,0 +1,32 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The one varying instruction of the byte-returning main. Its word must
+-- be the little-endian MOVZ x6, #n. All other positions are the same as
+-- in the reviewed contract image. The original image is a direct witness.
+from Prim.Native.Nat use ℕ, ◌<◌
+from native.Bool use eqb
+from std.Bool use false, cond
+from std.Path use refl, ap, ◌≡◌, ◌∙◌
+from A64.Machine use Bank, put
+from A64.Decode use decode, MoveZ
+from A64.Word use little
+from A64.Immediate use immediate, decode_z
+from A64.ContractImage use image
+
+pub record Form : Type 0 where
+    pub n : ℕ
+    pub fits : n < 256
+    pub code : Bank
+    pub literal : code 0xc02c ≡ little (immediate false 6 n 0)
+    pub other : (a : ℕ) → eqb 0xc02c a ≡ false → code a ≡ image a
+
+abbrev pub original : Form
+original = record { n = 7; fits = omega; code = image; literal = refl; other = λ _ _. refl }
+
+abbrev pub variant : (n : ℕ) → n < 256 → Form
+variant n fits = record {
+    n = n; fits = fits; code = put image 0xc02c (little (immediate false 6 n 0));
+    literal = refl; other = λ a away. ap (λ b. cond b (little (immediate false 6 n 0)) (image a)) away;
+}
+
+pub decoded : (f : Form) → decode (f.code 0xc02c) ≡ MoveZ 6 f.n 1
+decoded f = ap decode f.literal ∙ decode_z 6 f.n 0 (omega) (omega f.fits) (omega)

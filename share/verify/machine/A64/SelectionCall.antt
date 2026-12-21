@@ -1,0 +1,90 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Follow BL, the stack checks, the two branches of minimum, RET, the
+-- caller's spill/reload, and its comparison with the selected constant.
+from Prim.Native.Nat use ℕ, ◌<◌, ◌+◌, ◌-◌
+from native.Bool use ltb, eqb
+from std.Bool use Bool, true, false, cond
+from std.Path use ap, refl, ◌≡◌, ◌∙◌
+from A64.Word use W
+from A64.Flags use cmp
+from A64.Machine use State, Next, run, execute, step, fetch, forward, chain
+from A64.Selection use Inputs, map, call, state, smaller, first_cost
+from A64.CompareImmediate use cmp_imm
+from A64.TestByte use lower, same, chosen, pack
+from A64.Script use bias
+from A64.Decode use Select01, InsertByte, ExtractByte
+mod _ (i : Inputs) where
+  abbrev first : State
+  first = state i (run (map i) 14 (call i))
+
+  pub enter : (run (map i) 14 (call i) ≡ Next first) ×
+      (first.pc ≡ bias + 0xc048) × (first.r 6 ≡ i.x) × (first.r 17 ≡ i.y) ×
+      (first.nzcv ≡ cmp i.x i.y)
+  enter = (refl, refl, refl, refl, refl)
+
+  abbrev test : Bool → State
+  test p = chosen first p
+
+  pub ordered : run (map i) 17 (call i) ≡ Next (test (ltb i.x i.y))
+  ordered = chain (map i) 14 3 (call i) first _ enter.0
+      (pack (map i) first 2 (ltb i.x i.y) refl refl refl
+          (lower i.x i.y (omega i.left) (omega i.right)))
+
+  abbrev pub result : Bool → ℕ
+  result p = cond p i.x i.y
+
+  abbrev pub returned : Bool → State
+  returned p = state i (run (map i) (cond p 12 10) (test p))
+
+  pub leave : (p : Bool) →
+      (run (map i) (cond p 12 10) (test p) ≡ Next (returned p)) ×
+      ((returned p).pc ≡ bias + 0xc0c8) × ((returned p).r 6 ≡ result p) ×
+      ((returned p).r 18 ≡ 0x12345678) × ((returned p).sp ≡ (call i).sp) ×
+      ((returned p).r 29 ≡ (call i).r 29)
+  leave true = (refl, refl, refl, refl, refl, refl)
+  leave false = (refl, refl, refl, refl, refl, refl)
+
+  pub callee : (run (map i) (first_cost i) (call i) ≡ Next (returned (ltb i.x i.y))) ×
+      ((returned (ltb i.x i.y)).r 6 ≡ smaller i)
+  callee =
+      let p = ltb i.x i.y in
+      let cost : first_cost i ≡ 17 + cond p 12 10 = grind_qf in
+      (rw cost (chain (map i) 17 (cond p 12 10) (call i) (test p) _ ordered (leave p).0),
+       (leave p).2)
+
+  abbrev check : Bool → State
+  check p = state i (run (map i) 2 (returned p))
+
+  pub reload : (p : Bool) → (run (map i) 2 (returned p) ≡ Next (check p)) ×
+      ((check p).pc ≡ bias + 0xc0d0) × ((check p).r 6 ≡ result p)
+  reload true = (refl, refl, refl)
+  reload false = (refl, refl, refl)
+
+  abbrev flags : Bool → State
+  flags p = record (forward (check p)) { nzcv = cmp (result p) i.k }
+
+  pub compare : (p : Bool) → step (map i) (check p) ≡ Next (flags p)
+  compare p =
+      let site = (reload p).1 in
+      let opcode = cmp_imm 6 i.k (omega) i.test in
+      ap (execute (map i) (check p))
+          (ap (fetch (map i)) site ∙ opcode)
+      ∙ ap (λ x. Next (record (forward (check p)) { nzcv = cmp x i.k })) (reload p).2
+
+  abbrev pub branch : Bool → Bool → State
+  branch p q = chosen (flags p) q
+
+  pub below : (p : Bool) → result p < W
+  below true = omega i.left
+  below false = omega i.right
+
+  pub tested : (p : Bool) →
+      run (map i) 6 (returned p) ≡ Next (branch p (eqb (result p) i.k))
+  tested p =
+      let a : fetch (map i) (flags p).pc ≡ Select01 17 1 = rw (reload p).1 refl in
+      let b : fetch (map i) (forward (flags p)).pc ≡ InsertByte 6 17 = rw (reload p).1 refl in
+      let c : fetch (map i) (forward (forward (flags p))).pc ≡ ExtractByte 6 6 = rw (reload p).1 refl in
+      chain (map i) 2 4 (returned p) (check p) _ (reload p).0
+          (chain (map i) 1 3 (check p) (flags p) _ (compare p)
+             (pack (map i) (flags p) 1 (eqb (result p) i.k) a b c
+                (same (result p) i.k (below p) (omega i.test))))

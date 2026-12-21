@@ -1,0 +1,121 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- ELF64 little-endian fields, indexed by *file offset*. This models
+-- Rattle's fixed layout, not arbitrary ELF loading. Section tables,
+-- build IDs and the symbol table are never used to fetch instructions.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌%◌, ◌/◌, ◌≤◌
+from native.Bool use eqb, leb
+from std.Bool use Bool, cond, true, ◌&&◌
+from std.Path use refl, ◌≡◌
+from A64.Machine use Bank
+
+abbrev pub read64 : Bank → ℕ → ℕ
+read64 f a = f a + 4294967296 * f (a + 4)
+
+abbrev pub ph : Bank → ℕ → ℕ
+ph f i = read64 f 32 + (f 52 / 65536) * i
+
+abbrev pub kind : Bank → ℕ → ℕ
+kind f i = f (ph f i)
+
+abbrev pub flags : Bank → ℕ → ℕ
+flags f i = f (ph f i + 4)
+
+abbrev pub pos : Bank → ℕ → ℕ
+pos f i = read64 f (ph f i + 8)
+
+abbrev pub va : Bank → ℕ → ℕ
+va f i = read64 f (ph f i + 16)
+
+abbrev pub filesz : Bank → ℕ → ℕ
+filesz f i = read64 f (ph f i + 32)
+
+abbrev pub memsz : Bank → ℕ → ℕ
+memsz f i = read64 f (ph f i + 40)
+
+abbrev pub align : Bank → ℕ → ℕ
+align f i = read64 f (ph f i + 48)
+
+abbrev pub header : Bank → ℕ → Bool
+header f start =
+    eqb (f 0) 0x464c457f && eqb (f 4) 0x00010102 &&
+    eqb (f 16 % 65536) 3 && eqb (f 16 / 65536) 183 &&
+    eqb (f 20) 1 && eqb (read64 f 24) start && eqb (read64 f 32) 64 &&
+    eqb (f 48) 0 && eqb (f 52 % 65536) 64 && eqb (f 52 / 65536) 56 &&
+    eqb (f 56 % 65536) 7
+
+abbrev pub load : Bank → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bool
+load f len i perms start disk mem =
+    eqb (kind f i) 1 && eqb (flags f i) perms &&
+    eqb (pos f i) start && eqb (va f i) start && eqb (align f i) 16384 &&
+    eqb (filesz f i) disk && eqb (memsz f i) mem &&
+    leb (pos f i + disk) len && leb disk mem && eqb (start % 16384) 0
+
+-- All seven program headers are accounted for. There is no interpreter
+-- or fourth mapping. The stack request is non-executable.
+abbrev pub layout_at : Bank → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bool
+layout_at f len start code_at data_at writable mapped =
+    header f start &&
+    eqb (kind f 0) 6 && eqb (pos f 0) 64 && eqb (filesz f 0) (7 * 56) &&
+    leb 0x4000 code_at && load f len 1 4 0 code_at code_at &&
+    load f len 2 5 code_at (data_at - code_at) (data_at - code_at) &&
+    load f len 3 6 data_at writable mapped && leb 0x4000 writable &&
+    eqb (writable % 16384) 0 && eqb (mapped % 16384) 0 &&
+    leb (data_at + mapped) 18446744073709551616 &&
+    eqb (kind f 4) 2 && eqb (flags f 4) 4 && eqb (va f 4) 0x208 &&
+    eqb (pos f 4) 0x208 && eqb (filesz f 4) 0xa0 && eqb (memsz f 4) 0xa0 &&
+    eqb (kind f 5) 0x6474e551 && eqb (flags f 5) 6 && eqb (kind f 6) 4 &&
+    leb code_at start && leb (start + 4) data_at && eqb (start % 4) 0
+
+-- Small examples use three read-only pages. An application may have
+-- additional .rodata pages before its executable segment.
+abbrev pub shape : Bank → ℕ → ℕ → ℕ → Bool
+shape f len start data_at = layout_at f len start 0xc000 data_at 0x4000 0x10010000
+
+abbrev pub address : Bank → ℕ → ℕ
+address f a = pos f 2 + (a - va f 2)
+
+abbrev pub readable : Bank → ℕ → ℕ → Bool
+readable f len a =
+    eqb (kind f 2) 1 && eqb (flags f 2) 5 && leb (va f 2) a &&
+    leb (a + 4) (va f 2 + filesz f 2) && leb (address f a + 4) len
+
+-- Only named file bytes are present. An omitted instruction is zero and
+-- the decoder rejects it. Even a supplied word outside RX is never code.
+abbrev pub text : Bank → ℕ → ℕ → ℕ
+text f len a = cond (readable f len a) (f (address f a)) 0
+
+pub maps : (f : Bank) (len start data_at a : ℕ) → shape f len start data_at ≡ true →
+    0xc000 ≤ a → a + 4 ≤ data_at →
+    (address f a ≡ a) × (readable f len a ≡ true) × (text f len a ≡ f a)
+maps f len start data_at a ok lo hi =
+    let addr : address f a ≡ a = grind_qf in
+    let can : readable f len a ≡ true = grind_qf in
+    (addr, can, rw (can, addr) refl)
+
+pub outside : (f : Bank) (len a : ℕ) → (a + 1 ≤ va f 2) → text f len a ≡ 0
+outside f len a ro = grind_qf
+
+pub after_rx : (f : Bank) (len a : ℕ) → va f 2 + filesz f 2 ≤ a → text f len a ≡ 0
+after_rx f len a hi = grind_qf
+
+abbrev pub dynamic : Bank → ℕ → ℕ
+dynamic f i = read64 f (pos f 4 + i * 8)
+
+-- Rattle emits DT_FLAGS_1, DT_RELA, DT_RELASZ, DT_RELAENT and the
+-- single-symbol hash/string tables. Index 18 is DT_NULL.
+abbrev pub relative_table : Bank → ℕ → Bool
+relative_table f count =
+    eqb (dynamic f 0) 0x6ffffffb && eqb (dynamic f 1) 0x08000000 &&
+    eqb (dynamic f 2) 7 && eqb (dynamic f 3) 0x4000 &&
+    eqb (dynamic f 4) 8 && eqb (dynamic f 5) (count * 24) &&
+    eqb (dynamic f 6) 9 && eqb (dynamic f 7) 24 &&
+    eqb (dynamic f 8) 6 && eqb (dynamic f 10) 11 &&
+    eqb (dynamic f 12) 5 && eqb (dynamic f 14) 10 &&
+    eqb (dynamic f 16) 4 && eqb (dynamic f 18) 0 &&
+    leb (dynamic f 3 + dynamic f 5) (filesz f 1)
+
+abbrev pub relative : Bank → Bool
+relative f = relative_table f 1
+
+abbrev pub rela : Bank → ℕ → ℕ
+rela f field = read64 f (pos f 1 + (dynamic f 3 - va f 1) + field * 8)

@@ -1,0 +1,1803 @@
+--@ antt-checked 98
+--@ seal 16e42cf841517b6480b5e953c4900e7a8ab4dba7ea9f8674e798d154ee3f2dea
+--@ kernel antt-checked-98/0.0.0/src-a2ead2c543086500419b015da6c2c0641ccb266c9d5d342b0675902c337a322f.bid-852f901b72758f82bc9b5f3fbdf4758af5ba1e4e
+--@ module RattleContracts.Steps
+--@ library RattleContracts
+--@ source sha256:8d69130eb5902f53f47fc3398b7d0baeebc4e4e2cf53fb8c636034860025cb4a
+--@ content sha256:fdf1c3a83567d13a48d76ac4dca8799b6fd17f4e4a0ca27fc2f00b84bea89f46
+--@ exports sha256:29cc499fcc9217edaf90373dd53d9ee594eedd04c4728b7474ab9e3fa52e0d7f sha256:f16ccc52764a02d83eac4fddede45b630810e9ab2cba7a602090ddd1f690cae5
+--@ shows 28802
+--@ import RattleAssertions.Assertion - -
+--@ import RattleAssertions.Derived - -
+--@ import RattleAssertions.Quantifiers - -
+--@ import RattleContracts.Bounds - -
+--@ import RattleContracts.Crate - -
+--@ import RattleContracts.Thread - -
+--@ import RattleDenotation.Denotation - -
+--@ import RattleDenotation.Expressions - -
+--@ import RattleDenotation.Operations - -
+--@ import RattleLanguage.Syntax - -
+--@ import RattleLanguage.Types - -
+--@ import RattleLanguage.Value - -
+--@ import RattleOwnership.Alive - -
+--@ import RattleOwnership.Formula - -
+--@ import RattleOwnership.Lifetime - -
+--@ import RattleOwnership.Meaning - -
+--@ import RattleOwnership.Setting - -
+--@ import RattleOwnership.Stored.Setting - -
+--@ import RattleOwnership.Tokens - -
+--@ import RattleOwnership.Values - -
+--@ import RattleSep.Milestones - -
+--@ import RattleSep.Proofs.Fold - -
+--@ import RattleSep.Script - -
+--@ import RattleSep.Statements.Control - -
+--@ import RattleSep.Statements.Known - -
+--@ import RattleSep.Statements.Rules - -
+--@ import RattleSep.Statements.Steps - -
+--@ import RattleSep.Statements.Symbolic - -
+--@ import RattleSep.Triple - -
+--@ import RattleSpecs.Accounts - -
+--@ import RattleSpecs.Contract - -
+--@ import RattleSpecs.Forms.Picking - -
+--@ import RattleSpecs.Proofs.SepAssertion - -
+--@ import RattleSpecs.Proofs.SepMilestones - -
+--@ import RattleSpecs.Proofs.SepQuantifiers - -
+--@ import RattleSpecs.Proofs.SepRule - -
+--@ import RattleSpecs.Proofs.SepScript - -
+--@ import RattleSpecs.Proofs.SepTriple - -
+--@ import RattleSpecs.Proofs.SepTripleStarting - -
+--@ import RattleSpecs.Proofs.TypesStoredWorld - -
+--@ import RattleSpecs.Steps - -
+--@ import RattleSpecs.Thread - -
+--@ import RattleTriples.Fold - -
+--@ import RattleTriples.Measure - -
+--@ import RattleTriples.Memory - -
+--@ import RattleTriples.Milestones - -
+--@ import RattleTriples.Obligations - -
+--@ import RattleTriples.Rule - -
+--@ import RattleTriples.Triple - -
+--@ import RattleTypes.Rules.Invariants - -
+--@ import RattleTypes.Setting - -
+--@ import RattleTypes.World - -
+--@ import std.List - -
+--@ import std.Logic - -
+--@ import std.Option - -
+--@ import std.Path - -
+--@ saw RattleAssertions.Ghost - -
+--@ saw RattleAssertions.Shares - -
+--@ saw RattleLanguage.Layout.Scalars - -
+--@ saw RattleLanguage.Options - -
+--@ saw RattleLanguage.Target - -
+--@ saw RattleMachine.History - -
+--@ saw RattleMachine.World - -
+--@ saw RattleMemory.Memory - -
+--@ saw RattleOwnership.Atom - -
+--@ saw RattleOwnership.Formula.Binders - -
+--@ saw RattleOwnership.Needs - -
+--@ saw RattleOwnership.Shift - -
+--@ saw RattleOwnership.Stage - -
+--@ saw RattleOwnership.Stored.Meaning - -
+--@ saw RattleOwnership.Stored.World - -
+--@ saw RattleSpecs.Crate - -
+--@ saw RattleTrees.Node - -
+--@ saw RattleTrees.Tree - -
+--@ saw RattleTriples.State - -
+--@ saw native.Bool - -
+--@ saw native.Compare - -
+--@ saw native.List - -
+--@ saw seplogic.Bi.Basic.Defs - -
+--@ saw seplogic.Bi.Basic.Defs.Entailment - -
+--@ saw std.Bool - -
+--@ saw std.List.Defs - -
+--@ stands 0 2 47 15 30
+--@ stands 0 47 70 30
+--@ stands 2 13 65 67 17 69 16 15 36 41 40 31 23
+--@ stands 13 67 17 69 16
+--@ stands 13 67 69 16 15 41 40 30
+--@ stands 30 27
+--@ stands 36 50
+--@ stands 45 47
+--@ stands 55 2 13 65 67 17 69 16 15 36 41 40 30 31
+--@ stands 55 5
+--@ stands 55 15 36
+--@ reaches Prim RattleAssertions RattleContracts RattleDenotation RattleGuarantees RattleIeee RattleIntegers RattleLanguage RattleMachine RattleMemory RattleOwnership RattleSep RattleSpecs RattleTrees RattleTriples RattleTypes collections native seplogic std
+--@ imports-written RattleAssertions.Assertion RattleAssertions.Derived RattleAssertions.Quantifiers RattleContracts.Bounds RattleContracts.Crate RattleContracts.Thread RattleDenotation.Denotation RattleDenotation.Expressions RattleDenotation.Operations RattleLanguage.Syntax RattleLanguage.Types RattleLanguage.Value RattleOwnership.Alive RattleOwnership.Formula RattleOwnership.Lifetime RattleOwnership.Meaning RattleOwnership.Setting RattleOwnership.Stored.Setting RattleOwnership.Tokens RattleOwnership.Values RattleSep.Milestones RattleSep.Proofs.Fold RattleSep.Script RattleSep.Statements.Control RattleSep.Statements.Known RattleSep.Statements.Rules RattleSep.Statements.Steps RattleSep.Statements.Symbolic RattleSep.Triple RattleSpecs.Accounts RattleSpecs.Contract RattleSpecs.Forms.Picking RattleSpecs.Proofs.SepAssertion RattleSpecs.Proofs.SepMilestones RattleSpecs.Proofs.SepQuantifiers RattleSpecs.Proofs.SepRule RattleSpecs.Proofs.SepScript RattleSpecs.Proofs.SepTriple RattleSpecs.Proofs.SepTripleStarting RattleSpecs.Proofs.TypesStoredWorld RattleSpecs.Steps RattleSpecs.Thread RattleTriples.Fold RattleTriples.Measure RattleTriples.Memory RattleTriples.Milestones RattleTriples.Obligations RattleTriples.Rule RattleTriples.Triple RattleTypes.Rules.Invariants RattleTypes.Setting RattleTypes.World std.List std.Logic std.Option std.Path RattleLanguage.Options
+--@ declarations 25
+--@ limits steps 50000000 bytes 8589934592 nodes 536870912
+--@ natives nat string
+--@ walked Prim.Native.Nat 162 177 n Prim.Native.String 191 209 n RattleAssertions.Assertion 226 252 n RattleAssertions.Derived 312 336 n RattleAssertions.Quantifiers 360 388 n RattleContracts.Bounds 404 426 n RattleContracts.Crate 449 470 n RattleContracts.Thread 498 520 n RattleDenotation.Denotation 546 573 n RattleDenotation.Expressions 594 622 n RattleDenotation.Operations 654 681 n RattleLanguage.Options 5588 5619 n RattleLanguage.Syntax 702 723 n RattleLanguage.Types 775 795 n RattleLanguage.Value 855 875 n RattleOwnership.Alive 899 920 n RattleOwnership.Formula 943 966 n RattleOwnership.Lifetime 1015 1039 n RattleOwnership.Meaning 1059 1082 n RattleOwnership.Setting 1111 1134 n RattleOwnership.Stored.Setting 1230 1260 n RattleOwnership.Tokens 1286 1308 n RattleOwnership.Values 1324 1346 n RattleSep.Milestones 1364 1384 n RattleSep.Proofs.Fold 1419 1440 n RattleSep.Script 1459 1475 n RattleSep.Statements.Control 1500 1528 n RattleSep.Statements.Known 1687 1713 n RattleSep.Statements.Rules 1729 1755 n RattleSep.Statements.Steps 1796 1822 n RattleSep.Statements.Symbolic 1919 1948 n RattleSep.Triple 2143 2159 n RattleSpecs.Accounts 2211 2231 n RattleSpecs.Contract 2248 2268 n RattleSpecs.Crate 482 492 i RattleSpecs.Forms.Picking 2302 2327 n RattleSpecs.Proofs.SepAssertion 2373 2404 n RattleSpecs.Proofs.SepMilestones 2540 2572 n RattleSpecs.Proofs.SepQuantifiers 2601 2634 n RattleSpecs.Proofs.SepRule 2668 2694 n RattleSpecs.Proofs.SepScript 2718 2746 n RattleSpecs.Proofs.SepTriple 2909 2937 n RattleSpecs.Proofs.SepTripleStarting 2965 3001 n RattleSpecs.Proofs.TypesStoredWorld 3021 3056 n RattleSpecs.Steps 3085 3102 n RattleSpecs.Thread 3133 3151 n RattleTriples.Fold 3176 3194 n RattleTriples.Measure 3227 3248 n RattleTriples.Memory 3266 3286 n RattleTriples.Milestones 3315 3339 n RattleTriples.Obligations 3361 3386 n RattleTriples.Rule 3406 3424 n RattleTriples.Triple 3486 3506 n RattleTypes.Rules.Invariants 3530 3558 n RattleTypes.Setting 3583 3602 n RattleTypes.World 3623 3640 n std.List 3663 3671 n std.List.Defs 3676 3680 i std.Logic 3701 3710 n std.Option 3724 3734 n std.Path 3763 3771 n
+--@ paths RattleLanguage.Options.traverse 5588 5619 w
+--@ unused 
+--@ warnings []
+--@ handles 
+--@ holes []
+--@ axioms []
+--@ rests-on []
+--@ notes []
+--@ reads complete 1037 57060
+--@ items 69
+--@ directory 12102
+--@ head xxh64:509307d85c36a9c9
+--@ interface {"derived":[],"exports":[{"fixity":null,"global":10,"pub":true,"spelling":"Frees","unfoldable":true},{"fixity":null,"global":5,"pub":true,"spelling":"HasSignature","unfoldable":true},{"fixity":null,"global":17,"pub":true,"spelling":"IsCall","unfoldable":true},{"fixity":null,"global":1,"pub":true,"spelling":"after_call","unfoldable":true},{"fixity":null,"global":2,"pub":false,"spelling":"as_typed","unfoldable":false},{"fixity":null,"global":15,"pub":true,"spelling":"by_row","unfoldable":false},{"fixity":null,"global":16,"pub":true,"spelling":"by_spec","unfoldable":false},{"fixity":null,"global":4,"pub":false,"spelling":"call_parts","unfoldable":false},{"fixity":null,"global":14,"pub":true,"spelling":"enters","unfoldable":false},{"fixity":null,"global":13,"pub":true,"spelling":"frees","unfoldable":false},{"fixity":null,"global":3,"pub":true,"spelling":"from_typed","unfoldable":false},{"fixity":null,"global":8,"pub":true,"spelling":"implementing","unfoldable":false},{"fixity":null,"global":6,"pub":true,"spelling":"implementing_spec","unfoldable":false},{"fixity":null,"global":7,"pub":true,"spelling":"implementing_with","unfoldable":false},{"fixity":null,"global":20,"pub":true,"spelling":"invoking","unfoldable":false},{"fixity":null,"global":19,"pub":true,"spelling":"invoking_by","unfoldable":false},{"fixity":null,"global":21,"pub":true,"spelling":"invoking_method","unfoldable":false},{"fixity":null,"global":22,"pub":true,"spelling":"invoking_table","unfoldable":false},{"fixity":null,"global":18,"pub":false,"spelling":"invoking_with","unfoldable":false},{"fixity":null,"global":9,"pub":true,"spelling":"leaving","unfoldable":false},{"fixity":null,"global":24,"pub":true,"spelling":"making_law","unfoldable":false},{"fixity":null,"global":12,"pub":true,"spelling":"running_is_free","unfoldable":false},{"fixity":null,"global":11,"pub":true,"spelling":"thread_is_free","unfoldable":false},{"fixity":null,"global":0,"pub":true,"spelling":"unused_by_calls","unfoldable":true},{"fixity":null,"global":23,"pub":true,"spelling":"with_laws","unfoldable":false}],"globals":[{"at-least":[[1,0,[[0,0]]]],"axiom":false,"determined":[null,null,null],"kernel":{"def":"RattleContracts.Steps.unused_by_calls"},"kind":"def","levels":["Îº","ğ“"],"module":[[4294967295,2,0],[0,0,2]],"name":"unused_by_calls","pattern":false,"private":false,"scope_name":"unused_by_calls","set":[],"span":[3872,3887],"telescope":[{"instance":"R"},{"instance":"S"},null],"unfoldable":false},{"at-least":[[1,0,[[0,0]]]],"axiom":false,"determined":[null,null,null,null,null,null,null],"kernel":{"def":"RattleContracts.Steps.after_call"},"kind":"def","levels":["Îº","ğ“"],"module":[[4294967295,2,0],[0,0,2]],"name":"after_call","pattern":false,"private":false,"scope_name":"after_call","set":[],"span":[3979,3989],"telescope":[{"instance":"R"},{"instance":"S"},null,null,null,null,null],"unfoldable":false},{"at-least":[[1,0,[[0,0]]]],"axiom":false,"determined":[null,null,null,null,null],"kernel":{"sealed":"RattleContracts.Steps.as_typed"},"kind":"def","levels":["Îº","ğ“"],"module":[[4294967295,2,0],[0,0,2]],"name":"as_typed","pattern":false,"private":true,"scope_name":"as_typed","set":[],"span":[4166,4174],"telescope":[{"instance":"R"},{"instance":"S"},null,null,null],"unfoldable":false},{"at-least":[[1,0,[[0,0]]]],"axiom":false,"determined":[null,null,null,null,null],"kernel":{"sealed":"RattleContracts.Steps.from_typed"},"kind":"def","levels":["Îº","ğ“"],"module":[[4294967295,2,0],[0,0,2]],"name":"from_typed","pattern":false,"private":false,"scope_name":"from_typed","set":[],"span":[4383,4393],"telescope":[{"instance":"R"},{"instance":"S"},null,null,null],"unfoldable":false},{"at-least":[[1,0,[[0,0]]]],"axiom":false,"determined":[null,null,null,null],"kernel":{"sealed":"RattleContracts.Steps.call_parts"},"kind":"def","levels":["Îº","ğ“"],"module":[[4294967295,2,0],[0,0,2]],"name":"call_parts","pattern":false,"private":true,"scope_name":"call_parts","set":[],"span":[4604,4614],"telescope":[{"instance":"R"},{"instance":"S"},null,null],"unfoldable":false},{"at-least":[[1,0,[[0,0]]]],"axiom":false,"determined":[null,null,null,null,null,null],"kernel":{"def":"RattleContracts.Steps.HasSignature"},"kind":"def","levels":["Îº","ğ“"],"module":[[4294967295,2,0],[0,0,2]],"name":"HasSignature","pattern":false,"private":false,"scope_name":"HasSignature","set":[],"span":[5384,5396],"telescope":[{"instance":"R"},{"instance":"S"},null,null,null,null],"unfoldable":false},{"at-least":[[1,0,[[0,0]]]],"axiom":false,"determined":[null,null,"args:16",null,null,null,null,null,null,null],"kernel":{"sealed":"RattleContracts.Steps.implementing_spec"},"kind":"def","levels":["Îº","ğ“"],"module":[[4294967295,2,0],[0,0,2]],"name":"implementing_spec","pattern":false,"private":false,"scope_name":"implementing_spec","set":[],"span":[5900,5917],"telescope":[{"instance":"R"},{"instance":"S"},"environment",null,null,null,null,null,null,null],"unfoldable":false},{"at-least":[[1,0,[[0,0]]]],"axiom":false,"determined":[null,null,"args:32",null,null,null,null,null,null,null,null],"kernel":{"sealed":"RattleContracts.Steps.implementing_with"},"kind":"def","levels":["Îº","ğ“"],"module":[[4294967295,2,0],[0,0,2]],"name":"implementing_with","pattern":false,"private":false,"scope_name":"implementing_with","set":[],"span":[7180,7197],"telescope":[{"instance":"R"},{"instance":"S"},"environment",null,null,null,null,null,null,null,null],"unfoldable":false},{"at-least":[[1,0,[[0,0]]]],"axiom":false,"determined":[null,null,"args:16",null,null,null,null,null,null,null],"kernel":{"sealed":"RattleContracts.Steps.implementing"},"kind":"def","levels":["Îº","ğ“"],"module":[[4294967295,2,0],[0,0,2]],"name":"implementing","pattern":false,"private":false,"scope_name":"implementing","set":[],"span":[9312,9324],"telescope":[{"instance":"R"},{"instance":"S"},"environment",null,null,null,null,null,null,null],"unfoldable":false},{"at-least":[[1,0,[[0,0]]]],"axiom":false,"determined":[null,null,"result","result","result","result","args:4",null,null,null],"kernel":{"sealed":"RattleContracts.Steps.leaving"},"kind":"def","levels":["Îº","ğ“"],"module":[[4294967295,2,0],[0,0,2]],"name":"leaving","pattern":false,"private":false,"scope_name":"leaving","set":[],"span":[10373,10380],"telescope":[{"instance":"R"},{"instance":"S"},"X","Î“","A","v","Q",null,null,null],"unfoldable":false},{"at-least":[[1,0,[[0,0]]]],"axiom":false,"determined":[null,null,null,null,null],"kernel":{"def":"RattleContracts.Steps.Frees"},"kind":"def","levels":["Îº","ğ“"],"module":[[4294967295,2,0],[0,0,2]],"name":"Frees","pattern":false,"private":false,"scope_name":"Frees","set":[],"span":[11140,11145],"telescope":[{"instance":"R"},{"instance":"S"},null,null,null],"unfoldable":false},{"at-least":[[1,0,[[0,0]]]],"axiom":false,"determined":[null,null,null,null],"kernel":{"sealed":"RattleContracts.Steps.thread_is_free"},"kind":"def","levels":["Îº","ğ“"],"module":[[4294967295,2,0],[0,0,2]],"name":"thread_is_free","pattern":false,"private":false,"scope_name":"thread_is_free","set":[],"span":[11298,11312],"telescope":[{"instance":"R"},{"instance":"S"},null,null],"unfoldable":false},{"at-least":[[1,0,[[0,0]]]],"axiom":false,"determined":[null,null,null,null,null,null],"kernel":{"sealed":"RattleContracts.Steps.running_is_free"},"kind":"def","levels":["Îº","ğ“"],"module":[[4294967295,2,0],[0,0,2]],"name":"running_is_free","pattern":false,"private":false,"scope_name":"running_is_free","set":[],"span":[11621,11636],"telescope":[{"instance":"R"},{"instance":"S"},null,null,null,null],"unfoldable":false},{"at-least":[[1,0,[[0,0]]]],"axiom":false,"determined":[null,null,null,null,null,null,null],"kernel":{"sealed":"RattleContracts.Steps.frees"},"kind":"def","levels":["Îº","ğ“"],"module":[[4294967295,2,0],[0,0,2]],"name":"frees","pattern":false,"private":false,"scope_name":"frees","set":[],"span":[11943,11948],"telescope":[{"instance":"R"},{"instance":"S"},null,null,null,null,null],"unfoldable":false},{"at-least":[[1,0,[[0,0]]]],"axiom":false,"determined":[null,null,"args:16","args:8",null,null,null,null],"kernel":{"sealed":"RattleContracts.Steps.enters"},"kind":"def","levels":["Îº","ğ“"],"module":[[4294967295,2,0],[0,0,2]],"name":"enters","pattern":false,"private":false,"scope_name":"enters","set":[],"span":[12407,12413],"telescope":[{"instance":"R"},{"instance":"S"},"P","Q",null,null,null,null],"unfoldable":false},{"at-least":[[1,0,[[0,0]]]],"axiom":false,"determined":[null,null,"args:16","args:8","result","args",null,null,null,null,null,null,null],"kernel":{"sealed":"RattleContracts.Steps.by_row"},"kind":"def","levels":["Îº","ğ“"],"module":[[4294967295,2,0],[0,0,2]],"name":"by_row","pattern":false,"private":false,"scope_name":"by_row","set":[],"span":[12696,12702],"telescope":[{"instance":"R"},{"instance":"S"},"f","s","claim","P",null,null,null,{"instance":"calm"},null,null,null],"unfoldable":false},{"at-least":[[1,0,[[0,0]]]],"axiom":false,"determined":[null,null,"args:16","args:8","result","args",null,null,null,null,null,null,null],"kernel":{"sealed":"RattleContracts.Steps.by_spec"},"kind":"def","levels":["Îº","ğ“"],"module":[[4294967295,2,0],[0,0,2]],"name":"by_spec","pattern":false,"private":false,"scope_name":"by_spec","set":[],"span":[13931,13938],"telescope":[{"instance":"R"},{"instance":"S"},"f","s","claim","P",null,null,null,{"instance":"calm"},null,null,null],"unfoldable":false},{"at-least":[[1,0,[[0,0]]]],"axiom":false,"determined":[null,null,null,null,null,null,null,null,null,null,null,null,null,null,null],"kernel":{"def":"RattleContracts.Steps.IsCall"},"kind":"def","levels":["Îº","ğ“"],"module":[[4294967295,2,0],[0,0,2]],"name":"IsCall","pattern":false,"private":false,"scope_name":"IsCall","set":[],"span":[14706,14712],"telescope":[{"instance":"R"},{"instance":"S"},null,null,null,null,null,null,null,null,null,null,null,null,null],"unfoldable":false},{"at-least":[[1,0,[[0,0]]]],"axiom":false,"determined":[null,null,"args:16785408","result","args:4196352","args:1024",null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null],"kernel":{"sealed":"RattleContracts.Steps.invoking_with"},"kind":"def","levels":["Îº","ğ“"],"module":[[4294967295,2,0],[0,0,2],[1,0,4]],"name":"invoking_with","pattern":false,"private":true,"scope_name":"invoking_with","set":[],"span":[15787,15800],"telescope":[{"instance":"R"},{"instance":"S"},"X","Î“","A","s",null,null,null,null,null,null,null,null,null,null,null,null,null,{"instance":"calm"},null,null,null,null,null,null,null,null],"unfoldable":false},{"at-least":[[1,0,[[0,0]]]],"axiom":false,"determined":[null,null,"args:8388608","result","args:2097152","result","args:524288","result","result","args:2048","args:32","args:520","args:12",null,null,null,null,null,null,null,null,null,null,null,null,null,null],"kernel":{"sealed":"RattleContracts.Steps.invoking_by"},"kind":"def","levels":["Îº","ğ“"],"module":[[4294967295,2,0],[0,0,2],[1,0,4]],"name":"invoking_by","pattern":false,"private":false,"scope_name":"invoking_by","set":[],"span":[18764,18775],"telescope":[{"instance":"R"},{"instance":"S"},"X","Î“","A","s","x","name","sources","found","c","target","f",null,null,null,null,null,{"instance":"calm"},null,null,null,null,null,null,null,null],"unfoldable":false},{"at-least":[[1,0,[[0,0]]]],"axiom":false,"determined":[null,null,"args:2097152","result","args:524288","result","args:131072","result","result","args:512","args:8","args:132",null,null,null,null,null,null,null,null,null,null,null,null,null],"kernel":{"sealed":"RattleContracts.Steps.invoking"},"kind":"def","levels":["Îº","ğ“"],"module":[[4294967295,2,0],[0,0,2],[1,0,4]],"name":"invoking","pattern":false,"private":false,"scope_name":"invoking","set":[],"span":[19920,19928],"telescope":[{"instance":"R"},{"instance":"S"},"X","Î“","A","s","x","name","sources","found","c","f",null,null,null,null,{"instance":"calm"},null,null,null,null,null,null,null,null],"unfoldable":false},{"at-least":[[1,0,[[0,0]]]],"axiom":false,"determined":[null,null,"args:16777216","result","args:4194304","result","args:1048576","result","result","args:4096","args:64","args:1024","args:512","args:256","args:128",null,null,null,null,null,null,null,null,null,null,null,null,null],"kernel":{"sealed":"RattleContracts.Steps.invoking_method"},"kind":"def","levels":["Îº","ğ“"],"module":[[4294967295,2,0],[0,0,2],[1,0,4]],"name":"invoking_method","pattern":false,"private":false,"scope_name":"invoking_method","set":[],"span":[20818,20833],"telescope":[{"instance":"R"},{"instance":"S"},"X","Î“","A","s","x","name","sources","found","c","w","trait","index","more",null,null,null,null,{"instance":"calm"},null,null,null,null,null,null,null,null],"unfoldable":false},{"at-least":[[1,0,[[0,0]]]],"axiom":false,"determined":[null,null,"args:268435456","result","args:67108864","result","args:16777216","result","result","args:65536","args:1024","args:16640","args:384","args:16","args:16",null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null],"kernel":{"sealed":"RattleContracts.Steps.invoking_table"},"kind":"def","levels":["Îº","ğ“"],"module":[[4294967295,2,0],[0,0,2],[1,0,4]],"name":"invoking_table","pattern":false,"private":false,"scope_name":"invoking_table","set":[],"span":[21910,21924],"telescope":[{"instance":"R"},{"instance":"S"},"X","Î“","A","s","x","name","sources","found","c","target","f","pointer","w",null,null,null,null,null,null,null,null,{"instance":"calm"},null,null,null,null,null,null,null,null],"unfoldable":false},{"at-least":[[1,0,[[0,0]]]],"axiom":false,"determined":[null,null,"result","result","result","result",null,null,"result",null],"kernel":{"sealed":"RattleContracts.Steps.with_laws"},"kind":"def","levels":["Îº","ğ“"],"module":[[4294967295,2,0],[0,0,2],[2,0,4]],"name":"with_laws","pattern":false,"private":false,"scope_name":"with_laws","set":[],"span":[23410,23419],"telescope":[{"instance":"R"},{"instance":"S"},"X","Î“","A","position",null,null,"ps",null],"unfoldable":false},{"at-least":[[1,0,[[0,0]]]],"axiom":false,"determined":[null,null,"result","result","result","result",null,null,null,null,null],"kernel":{"sealed":"RattleContracts.Steps.making_law"},"kind":"def","levels":["Îº","ğ“"],"module":[[4294967295,2,0],[0,0,2],[2,0,4]],"name":"making_law","pattern":false,"private":false,"scope_name":"making_law","set":[],"span":[24153,24163],"telescope":[{"instance":"R"},{"instance":"S"},"X","Î“","A","position",null,null,null,null,null],"unfoldable":false}],"modules":[["Symbolic","RattleSep.Statements.Symbolic",false],["Rule","RattleTriples.Rule",false]],"taken-at":{"Rule":"0 0+0 1+0"},"takes":2,"uses":[{"at":"0 0+0 1+0","fixity":null,"home":112,"of":"RattleSep.Statements.Control.Activation","pub":false,"spelling":"Activation","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":104,"of":"RattleSep.Statements.Steps.After","pub":false,"spelling":"After","unfoldable":false},{"fixity":null,"home":116,"of":"RattleSep.Statements.Symbolic.AllTyped","pub":false,"spelling":"AllTyped","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":104,"of":"RattleAssertions.Assertion.Assertion","pub":false,"spelling":"Assertion","unfoldable":false},{"fixity":null,"home":116,"of":"RattleSep.Statements.Symbolic.Assigned","pub":false,"spelling":"Assigned","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":104,"of":"RattleSep.Statements.Steps.At","pub":false,"spelling":"At","unfoldable":false},{"fixity":null,"home":116,"of":"RattleSep.Statements.Symbolic.CallTarget","pub":false,"spelling":"CallTarget","unfoldable":false},{"fixity":null,"home":80,"of":"RattleLanguage.Value.Callee","pub":false,"spelling":"Callee","unfoldable":false},{"at":"0 0+0;0 0+0 1+0","fixity":null,"home":100,"of":"RattleSpecs.Forms.Picking.Caller","pub":false,"spelling":"Caller","unfoldable":false},{"fixity":null,"home":72,"of":"RattleTriples.Fold.CanCall","pub":false,"spelling":"CanCall","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":72,"of":"RattleTriples.Rule.Claim","pub":false,"spelling":"Claim","unfoldable":false},{"fixity":null,"home":80,"of":"RattleLanguage.Types.Concrete","pub":false,"spelling":"Concrete","unfoldable":false},{"at":"0 0+0;0 0+0 1+0","fixity":null,"home":100,"of":"RattleSpecs.Forms.Picking.Contract","pub":false,"spelling":"Contract","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":120,"of":"RattleOwnership.Stored.Setting.Declared","pub":false,"spelling":"Declared","unfoldable":false},{"fixity":null,"home":80,"of":"RattleLanguage.Types.Environment","pub":false,"spelling":"Environment","unfoldable":false},{"fixity":null,"home":72,"of":"RattleTriples.Fold.Fold","pub":false,"spelling":"Fold","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":92,"of":"RattleOwnership.Formula.Formula","pub":false,"spelling":"Formula","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":88,"of":"RattleContracts.Bounds.Found","pub":false,"spelling":"Found","unfoldable":false},{"fixity":null,"home":84,"of":"RattleLanguage.Syntax.Function","pub":false,"spelling":"Function","unfoldable":false},{"fixity":null,"home":84,"of":"RattleLanguage.Syntax.FunctionRef","pub":false,"spelling":"FunctionRef","unfoldable":false},{"fixity":null,"home":88,"of":"RattleOwnership.Values.HasType","pub":false,"spelling":"HasType","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":112,"of":"RattleSpecs.Proofs.SepScript.Hypotheses","pub":false,"spelling":"Hypotheses","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":68,"of":"RattleSpecs.Crate.Implements","pub":false,"spelling":"Implements","unfoldable":false},{"fixity":null,"home":108,"of":"RattleDenotation.Operations.Invocation","pub":false,"spelling":"Invocation","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":104,"of":"RattleSep.Statements.Steps.Invokes","pub":false,"spelling":"Invokes","unfoldable":false},{"fixity":null,"home":104,"of":"RattleSep.Statements.Known.Known","pub":false,"spelling":"Known","unfoldable":false},{"fixity":null,"home":52,"of":"std.List.Defs.List","pub":false,"spelling":"List","unfoldable":false},{"fixity":null,"home":72,"of":"RattleTriples.Fold.MayCall","pub":false,"spelling":"MayCall","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":88,"of":"RattleContracts.Thread.MayEnter","pub":false,"spelling":"MayEnter","unfoldable":false},{"fixity":null,"home":84,"of":"RattleTriples.Measure.Measure","pub":false,"spelling":"Measure","unfoldable":false},{"fixity":null,"home":100,"of":"RattleTriples.Obligations.Obligation","pub":false,"spelling":"Obligation","unfoldable":false},{"fixity":null,"home":84,"of":"RattleLanguage.Syntax.Operand","pub":false,"spelling":"Operand","unfoldable":false},{"fixity":null,"home":40,"of":"std.Option.Option","pub":false,"spelling":"Option","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":112,"of":"RattleSpecs.Proofs.SepScript.Parts","pub":false,"spelling":"Parts","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":112,"of":"RattleSpecs.Proofs.SepScript.Plain","pub":false,"spelling":"Plain","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":112,"of":"RattleSep.Statements.Control.Position","pub":false,"spelling":"Position","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":104,"of":"RattleSep.Statements.Steps.Prepared","pub":false,"spelling":"Prepared","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":112,"of":"RattleSpecs.Proofs.SepScript.Proof","pub":false,"spelling":"Proof","unfoldable":false},{"fixity":null,"home":116,"of":"RattleSep.Statements.Symbolic.Resolves","pub":false,"spelling":"Resolves","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":104,"of":"RattleAssertions.Assertion.Resources","pub":false,"spelling":"Resources","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":92,"of":"RattleOwnership.Formula.Row","pub":false,"spelling":"Row","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":92,"of":"RattleOwnership.Setting.Setting","pub":false,"spelling":"Setting","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":112,"of":"RattleSep.Statements.Control.Stack","pub":false,"spelling":"Stack","unfoldable":false},{"fixity":null,"home":84,"of":"RattleLanguage.Syntax.Statement","pub":false,"spelling":"Statement","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":112,"of":"RattleSpecs.Proofs.SepScript.Step","pub":false,"spelling":"Step","unfoldable":false},{"fixity":null,"home":72,"of":"Prim.Native.String.String","pub":false,"spelling":"String","unfoldable":false},{"fixity":null,"home":80,"of":"RattleSpecs.Accounts.Thread","pub":false,"spelling":"Thread","unfoldable":false},{"fixity":null,"home":88,"of":"RattleOwnership.Tokens.Token","pub":false,"spelling":"Token","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":80,"of":"RattleTriples.Triple.Triple","pub":false,"spelling":"Triple","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":80,"of":"RattleSpecs.Contract.Typed","pub":false,"spelling":"Typed","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":96,"of":"RattleAssertions.Derived.Update","pub":false,"spelling":"Update","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":68,"of":"RattleTypes.World.Valid","pub":false,"spelling":"Valid","unfoldable":false},{"fixity":null,"home":80,"of":"RattleLanguage.Value.Value","pub":false,"spelling":"Value","unfoldable":false},{"fixity":null,"home":52,"of":"std.List.Defs.List std.List.Defs.[]","pub":false,"spelling":"[]","unfoldable":false},{"fixity":null,"home":116,"of":"RattleSep.Statements.Symbolic.CallTarget RattleSep.Statements.Symbolic.a_method","pub":false,"spelling":"a_method","unfoldable":false},{"fixity":null,"home":112,"of":"RattleSep.Statements.Control.Position RattleSep.Statements.Control.about","pub":false,"spelling":"about","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":112,"of":"RattleSpecs.Proofs.SepScript.added","pub":false,"spelling":"added","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":64,"of":"RattleSep.Triple.after_shift","pub":false,"spelling":"after_shift","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":84,"of":"RattleOwnership.Alive.alive","pub":false,"spelling":"alive","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":124,"of":"RattleSpecs.Proofs.SepAssertion.alone","pub":false,"spelling":"alone","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":124,"of":"RattleSpecs.Proofs.SepAssertion.along","pub":false,"spelling":"along","unfoldable":false},{"fixity":null,"home":32,"of":"std.Path.ap","pub":false,"spelling":"ap","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":104,"of":"RattleSep.Statements.Rules.as_parameters","pub":false,"spelling":"as_parameters","unfoldable":false},{"fixity":null,"home":112,"of":"RattleDenotation.Expressions.as_witness","pub":false,"spelling":"as_witness","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":124,"of":"RattleSpecs.Proofs.SepAssertion.assoc","pub":false,"spelling":"assoc","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":124,"of":"RattleSpecs.Proofs.SepAssertion.assoc'","pub":false,"spelling":"assoc'","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":124,"of":"RattleSpecs.Proofs.SepAssertion.assuming","pub":false,"spelling":"assuming","unfoldable":false},{"fixity":null,"home":112,"of":"RattleSep.Statements.Control.Stack RattleSep.Statements.Control.before_body","pub":false,"spelling":"before_body","unfoldable":false},{"fixity":null,"home":116,"of":"RattleSep.Statements.Symbolic.Resolves RattleSep.Statements.Symbolic.by_witness","pub":false,"spelling":"by_witness","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":104,"of":"RattleSep.Statements.Steps.calling","pub":false,"spelling":"calling","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":104,"of":"RattleSep.Statements.Steps.calling_by_table","pub":false,"spelling":"calling_by_table","unfoldable":false},{"fixity":null,"home":84,"of":"RattleSep.Proofs.Fold.can_call","pub":false,"spelling":"can_call","unfoldable":false},{"fixity":null,"home":132,"of":"RattleSpecs.Proofs.SepQuantifiers.choosing","pub":false,"spelling":"choosing","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":124,"of":"RattleSpecs.Proofs.SepAssertion.choosingâ‚","pub":false,"spelling":"choosingâ‚","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":124,"of":"RattleSpecs.Proofs.SepAssertion.comm","pub":false,"spelling":"comm","unfoldable":false},{"fixity":null,"home":80,"of":"RattleLanguage.Types.concrete_type","pub":false,"spelling":"concrete_type","unfoldable":false},{"fixity":null,"home":108,"of":"RattleDenotation.Denotation.denotation","pub":false,"spelling":"denotation","unfoldable":false},{"fixity":null,"home":116,"of":"RattleSep.Statements.Symbolic.Resolves RattleSep.Statements.Symbolic.directly","pub":false,"spelling":"directly","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":112,"of":"RattleSpecs.Proofs.SepScript.entailing","pub":false,"spelling":"entailing","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":104,"of":"RattleSep.Statements.Steps.entering","pub":false,"spelling":"entering","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":112,"of":"RattleSep.Statements.Control.executing","pub":false,"spelling":"executing","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":112,"of":"RattleSep.Statements.Control.execution_laws","pub":false,"spelling":"execution_laws","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":92,"of":"RattleOwnership.Formula.falive","pub":false,"spelling":"falive","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":104,"of":"RattleSep.Statements.Steps.finishing","pub":false,"spelling":"finishing","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":124,"of":"RattleSpecs.Proofs.SepAssertion.first","pub":false,"spelling":"first","unfoldable":false},{"fixity":null,"home":132,"of":"RattleSpecs.Proofs.SepQuantifiers.for_all","pub":false,"spelling":"for_all","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":104,"of":"RattleSep.Statements.Rules.frame_of","pub":false,"spelling":"frame_of","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":112,"of":"RattleSpecs.Proofs.SepScript.framed","pub":false,"spelling":"framed","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":96,"of":"RattleTriples.Milestones.free","pub":false,"spelling":"free","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":128,"of":"RattleSpecs.Proofs.SepMilestones.free_beside","pub":false,"spelling":"free_beside","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":80,"of":"RattleSep.Milestones.free_mono","pub":false,"spelling":"free_mono","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":80,"of":"RattleSep.Milestones.freely","pub":false,"spelling":"freely","unfoldable":false},{"fixity":null,"home":144,"of":"RattleSpecs.Proofs.SepTripleStarting.from_each","pub":false,"spelling":"from_each","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":72,"of":"RattleSpecs.Thread.fthread","pub":false,"spelling":"fthread","unfoldable":false},{"fixity":null,"home":132,"of":"RattleSpecs.Proofs.SepQuantifiers.give","pub":false,"spelling":"give","unfoldable":false},{"fixity":null,"home":112,"of":"RattleAssertions.Quantifiers.given","pub":false,"spelling":"given","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":112,"of":"RattleSpecs.Proofs.SepScript.giving","pub":false,"spelling":"giving","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":112,"of":"RattleSpecs.Proofs.SepScript.held","pub":false,"spelling":"held","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":92,"of":"RattleOwnership.Meaning.holds","pub":false,"spelling":"holds","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":112,"of":"RattleSpecs.Proofs.SepScript.hypothesis","pub":false,"spelling":"hypothesis","unfoldable":false},{"fixity":null,"home":112,"of":"RattleSep.Statements.Control.Stack RattleSep.Statements.Control.in_function","pub":false,"spelling":"in_function","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":64,"of":"RattleSep.Script.in_left","pub":false,"spelling":"in_left","unfoldable":false},{"fixity":null,"home":36,"of":"std.Logic.â—ŒâŠâ—Œ std.Logic.inr","pub":false,"spelling":"inr","unfoldable":false},{"fixity":null,"home":80,"of":"RattleLanguage.Types.instantiate","pub":false,"spelling":"instantiate","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":124,"of":"RattleSpecs.Proofs.SepAssertion.itself","pub":false,"spelling":"itself","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":112,"of":"RattleSpecs.Proofs.SepScript.joined","pub":false,"spelling":"joined","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":76,"of":"RattleTypes.Setting.law","pub":false,"spelling":"law","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":112,"of":"RattleTypes.Rules.Invariants.law_new","pub":false,"spelling":"law_new","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":112,"of":"RattleSep.Statements.Control.lifted","pub":false,"spelling":"lifted","unfoldable":false},{"fixity":null,"home":116,"of":"RattleSep.Statements.Symbolic.local_type","pub":false,"spelling":"local_type","unfoldable":false},{"fixity":null,"home":116,"of":"RattleSep.Statements.Symbolic.local_value","pub":false,"spelling":"local_value","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":92,"of":"RattleOwnership.Meaning.mean","pub":false,"spelling":"mean","unfoldable":false},{"fixity":null,"home":112,"of":"RattleDenotation.Expressions.method_of","pub":false,"spelling":"method_of","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":124,"of":"RattleSpecs.Proofs.SepAssertion.mono","pub":false,"spelling":"mono","unfoldable":false},{"fixity":null,"home":40,"of":"std.Option.Option std.Option.none","pub":false,"spelling":"none","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":80,"of":"RattleTriples.Memory.obligations","pub":false,"spelling":"obligations","unfoldable":false},{"at":"0 0+0;0 0+0 1+0","fixity":null,"home":68,"of":"RattleSpecs.Steps.on_thread","pub":false,"spelling":"on_thread","unfoldable":false},{"fixity":null,"home":116,"of":"RattleSep.Statements.Symbolic.operand_in","pub":false,"spelling":"operand_in","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":112,"of":"RattleSpecs.Proofs.SepScript.others","pub":false,"spelling":"others","unfoldable":false},{"fixity":null,"home":32,"of":"std.Path.refl","pub":false,"spelling":"refl","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":112,"of":"RattleSpecs.Proofs.SepScript.remove","pub":false,"spelling":"remove","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":124,"of":"RattleSpecs.Proofs.SepAssertion.rotate","pub":false,"spelling":"rotate","unfoldable":false},{"at":"0 0+0;0 0+0 1+0","fixity":null,"home":100,"of":"RattleSpecs.Forms.Picking.row_of","pub":false,"spelling":"row_of","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":64,"of":"RattleSep.Triple.running","pub":false,"spelling":"running","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":124,"of":"RattleSpecs.Proofs.SepAssertion.same","pub":false,"spelling":"same","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":124,"of":"RattleSpecs.Proofs.SepAssertion.second","pub":false,"spelling":"second","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":112,"of":"RattleSep.Statements.Control.settled","pub":false,"spelling":"settled","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":104,"of":"RattleSpecs.Proofs.SepRule.shifts","pub":false,"spelling":"shifts","unfoldable":false},{"fixity":null,"home":40,"of":"std.Option.Option std.Option.some","pub":false,"spelling":"some","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":112,"of":"RattleSpecs.Proofs.SepScript.started","pub":false,"spelling":"started","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":112,"of":"RattleSpecs.Proofs.SepTriple.strengthen","pub":false,"spelling":"strengthen","unfoldable":false},{"fixity":null,"home":32,"of":"std.Path.subst","pub":false,"spelling":"subst","unfoldable":false},{"fixity":null,"home":32,"of":"std.Path.sym","pub":false,"spelling":"sym","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":112,"of":"RattleSpecs.Proofs.SepScript.taken","pub":false,"spelling":"taken","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":112,"of":"RattleSpecs.Proofs.SepScript.taking","pub":false,"spelling":"taking","unfoldable":false},{"fixity":null,"home":116,"of":"RattleSep.Statements.Symbolic.target_in","pub":false,"spelling":"target_in","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":92,"of":"RattleOwnership.Setting.the_base","pub":false,"spelling":"the_base","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":92,"of":"RattleOwnership.Setting.the_declarations","pub":false,"spelling":"the_declarations","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":92,"of":"RattleOwnership.Setting.the_lifetimes","pub":false,"spelling":"the_lifetimes","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":80,"of":"RattleSpecs.Contract.the_logic","pub":false,"spelling":"the_logic","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":92,"of":"RattleOwnership.Setting.the_machine","pub":false,"spelling":"the_machine","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":92,"of":"RattleOwnership.Setting.the_notes","pub":false,"spelling":"the_notes","unfoldable":false},{"fixity":null,"home":112,"of":"RattleSep.Statements.Control.Focus RattleSep.Statements.Control.to_go_on","pub":false,"spelling":"to_go_on","unfoldable":false},{"fixity":null,"home":112,"of":"RattleSep.Statements.Control.Focus RattleSep.Statements.Control.to_return","pub":false,"spelling":"to_return","unfoldable":false},{"fixity":null,"home":112,"of":"RattleSep.Statements.Control.Focus RattleSep.Statements.Control.to_run","pub":false,"spelling":"to_run","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":64,"of":"RattleSep.Triple.trigger_rule","pub":false,"spelling":"trigger_rule","unfoldable":false},{"fixity":null,"home":116,"of":"RattleSep.Statements.Symbolic.types_of","pub":false,"spelling":"types_of","unfoldable":false},{"fixity":null,"home":116,"of":"RattleSep.Statements.Symbolic.values_of","pub":false,"spelling":"values_of","unfoldable":false},{"at":"0 0+0 1+0","fixity":null,"home":140,"of":"RattleSpecs.Proofs.TypesStoredWorld.whole_world","pub":false,"spelling":"whole_world","unfoldable":false},{"fixity":null,"home":60,"of":"Prim.Native.Nat.â„•","pub":false,"spelling":"â„•","unfoldable":false},{"at":"0 0+0 1+0","fixity":["right",35],"home":104,"of":"RattleAssertions.Assertion.â—Œâˆ—â—Œ","pub":false,"spelling":"â—Œâˆ—â—Œ","unfoldable":false},{"fixity":["right",67],"home":52,"of":"std.List.Defs.List std.List.Defs.â—Œâˆ·â—Œ","pub":false,"spelling":"â—Œâˆ·â—Œ","unfoldable":false},{"fixity":["non",4],"home":32,"of":"std.Path.â—Œâ‰¡â—Œ","pub":false,"spelling":"â—Œâ‰¡â—Œ","unfoldable":false},{"fixity":["non",50],"home":96,"of":"RattleOwnership.Lifetime.â—ŒâŠ‘â—Œ","pub":false,"spelling":"â—ŒâŠ‘â—Œ","unfoldable":false},{"at":"0 0+0 1+0","fixity":["non",26],"home":104,"of":"RattleAssertions.Assertion.â—ŒâŠ¢â—Œ","pub":false,"spelling":"â—ŒâŠ¢â—Œ","unfoldable":false},{"at":"0 0+0 1+0","fixity":["right",35],"home":92,"of":"RattleOwnership.Formula.â—Œâ‹†â—Œ","pub":false,"spelling":"â—Œâ‹†â—Œ","unfoldable":false},{"at":"0 0+0 1+0","fixity":["right",10],"home":124,"of":"RattleSpecs.Proofs.SepAssertion.â—Œâ¨¾â—Œ","pub":false,"spelling":"â—Œâ¨¾â—Œ","unfoldable":false}]}
+--@ digest xxh64:2f27e5a8b266659f
+--@ body 136090
+ATB2ü-RattleContracts.Steps.unused_by_calls.@abbrevÎºğ“_Rstring%RattleContracts.Steps.unused_by_callsS RattleContracts.Steps.after_call01Î“PnametÏ„!RattleContracts.Steps.@{as_typed})RattleContracts.Steps.as_typed.@unfoldingvaluestypeshhvaluesvhtypescas_typed.@elimRattleContracts.Steps.as_typed2RattleContracts.Steps.as_typed.@unfolding.@clauses#RattleContracts.Steps.@{from_typed}+RattleContracts.Steps.from_typed.@unfoldingfrom_typed.@elim RattleContracts.Steps.from_typed4RattleContracts.Steps.from_typed.@unfolding.@clauses.RattleContracts.Steps.call_parts.@where.partedÎ”nameslowerit#RattleContracts.Steps.@{call_parts}+RattleContracts.Steps.call_parts.@unfoldingins RattleContracts.Steps.call_parts"RattleContracts.Steps.HasSignaturedeclarationstarget
+parametersresultenvironmentf*RattleContracts.Steps.@{implementing_spec}2RattleContracts.Steps.implementing_spec.@unfoldinggenericsGhostvalid_targetclaimpostframepreibody	argumentszKsgeneric_argsruntyped	signaturefound'RattleContracts.Steps.implementing_spec*RattleContracts.Steps.@{implementing_with}2RattleContracts.Steps.implementing_with.@unfoldinglifetimeduringSuitsidfoldthreadgtokenpickedQxlastssuitspartse'RattleContracts.Steps.implementing_with%RattleContracts.Steps.@{implementing}-RattleContracts.Steps.implementing.@unfolding"RattleContracts.Steps.implementing RattleContracts.Steps.@{leaving}(RattleContracts.Steps.leaving.@unfoldingAXweakenis_postRattleContracts.Steps.leavingRattleContracts.Steps.FreescalleeFrees.@elimme'RattleContracts.Steps.@{thread_is_free}/RattleContracts.Steps.thread_is_free.@unfoldingowesOmarkhomesharealiverunningsparebackclear$RattleContracts.Steps.thread_is_free(RattleContracts.Steps.@{running_is_free}0RattleContracts.Steps.running_is_free.@unfoldingafterbefore%RattleContracts.Steps.running_is_freeRattleContracts.Steps.@{frees}&RattleContracts.Steps.frees.@unfoldingmeasure	may_abortonlyruns_onoRattleContracts.Steps.freesRattleContracts.Steps.@{enters}'RattleContracts.Steps.enters.@unfoldingenters.@elimRattleContracts.Steps.entersRattleContracts.Steps.@{by_row}'RattleContracts.Steps.by_row.@unfoldingcalmp2345maydeclaredRattleContracts.Steps.by_row RattleContracts.Steps.@{by_spec}(RattleContracts.Steps.by_spec.@unfoldingRattleContracts.Steps.by_specRattleContracts.Steps.IsCallsourcestable&RattleContracts.Steps.@{invoking_with}.RattleContracts.Steps.invoking_with.@unfoldingoutstepproofaroundnext#RattleContracts.Steps.invoking_with$RattleContracts.Steps.@{invoking_by},RattleContracts.Steps.invoking_by.@unfoldingknownpreparedresolves!RattleContracts.Steps.invoking_by!RattleContracts.Steps.@{invoking})RattleContracts.Steps.invoking.@unfoldingRattleContracts.Steps.invoking(RattleContracts.Steps.@{invoking_method}0RattleContracts.Steps.invoking_method.@unfoldingmoreindextraitwmethod%RattleContracts.Steps.invoking_method'RattleContracts.Steps.@{invoking_table}/RattleContracts.Steps.invoking_table.@unfoldingpointeris_tableholds$RattleContracts.Steps.invoking_table"RattleContracts.Steps.@{with_laws}*RattleContracts.Steps.with_laws.@unfoldingpsoutspositionneachcodeBFRattleContracts.Steps.with_laws#RattleContracts.Steps.@{making_law}+RattleContracts.Steps.making_law.@unfoldingIndexvalid RattleContracts.Steps.making_law$RattleAssertions.Assertion.Resources'RattleSpecs.Proofs.SepScript.Hypotheses#RattleSpecs.Proofs.SepScript.othersstd.List.Defs.Liststd.List.Defs.[]std.List.Defs.â—Œâˆ·â—ŒRattleOwnership.Setting.SettingRattleOwnership.Tokens.TokenRattleSpecs.Accounts.ThreadPrim.Native.String.String$RattleAssertions.Assertion.AssertionRattleOwnership.Alive.alive%RattleOwnership.Setting.the_lifetimesRattleSpecs.Steps.on_threadRattleLanguage.Types.ConcreteRattleLanguage.Value.Value&RattleSep.Statements.Symbolic.AllTyped(RattleOwnership.Setting.the_declarationsRattleSpecs.Contract.TypedPrim.Id	Prim.refl$RattleAssertions.Assertion.â—ŒâŠ¢â—Œ!RattleSpecs.Proofs.SepScript.held$RattleAssertions.Assertion.â—Œâˆ—â—Œ"RattleSpecs.Proofs.SepScript.taken#RattleSpecs.Proofs.SepScript.taking&RattleSpecs.Proofs.SepScript.entailing&RattleSpecs.Proofs.SepAssertion.itself'RattleSpecs.Proofs.SepScript.hypothesis#RattleSpecs.Proofs.SepScript.remove)RattleSpecs.Proofs.SepAssertion.â—Œâ¨¾â—Œ$RattleSpecs.Proofs.SepAssertion.monoRattleLanguage.Syntax.Function RattleLanguage.Types.Environmentstd.Path.â—Œâ‰¡â—Œstd.Option.OptionRattleLanguage.Options.traverseRattleLanguage.Syntax.Ty"RattleLanguage.Types.concrete_typestd.Option.someRattleOwnership.Formula.Row RattleSep.Statements.Known.Known RattleLanguage.Types.instantiate RattleSep.Statements.Steps.After#RattleOwnership.Setting.the_machineRattleSpecs.Contract.the_logic#RattleSep.Statements.Rules.frame_ofRattleOwnership.Meaning.mean(RattleSep.Statements.Rules.as_parameters"RattleSep.Statements.Control.Stack(RattleSep.Statements.Control.in_function(RattleSep.Statements.Control.before_bodyRattleSpecs.Crate.Implements$RattleSpecs.Proofs.SepScript.startedRattleSep.Triple.running&RattleDenotation.Denotation.denotation"RattleAssertions.Quantifiers.givenRattleOwnership.Values.HasTypePrim.tt#RattleSep.Statements.Steps.entering"RattleSpecs.Forms.Picking.ContractRattleOwnership.Formula.Formula"RattleOwnership.Lifetime.â—ŒâŠ‘â—Œ RattleSpecs.Forms.Picking.row_of!RattleOwnership.Formula.â—Œâ‹†â—ŒRattleOwnership.Formula.falive.RattleSpecs.Proofs.SepTripleStarting.from_each#RattleSpecs.Proofs.SepScript.joinedRattleTriples.Rule.Claim"RattleSpecs.Proofs.SepScript.Partsstd.Path.substRattleTriples.Triple.Triplestd.Path.symRattleSpecs.Thread.fthread'RattleSep.Statements.Control.Activation&RattleSep.Statements.Symbolic.Assigned"RattleSpecs.Proofs.SepScript.Proof&RattleSep.Statements.Control.executing"RattleSep.Statements.Control.Focus&RattleSep.Statements.Control.to_return%RattleSep.Statements.Control.Position"RattleSep.Statements.Control.about+RattleSep.Statements.Control.execution_lawsRattleAssertions.Assertion.emp%RattleSpecs.Proofs.SepAssertion.first%RattleSpecs.Proofs.SepAssertion.along%RattleSpecs.Proofs.SepAssertion.alone$RattleSep.Statements.Steps.finishingPrim.Native.Nat.â„•RattleTriples.Measure.MeasureRattleTriples.Milestones.free	Prim.Unit$RattleTriples.Obligations.Obligation RattleTriples.Memory.obligations&RattleOwnership.Stored.Meaning.mean_by RattleOwnership.Setting.the_basestd.Bool.Boolstd.Bool.true$RattleOwnership.Stored.Meaning.holdsRattleOwnership.Shift.shiftRattleSpecs.Thread.fambientRattleSpecs.Thread.flocals_lastRattleSpecs.Thread.fstanding$RattleSpecs.Proofs.SepAssertion.commRattleSep.Milestones.freely&RattleSpecs.Proofs.SepAssertion.rotate,RattleSpecs.Proofs.SepMilestones.free_besideRattleTriples.Fold.FoldRattleContracts.Thread.MayEnterRattleTriples.Rule.enteringRattleSep.Milestones.free_monoRattleLanguage.Value.Callee#RattleSep.Statements.Symbolic.Typed'RattleOwnership.Stored.Setting.Declared&RattleSep.Statements.Symbolic.types_ofRattleTriples.Fold.CanCall'RattleSep.Statements.Symbolic.values_of"RattleSep.Statements.Steps.InvokesRattleSep.Triple.trigger_rule&RattleDenotation.Operations.Invocation RattleDenotation.Operations.callstd.Logic.â—ŒâŠâ—Œstd.Logic.inr+RattleSpecs.Proofs.SepAssertion.choosingâ‚$RattleTriples.Rule.meets_row.@abbrevstd.Path.refl*RattleSpecs.Proofs.SepQuantifiers.choosing#RattleAssertions.Quantifiers.existsRattleSpecs.Contract.mean_on$RattleAssertions.Quantifiers.for_any%RattleAssertions.Assertion.â—Œ-âˆ—â—Œstd.Path.ap)RattleSpecs.Proofs.SepQuantifiers.for_all(RattleSpecs.Proofs.SepAssertion.assuming&RattleSpecs.Proofs.SepAssertion.secondRattleTriples.Fold.MayCallRattleSep.Proofs.Fold.can_call(RattleSep.Statements.Symbolic.CallTarget!RattleLanguage.Syntax.FunctionRefRattleLanguage.Syntax.Operand(RattleSep.Statements.Symbolic.local_type'RattleSep.Statements.Symbolic.target_in(RattleSep.Statements.Symbolic.operand_in#RattleSep.Statements.Steps.PreparedRattleSep.Statements.Steps.AtRattleLanguage.Syntax.StatementRattleLanguage.Syntax.call RattleSpecs.Forms.Picking.Caller&RattleSpecs.Proofs.SepQuantifiers.give$RattleSep.Statements.Control.settled%RattleSep.Statements.Control.to_go_on%RattleSpecs.Proofs.SepAssertion.assoc#RattleSep.Statements.Control.to_run$RattleSpecs.Proofs.SepAssertion.same&RattleSpecs.Proofs.SepAssertion.assoc'&RattleSep.Statements.Symbolic.Resolvesstd.Option.none"RattleSep.Statements.Steps.calling(RattleSep.Statements.Symbolic.a_function&RattleSep.Statements.Symbolic.directlyRattleContracts.Bounds.Found&RattleDenotation.Expressions.method_of&RattleSep.Statements.Symbolic.a_method(RattleSep.Statements.Symbolic.by_witness)RattleSep.Statements.Symbolic.local_value'RattleDenotation.Expressions.as_witness+RattleSep.Statements.Steps.calling_by_tableRattleAssertions.Derived.Update/RattleSpecs.Proofs.TypesStoredWorld.whole_world!RattleSpecs.Proofs.SepScript.Step"RattleSpecs.Proofs.SepScript.added#RattleSep.Statements.Control.lifted'RattleSpecs.Proofs.SepTriple.strengthenRattleTriples.Rule.shift!RattleSpecs.Proofs.SepRule.shiftsRattleSep.Script.in_left!RattleTriples.State.machine_state#RattleSpecs.Proofs.SepScript.framedRattleSep.Triple.after_shift#RattleSpecs.Proofs.SepScript.givingRattleTypes.World.Valid"RattleSpecs.Proofs.SepScript.PlainRattleTypes.Setting.law$RattleTypes.Rules.Invariants.law_new             îÄ Å ÆÇÈÇÉÊ ËÌÍÎ Ï Ğ ÑÇÒÓ Ô Õ Ö××ØÙ Ú Û Ü İ Ş ß à á â ãä å æç èé êçëìí î ï ğ ñ ò ó ôõöõ÷ ø ù ú û üı ş ÿ	€‚ ƒ „ … † ‡ˆ ‰ Š‹ Œ   ‘’“”• – — ˜ ™ š ›œ Ÿ  ¡ ¢ £¤¥ ¦ § ¨ © ª « ¬ ­ ® !¯ °"#$ ± ²&'³ ´µ ¶ · ¸ ¹ º»¼½¾ ¿ À Á Â( Ã Ä Å Æ Ç È É Ê)* Ë+ Ì,-ÍÎÏ Ğ Ñ Òõ Ó ÔÕÖ/×.% Ø Ù’Ú Û’Ü İ Ş01ßçà2 á34Íâ5ßã67ä åÍæßç9: è é ê<=”ë ìí î ï ğ ñ ò ó ô õ ö ÷?@ ø ù úA ûBCE        ‡…… 0alive0thread ‡†         ‡………‡†† 3       	 
+     ‡…………………0alive  		
+0thread  		
+  		
+'Œ†††††††2 “—  T   € ‡       ‡  
+‡……………†‡† †‡  ! ‡, 
+‡$…†‡‡Š7	-Š9
+‡‰	
+††††‡
+‡3‡B†††††‡&@><‡K†††‚6††S!!              
+‡……………1£  9B                
+		$
+&	
++
+		
+‡	ˆ	……+…-…/…2…4…8 ‰	†††††††8A “—  T   € ‡      ‡   ‡
+…	…………†‡† †‡   ‡+ 
+ 
+‡&…†‡‡Š7	.Š9
+‡‰	
+††††‡
+‡5‡B†††††‡&A?>‡K†††‚6††S!!              ‡
+…	…………1£   9B                
+$
+&	 
++
+		
+‡	ˆ	……+…-…/…2…4…8 ‰	†††††††8A !!3  	          
+ ‡…"…#…   
+#  "	$
+%Š$†"†#† 2& “—  ';     	       ! 	0alive0thread" 
+	   (	 " $
+‡&….…(2…6…:# 1.-34 ,A8:;F;A
+=C+D52!$MX% RSUA  Z#-]Y__a?bO	i%Vm'(npRKt.+w]Z ‡-††(††:Œ)>>     	       ! 	0alive0thread" 
+	   (	 " $
+‡&….…(2…6…:1&'£= *6     ( )  „…………	……*+‡
+‡ˆ	
+‡, - .  
++
+,  
+-
+.		
+‡ //+		
+‡†.†-†/†0††51 “—  2€ê   € ‡) (  0 1    *+2 
+
++ 
+3 	/3   
+-
+.
+4 '4  
+& 	5 6 	7 	
+56$ 
+<.
+>6 8  !
+.77‡Q‡†‰86
+7‡0pre*(
+O9‡[‡‰	
+ Œ‡9 ‡b†:c‡
+[-‡‡
+I;: ;‡…<A…=D< ?,Ph‡g……M…Y…>i…?q…@s…0w…/y…{…=  > z8S;R
+>
+m6te? cPL
+w.@  A “
+[.‡¡‡X
+%
+a7‡§‡‡†‰	
+‡WO‡d0d
+’9™jB		
+‡	C :642		g
+	`3”
+£-
+x5–ƒ3†"‡‡«‡Ã‡ÂD Q…Š‡Ô‡ŠAÁ¾‡‡#†B†<†=†;†C†D†>†?†@†0†/††éEƒƒ   € ‡) (  0 1    *+2 
+
++ 
+3 	/3   
+-
+.
+4 '4  
+& 	5 6 	7 	
+56$ 
+<.
+>6 8  !
+.77‡Q‡†‰86
+7‡0pre*(
+O9‡[‡‰	
+ Œ‡9 ‡b†:c‡
+[-‡‡
+I;: ;‡…<A…=D< ?,Ph‡g……M…Y…>i…?q…@s…0w…/y…{…1EF£‚F “—  GÁ‚   € ‡) (  G Š4  ‹H ………1    *+2 
+
++ 
+3 	/3   
+-
+.
+4 I  
+H
+I 
+J	4  0 5 6 	7 	
+5+   	
+.
+$K
+L@	ML    (K8 .ZN‡o‡‡†‰867‡)J 86XB0pre><
+&9b ‡9 
+.<j†:‰‡
+3-‡‡	
+:;: ;‡…V…Z…‹…d…Nf<  
+Bs‹0 K ŒŠ 6Š¡-Š¢.Š£9L M 
+sO
+vP‚
+xM‡­‡††=‰4©6-.97‚‡……†…’…>¢…Qª…²…@´…0¸…/º…¼…ÀN ±€l€ƒo†rÀ-¥
+6–ËÅº
+«<
+›P¢O š0alive0threadaY}¡|¢ 
+ÃO ¨¦
+ÈM€¬ª
+ÌPoB		
+		
+		
+‡†R‡? 
+¡+a¢È
+Ö.‡	@ ÂA Àª‡„‡§È#ÊÈä#‡Œ‡‡‡
+†R‡üC'ŞP y
+6ü
+  ‡…“¿½¼ 
+“O½
+˜PÖ
+šM‡­‡‡	†ƒQ WPÎ
+ä9		
+N		
+		
+RrS  µ …„	Å°zu 
++`6ø‡Ù
+œ.‡‡ _Ï`
+‚.‡ä‡‡Ææ‡†‡†‡*
+«<
+ÅP‡‡ß‡Ô= -> /æ0\µ3_´6bÈöŒ£Æ
+Å.‰EˆB0‡‹‡®J¬K«LJ
+ìO«RP
+ñP×
+óM‡›‡‡	‡†‰	
+‡ ‡Å‡£C _/-+´c
+ƒO
+…MµÆj–
+ñ9F´
+K
+øLM	MLœ
+ı-
+¥5â…V?“ó°ñD …±`R Œ¸ÅiTŠlÊ¿Ë
+A¼u87
+½S
+¿T‡G‡z‚U¸­‚7Ğ¼‚6ØÕ‚Úï†V‡à†B†<†=†;†C†D†>†Q††@†0†/††ÀWÄÄ   € ‡) (  G Š4  ‹H ………1    *+2 
+
++ 
+3 	/3   
+-
+.
+4 I  
+H
+I 
+J	4  0 5 6 	7 	
+5+   	
+.
+$K
+L@	ML    (K8 .ZN‡o‡‡†‰867‡)J 86XB0pre><
+&9b ‡9 
+.<j†:‰‡
+3-‡‡	
+:;: ;‡…V…Z…‹…d…Nf<  
+Bs‹0 K ŒŠ 6Š¡-Š¢.Š£9L M 
+sO
+vP‚
+xM‡­‡††=‰4©6-.97‚‡……†…’…>¢…Qª…²…@´…0¸…/º…¼…À1UV£ÃX “—  Y¬Å   € ‡) (  G 1    *+2 
+
++ 
+3 	/3   
+-
+.
+4  I  
+H
+I
+J4  0 5 6 	7 	
+5- 
+  
+.
+;K
+LJ	ML    (U
+ /Q8 4 	
+7d‡o‡‡	‡†‰8!67‡1J @>ca0preFD
+.9t ‡9 
+6<|†:Š‡
+;-‡‡	
+B;: ;‡…^…b…j…l…Nn< -Iz’K ’‡…	…y………>•……@Ÿ…0£…/¥…§…«W ¡ —•‚‡°L X †
+Ÿ7‡·‡†††N‡††@†0†/††«ÄZ¯¯   € ‡) (  G 1    *+2 
+
++ 
+3 	/3   
+-
+.
+4  I  
+H
+I
+J4  0 5 6 	7 	
+5- 
+  
+.
+;K
+LJ	ML    (U
+ /Q8 4 	
+7d‡o‡‡	‡†‰8!67‡1J @>ca0preFD
+.9t ‡9 
+6<|†:Š‡
+;-‡‡	
+B;: ;‡…^…b…j…l…Nn< -Iz’K ’‡…	…y………>•……@Ÿ…0£…/¥…§…«1YZ£®[ “—  \b“     [ €‡ ‡‡‡  \  
+  	 *  ! 0alive 	0thread" 
+	‡(‡‡
+7%‡   ‡3 *‡‡‡2]  	^ =5 6 8 _3: `		E
+‡……'…(E…QI…M…]O…Q…^U…]…aa #P
+_ *S-
+W7Ob 2# 7_9^:0alive,e?d@0thread\C	4nHSI~RK;&O Q† &c [h‘M*`‡a†b…SŒf‹gƒ‚iŒZ
+—q™s F% {	  
+„2	‰VŒ8Ad ‘E?Óc™#lie ÏŸ*s 
+Ô‚ãà†‡‡ã‡f «}‡‡‡P‡{g ²®«¨ß0post		
+‰ ëİ@ÀËÁ	
+%‡‰%†V†`†(†Q††]††^††a’aee     [     \  
+  	 *  ! 0alive 	0thread" 
+	(
+7%   3 *2]  	^ =5 6 8 _3: `		E
+‡……'…(E…QI…M…]O…Q…^U…]…a1hi£d b1     j +k 
+  „……c…
+……+†c‡ l 5   ‡†‡m††‡
+‡(††c‚d †e††0f “—  g&½      *n 
+h      l 
+5 	
+	K
+‡
+………!…%
+  ‡…i!o 
+K‡/†iƒ
+#  p q -r s t 
+6j
+8kL u 
+9kv 
+>l
+@mw (
+En
+Go)7:54
+Qh22A
+@C>=aXIDC% O  Ue Yyw‚pTaTc-x i2%y ni1i:fs.7w2A-{DE8A*)¡GªT¦K¤œ#‡0‚p…†q†††%¼r))      *n 
+h      l 
+5 	
+	K
+‡
+………!…%1z{£(s “—  t4u      
+   *n 
+	h       
+l 5 
+"K
+‡
+……u&…v)…-…/…3# !!##%4| ,;$#1
+13$4! -#% =4} C<QX  I#~ N;B;H,)TKdK‡*†q†u†v†††3tw77      
+   *n 
+	h       
+l 5 
+"K
+‡
+……u&…v)…-…/…31€£6x “—  y,[       
+   ‚  ƒ   
+K
+z 	  	‡……u…v…#…c%…'…++k 
+&{
+'|
+(}	{|z0}(- ''
+/K#5%"	/75‡
+…†~‡„ 7A>+K‡B††‡
+Lz‡†u†v††c††+Z//       
+   ‚  ƒ   
+K
+z 	  	‡……u…v…#…c%…'…+1…†£.€ “—  8h   € ‡
+   j +k ƒ   ‡ ‡  	 ‡  5 
+6 &‡………c&…e*…Q,…/…3…7+.†c	‡# &.l )*4=50B6Gˆ 7@=K‡Q‡†V†‡†VV††‡HUX‡\†V††c‚‚0†e†Q†††7gƒ;;     
+   j +k ƒ      	 ‡  5 
+6 &‡………c&…e*…Q,…/…3…71‰Š£:„ “—  …{¼     ‹ 0 P 
+  Œ   q   
+4ƒ   
+M
+6
+L
+z* ‡‹j ˆ	
+‡ 
+ 6 
+M		
+‡
+&-
+#M		
+‡ 
++L
+6 
+L  58  
+
+.93 9‘   5 6 DCS 	
+. "
+"7Wh‡†‡	… …0…9…†L…=Z…\…Dh…l…6p…?r…0t…v…z -
+8-6d’ 4R‡^  9 
+`	G/‡‚i‘†‡‡jz
+Q6†
+M		
+‡
+:M		
+‡‡‰‡‡“ R@QCPFgLe•
+o.”a•	 @ -A ,
+j.ºz43
+p7¥À‡†‡– <g
+4C
+L—vFE
+L”nBÓ
+‡ OM…QP
+M
+z— Zæ 4™b5
+‰.î®	i
+7Ûô‡†‡‡‡%†R‡2˜ÙQ
+k		Â
+çˆõ‰Š‹‡™ z¥
+ÂLÑ
+É6ı
+L7…ƒ5A4BAî\•Œ
+É-Š‡•ò”1
+œ	ÖÚ‡†‡‡øÂ
+Õ6Š
+M		
+‡		
+K‡‡š‡ñ‡
+£k‰	à
+–ˆ”‰Š‹‡Šz‡ QªdWd‡‡@‡†R‡.‡§š ³Ûß ·› ¹‡ 
+<M‡
+ƒM‡‡œ ÃÂ 
+€9µÁ‡†R‡
+‡ Ì  Ò
+Œ7Œ‡0‡ß‡‡†R‡‡‡&‡
+]z‡‡Ù# áŒ-ãb æ‡f ë–‡% ïš‡(‡‡{ôŸ‡8‡/Ÿ‡Û‡İŠØ
+‚Ş††‡‡ßñ		
+E‡
+Í-		
+F‡‡‰‡‡×‡  Š>&‡5¡ ‘+’‡=‡>¢ —‡A‡‡†‡‡‡/‡>‡m‡§‡æ‚<¬Œ†B†9†Œ†V†††=††D††6†?†0††z»~~     ‹ 0 P 
+  Œ   q   
+4ƒ   
+M
+6
+L
+z* ‡‹j ˆ	
+‡ 
+ 6 
+M		
+‡
+&-
+#M		
+‡ 
++L
+6 
+L  58  
+
+.93 9‘   5 6 DCS 	
+. "
+"7Wh‡†‡	… …0…9…†L…=Z…\…Dh…l…6p…?r…0t…v…z1£¤£} “—  {œ     ‹ 0 P 
+  Œ   q   
+4ƒ   
+M
+6
+L
+z* ‡‹j ˆ	
+‡ 
+ 6 
+M		
+‡
+&-
+#M		
+‡¥ 
++L
+6 
+L  58  
+
+.93 9‘   5 6 DCS 	
+. "
+"7Wh‡†‡	… …0…9…†L…=Z…\…Dh…l…6p…?r…0t…v…z¦ ;7edsp{nIW§ 
+lL
+p6u
+LŒ‡	†Œ†V†††=††D††6†?†0††z›‘~~     ‹ 0 P 
+  Œ   q   
+4ƒ   
+M
+6
+L
+z* ‡‹j ˆ	
+‡ 
+ 6 
+M		
+‡
+&-
+#M		
+‡¥ 
++L
+6 
+L  58  
+
+.93 9‘   5 6 DCS 	
+. "
+"7Wh‡†‡	… …0…9…†L…=Z…\…Dh…l…6p…?r…0t…v…z1¨©£} ’/Ÿ     [     \ +‹j ‹ ˆ	
+‡ª « ¬ G 
+4  Œ „…………	………………………"…*….*
+  ‡ ‡ˆ	
+‡'%‡(#‡)ˆ	
+ˆ‡$)ˆ	
++ ‡'ˆ		
+ˆ‰‡! 0alive 0thread" 				
+­ I  
+8 ®  
+ 	 , LG¯  		
+
+ˆ k
+iK		
+ 
+< 		&
+	ˆ‰‡6 F H)p M.{		
+
+./ //„		
+ˆ
+-
+56
+M		
+ ‹		
+ˆ‰‡†D†††N††“††R†,†”†]††^††.• “—  –¦î     [ €‡ ‡‡‡  \ °  +‹j ‹ ˆ	
+‡ª « ¬ Œ ‹ G    
+    ‡…± & 5 
+6 	
+8   
+ 	  
+.  ‘  H(!+ .
+*6N 
+.‡[4  ] 76	!0call o		
+. 
+3.		
+u		
+K‡V…U² 5		
+s?X³J?‡d……+…A…Qc…h…"l lq nr†K (
+Š4‚ 
+WL›/	 ˆ´ A?X~y†n5ndj>eSrI 
+pH
+tI¦
+yJtw¥  
+6
+L
+xLd   ƒ 8  
+•9‰ vÑ «ª	J qª‹
+°7«ë ¨*$
+½.		
+÷		­
+ ‡B…Øƒ*'%#@5³ºßÙ‡M……6…J…S…W…^…—p…(p…†s…Ny…{…˜†…õ…÷…ù…0û…Dı…“€…„…RŠ…,‡…”‰…?…]“…•…^™…¡…¥›P „ ‡†…   ’
+ ÿº‡†ƒµ œ	PúO M‡SåTı Ç¾— –#'#"!)¯* /·3
+¯9¡		ó
+×Œ³ª„¤®İ‡å‡ Ÿ+
+Ç7ûï‡ç†‡
+"µôŠ
+¡:‡¶ 8SÕçĞ
+Y6!¶ƒR‡ôƒ G‰
+äL˜
+zÂ$N
+ê9‰‡†e‡
+÷K‡
+M‡Š'ˆŠ
+¡:‡· _z
+öLè…TJâ‡‡'¡:‡‡ê¸ n*šŒ
+‡<ù ì
+[ŠG‰¡:‡‡‡Ha W½X‚–[…•^ˆ¤
+_£c¤d£e¢f§«k¡l–µj tñuššw½	½}¿Á|	
+
+Ë.		
+ò		ú
+ ¹ Œº ¢		
+# “Õ•-×—(» 60'% ¤<=$  ªB­@©6"
+%‰%†‡dGº€Zı½ş¾V€ÀSšK
+³¸÷Ñ¼`Ü		à
+:ÌÎ! Ğ0alive˜•ÕÖ0thread" Ú
+¡	Ÿß†à…jj#c ê”²]ï
+±ñ‰³ó†µõÎ}
+6Yü*•e ‚Ëƒ2  Ğ‚óğ†‡"¹ö
+	Š	¡:‡‡o’6¦1—<¬‡Š
+¡:‡‡	} ?ú©ªÌ}¦­‡
+‡‡0š¬45j½ ±ò²Êô´Çö¶Å¸µ	­¿GÁÙƒÃ‚Ëƒ¦ÉáâT£¾ ĞãªÙÖî–ß‡1‡o‡“
+É%‡‰%‚™æ©‚=‚š¥‘‚"«Ü†›†9†Œ†T†S†V†—†(†††N††˜††††0†D†“††R†,†”†?†]††^††¥íœ©©     [     \ °  +‹j ‹ ˆ	
+‡ª « ¬ Œ ‹ G    
+    ‡…± & 5 
+6 	
+8   
+ 	  
+.  ‘  H(!+ .
+*6N 
+.[4  ] 76	!0call o		
+. 
+3.		
+u		
+K‡V…U² 5		
+s?X³J?‡d……+…A…Qc…h…"l lq nr†K (
+Š4‚ 
+WL›/	 ˆ´ A?X~y†n5ndj>eSrI 
+pH
+tI¦
+yJtw¥  
+6
+L
+xLd   ƒ 8  
+•9‰ vÑ «ª	J qª‹
+°7«ë ¨*$
+½.		
+÷		­
+ ‡B…Øƒ*'%#@5³ºßÙ‡M……6…J…S…W…^…—p…(p…†s…Ny…{…˜†…õ…÷…ù…0û…Dı…“€…„…RŠ…,‡…”‰…?…]“…•…^™…¡…¥1¿À£¨ “—  Óš     [     \ °  j « ¬ Œ G ª ‹   Á    
+8
+Ÿ   q 
+K   
+4‚  
+L:	 ,´      Â  	10. 
+-  I  
+H
+IO
+=J.¥  
+6
+L
+HL3   = 8  
+\9B 4  | 5 6 	"J rp^
+N7K˜ e.(
+[.		
+¤		e
+ ‡F…-² -*'$E:³sqo‡R……;…O…X…\…d…—…(…†‚…N‰…Œ…™…§…©…0«…,­…¯…D±…“´…¸…Rº…?¼…]À…Â…^Æ…Î…ÒÃ ¨¶µ³€†Ë‚¤¨¸­ÖŞÄ ¡ß¢¡b¥¤a¨§§0call		
+åÊÈÖÕÓ 
+«. ©Ãù ‡ô† †Q††"‡&†¡†††0†,††D†“††R†?†]††^††Ò™¢ÖÖ     [     \ °  j « ¬ Œ G ª ‹   Á    
+8
+Ÿ   q 
+K   
+4‚  
+L:	 ,´      Â  	10. 
+-  I  
+H
+IO
+=J.¥  
+6
+L
+HL3   = 8  
+\9B 4  | 5 6 	"J rp^
+N7K˜ e.(
+[.		
+¤		e
+ ‡F…-² -*'$E:³sqo‡R……;…O…X…\…d…—…(…†‚…N‰…Œ…™…§…©…0«…,­…¯…D±…“´…¸…Rº…?¼…]À…Â…^Æ…Î…Ò1ÅÆ£Õ£ “—  ¤Æç     [     \ °  j « ¬ Œ G ‹     q  K  
+4‚  
+L,$	 ´      Â  Ç!  
+ # ! 	I 
+H
+ID
+J+¥  
+6
+L
+L   : 8  
+N91 4  q 5 6 	"J fE?
+Q7@ T.(
+^.		
+™		h
+ ‡F…-² -*'$E:³vtr‡R……;…O…X…\…c…—‚…(‚…†……NŒ……œ……0 …¢…D¤…“§…«…R­…?¯…]³…µ…^¹…Á…ÅÈ ©¦…„}„ƒ£ÀªÇÆÈĞÔÉË‡†††0††D†“††R†?†]††^††Åæ¥ÉÉ     [     \ °  j « ¬ Œ G ‹     q  K  
+4‚  
+L,$	 ´      Â  Ç!  
+ # ! 	I 
+H
+ID
+J+¥  
+6
+L
+L   : 8  
+N91 4  q 5 6 	"J fE?
+Q7@ T.(
+^.		
+™		h
+ ‡F…-² -*'$E:³vtr‡R……;…O…X…\…c…—‚…(‚…†……NŒ……œ……0 …¢…D¤…“§…«…R­…?¯…]³…µ…^¹…Á…Å1ÊË£È¦ “—  §Ñú     [     \ °  j « ¬ Œ G    Ì   Í 
++  
+K   
+4‚  
+L4,	 &´      Â  
+ 	Î+   *&/ I 
+(H
+IL
+J9/¥  
+6
+L
+L9   H 8  
+W9H 4  y 5 6 	"J :@d
+Q7M• k.(
+^.		
+¡		h
+ ‡F…-² -*'$E:³vtr‡R……;…O…X…\…c…—‚…(‚…†……NŒ……£…¥…¨§…©±…ª²…««…­…D¯…“²…¶…R¸…?º…]¾…À…^Ä…Ì…ĞÈ ´³ˆ‡‡‘‘§«Î¯·Í´
+İcÕİ
+áDÏ¶¾Ô»
+ä‡†¬†††¨†©†ª†«††D†“††R†?†]††^††Ğù­ÔÔ     [     \ °  j « ¬ Œ G    Ì   Í 
++  
+K   
+4‚  
+L4,	 &´      Â  
+ 	Î+   *&/ I 
+(H
+IL
+J9/¥  
+6
+L
+L9   H 8  
+W9H 4  y 5 6 	"J :@d
+Q7M• k.(
+^.		
+¡		h
+ ‡F…-² -*'$E:³vtr‡R……;…O…X…\…c…—‚…(‚…†……NŒ……£…¥…¨§…©±…ª²…««…­…D¯…“²…¶…R¸…?º…]¾…À…^Ä…Ì…Ğ1ĞÑ£Ó® “—  ¯ğÃ     [     \ °  j « ¬ Œ G ª ‹    *+
+Ò  $/
+Ó  
+
+	Á  -  
+8
+Ÿ    q K  
+ 
+4‚  
+LO 	 B´      		&
+/ 431  % 	 I 
+(H
+Ig
+AJM/¥  
+6
+L
+LL/   \ 8  
+`9V 4  ” 5 6 	"J :BZ
+P7B° y.(
+].		
+¼		g
+ ‡F…-² -*'$E:³usq‡R……;…O…X…\…c…—…(…†„…NŒ……œ…«…´…”Ì…Á…Ã…«Å…°Ë…0È…,Ê…Ì…DÎ…“Ñ…Õ…R×…?Ù…]İ…ß…^ã…ë…ïÃ °¿¾¼„Œ		‹
+¤/‹–Ø®²Ã·ÔòÔ ªş«ªi®­h±°°0call		
+„¥ÒáàŞ¦
+³.ö±ÍÑÕšâÎõ ¥‡˜† †Q††"‡+†¡†±†²†”†††«†°†0†,††D†“††R†?†]††^††ïÂ³óó     [     \ °  j « ¬ Œ G ª ‹    *+
+Ò  $/
+Ó  
+
+	Á  -  
+8
+Ÿ    q K  
+ 
+4‚  
+LO 	 B´      		&
+/ 431  % 	 I 
+(H
+Ig
+AJM/¥  
+6
+L
+LL/   \ 8  
+`9V 4  ” 5 6 	"J :BZ
+P7B° y.(
+].		
+¼		g
+ ‡F…-² -*'$E:³usq‡R……;…O…X…\…c…—…(…†„…NŒ……œ…«…´…”Ì…Á…Ã…«Å…°Ë…0È…,Ê…Ì…DÎ…“Ñ…Õ…R×…?Ù…]İ…ß…^ã…ë…ï1ÕÖ£ò´ “—  µcÃ     [     \ ×  	 Q  Ø  Ù q 
+ 
+ O &*Ú  	%.] ^ 1	5 #6 '-Û ;C   		+
+A  %	‡…,…¶B…·G…(H…¸L…]P…R…^V…^…b
+  
+ YT  9i87	J		e
+.cXÜ m  `d{‡ˆ†‡
+‡a$o%mz0)N*r‡‡‡‡Qİ  › kj	a 
+6Ş 
+/¢Tr6<" #•>·½Åß ,)'%J0à  ¼» X¼	s>}›xCdÂˆ¾á ¸ñõâ $±å	%‡	†¹†«‡0‡;ã gdb`À^‡mVÿ…B’‡†º†Q†»†¼‡}ä –è—˜˜³ç›¶æ¹Ä		
+”†å§â‡¦†:‡‡·‚½ÑË†›‰A†V†¶†·†(†¸†]††^††bÂ¾ff     [     \ ×  	 Q  Ø  Ù q 
+ 
+ O &*Ú  	%.] ^ 1	5 #6 '-Û ;C   		+
+A  %	‡…,…¶B…·G…(H…¸L…]P…R…^V…^…b1åæ£e¿ “—  ÀRu     [     \ ×  	 ‹H ……ç  	 è ]  
+^ 5 6 é  +3		)
+   		
+""!
+‡…)…Q2…4…Á7…—9…¸;…]?…A…^E…M…Qê 2<; KB		&
+ë @J.X`d
+A‰A†Â†Q††Á†—†¸†]††^††QtÃUU     [     \ ×  	 ‹H ……ç  	 è ]  
+^ 5 6 é  +3		)
+   		
+""!
+‡…)…Q2…4…Á7…—9…¸;…]?…A…^E…M…Q1ìí£TADR2=RattleAssertions.AssertionRattleAssertions.DerivedRattleAssertions.QuantifiersRattleContracts.BoundsRattleContracts.ThreadRattleDenotation.DenotationRattleDenotation.ExpressionsRattleDenotation.OperationsRattleLanguage.OptionsRattleLanguage.SyntaxRattleLanguage.TypesRattleLanguage.ValueRattleOwnership.AliveRattleOwnership.FormulaRattleOwnership.LifetimeRattleOwnership.MeaningRattleOwnership.SettingRattleOwnership.ShiftRattleOwnership.Stored.MeaningRattleOwnership.Stored.SettingRattleOwnership.TokensRattleOwnership.ValuesRattleSep.MilestonesRattleSep.Proofs.FoldRattleSep.ScriptRattleSep.Statements.ControlRattleSep.Statements.KnownRattleSep.Statements.RulesRattleSep.Statements.StepsRattleSep.Statements.SymbolicRattleSep.TripleRattleSpecs.AccountsRattleSpecs.ContractRattleSpecs.CrateRattleSpecs.Forms.PickingRattleSpecs.Proofs.SepAssertion RattleSpecs.Proofs.SepMilestones!RattleSpecs.Proofs.SepQuantifiersRattleSpecs.Proofs.SepRuleRattleSpecs.Proofs.SepScriptRattleSpecs.Proofs.SepTriple$RattleSpecs.Proofs.SepTripleStarting#RattleSpecs.Proofs.TypesStoredWorldRattleSpecs.StepsRattleSpecs.ThreadRattleTriples.FoldRattleTriples.MeasureRattleTriples.MemoryRattleTriples.MilestonesRattleTriples.ObligationsRattleTriples.RuleRattleTriples.StateRattleTriples.TripleRattleTypes.Rules.InvariantsRattleTypes.SettingRattleTypes.Worldstd.Boolstd.List.Defs	std.Logic
+std.Optionstd.Path  $RattleAssertions.Assertion.Assertion $RattleAssertions.Assertion.Resources RattleAssertions.Assertion.emp %RattleAssertions.Assertion.â—Œ-âˆ—â—Œ $RattleAssertions.Assertion.â—Œâˆ—â—Œ $RattleAssertions.Assertion.â—ŒâŠ¢â—ŒRattleAssertions.Derived.Update#RattleAssertions.Quantifiers.exists$RattleAssertions.Quantifiers.for_any"RattleAssertions.Quantifiers.givenRattleContracts.Bounds.FoundRattleContracts.Thread.MayEnter&RattleDenotation.Denotation.denotation'RattleDenotation.Expressions.as_witness&RattleDenotation.Expressions.method_of&RattleDenotation.Operations.InvocationRattleLanguage.Options.traverse	RattleLanguage.Syntax.Function	!RattleLanguage.Syntax.FunctionRef	RattleLanguage.Syntax.Operand	RattleLanguage.Syntax.Statement	RattleLanguage.Syntax.Ty
+RattleLanguage.Types.Concrete
+ RattleLanguage.Types.Environment
+"RattleLanguage.Types.concrete_type
+ RattleLanguage.Types.instantiateRattleLanguage.Value.CalleeRattleLanguage.Value.ValueRattleOwnership.Alive.aliveRattleOwnership.Formula.FormulaRattleOwnership.Formula.RowRattleOwnership.Formula.falive!RattleOwnership.Formula.â—Œâ‹†â—Œ"RattleOwnership.Lifetime.â—ŒâŠ‘â—ŒRattleOwnership.Meaning.meanRattleOwnership.Setting.Setting RattleOwnership.Setting.the_base(RattleOwnership.Setting.the_declarations%RattleOwnership.Setting.the_lifetimes#RattleOwnership.Setting.the_machineRattleOwnership.Shift.shift$RattleOwnership.Stored.Meaning.holds&RattleOwnership.Stored.Meaning.mean_by'RattleOwnership.Stored.Setting.DeclaredRattleOwnership.Tokens.TokenRattleOwnership.Values.HasTypeRattleSep.Milestones.free_monoRattleSep.Milestones.freelyRattleSep.Proofs.Fold.can_callRattleSep.Script.in_left'RattleSep.Statements.Control.Activation"RattleSep.Statements.Control.Focus%RattleSep.Statements.Control.Position"RattleSep.Statements.Control.Stack&RattleSep.Statements.Control.executing+RattleSep.Statements.Control.execution_laws#RattleSep.Statements.Control.lifted$RattleSep.Statements.Control.settled RattleSep.Statements.Known.Known(RattleSep.Statements.Rules.as_parameters#RattleSep.Statements.Rules.frame_of RattleSep.Statements.Steps.AfterRattleSep.Statements.Steps.At"RattleSep.Statements.Steps.Invokes#RattleSep.Statements.Steps.Prepared"RattleSep.Statements.Steps.calling+RattleSep.Statements.Steps.calling_by_table#RattleSep.Statements.Steps.entering$RattleSep.Statements.Steps.finishing&RattleSep.Statements.Symbolic.AllTyped&RattleSep.Statements.Symbolic.Assigned(RattleSep.Statements.Symbolic.CallTarget&RattleSep.Statements.Symbolic.Resolves#RattleSep.Statements.Symbolic.Typed(RattleSep.Statements.Symbolic.local_type)RattleSep.Statements.Symbolic.local_value(RattleSep.Statements.Symbolic.operand_in'RattleSep.Statements.Symbolic.target_in&RattleSep.Statements.Symbolic.types_of'RattleSep.Statements.Symbolic.values_ofRattleSep.Triple.after_shiftRattleSep.Triple.runningRattleSep.Triple.trigger_ruleRattleSpecs.Accounts.Thread RattleSpecs.Contract.Typed RattleSpecs.Contract.mean_on RattleSpecs.Contract.the_logic!RattleSpecs.Crate.Implements" RattleSpecs.Forms.Picking.Caller""RattleSpecs.Forms.Picking.Contract" RattleSpecs.Forms.Picking.row_of#%RattleSpecs.Proofs.SepAssertion.alone#%RattleSpecs.Proofs.SepAssertion.along#%RattleSpecs.Proofs.SepAssertion.assoc#&RattleSpecs.Proofs.SepAssertion.assoc'#(RattleSpecs.Proofs.SepAssertion.assuming#+RattleSpecs.Proofs.SepAssertion.choosingâ‚#$RattleSpecs.Proofs.SepAssertion.comm#%RattleSpecs.Proofs.SepAssertion.first#&RattleSpecs.Proofs.SepAssertion.itself#$RattleSpecs.Proofs.SepAssertion.mono#&RattleSpecs.Proofs.SepAssertion.rotate#$RattleSpecs.Proofs.SepAssertion.same#&RattleSpecs.Proofs.SepAssertion.second#)RattleSpecs.Proofs.SepAssertion.â—Œâ¨¾â—Œ$,RattleSpecs.Proofs.SepMilestones.free_beside%*RattleSpecs.Proofs.SepQuantifiers.choosing%)RattleSpecs.Proofs.SepQuantifiers.for_all%&RattleSpecs.Proofs.SepQuantifiers.give&!RattleSpecs.Proofs.SepRule.shifts''RattleSpecs.Proofs.SepScript.Hypotheses'"RattleSpecs.Proofs.SepScript.Parts'"RattleSpecs.Proofs.SepScript.Plain'"RattleSpecs.Proofs.SepScript.Proof'!RattleSpecs.Proofs.SepScript.Step'"RattleSpecs.Proofs.SepScript.added'&RattleSpecs.Proofs.SepScript.entailing'#RattleSpecs.Proofs.SepScript.framed'#RattleSpecs.Proofs.SepScript.giving'!RattleSpecs.Proofs.SepScript.held''RattleSpecs.Proofs.SepScript.hypothesis'#RattleSpecs.Proofs.SepScript.joined'#RattleSpecs.Proofs.SepScript.others'#RattleSpecs.Proofs.SepScript.remove'$RattleSpecs.Proofs.SepScript.started'"RattleSpecs.Proofs.SepScript.taken'#RattleSpecs.Proofs.SepScript.taking('RattleSpecs.Proofs.SepTriple.strengthen).RattleSpecs.Proofs.SepTripleStarting.from_each*/RattleSpecs.Proofs.TypesStoredWorld.whole_world+RattleSpecs.Steps.on_thread,RattleSpecs.Thread.fambient,RattleSpecs.Thread.flocals_last,RattleSpecs.Thread.fstanding,RattleSpecs.Thread.fthread-RattleTriples.Fold.CanCall-RattleTriples.Fold.Fold-RattleTriples.Fold.MayCall.RattleTriples.Measure.Measure/ RattleTriples.Memory.obligations0RattleTriples.Milestones.free1$RattleTriples.Obligations.Obligation2RattleTriples.Rule.Claim2RattleTriples.Rule.entering2$RattleTriples.Rule.meets_row.@abbrev2RattleTriples.Rule.shift3!RattleTriples.State.machine_state4RattleTriples.Triple.Triple5$RattleTypes.Rules.Invariants.law_new6RattleTypes.Setting.law7RattleTypes.World.Valid8std.Bool.Bool9std.List.Defs.List:std.Logic.â—ŒâŠâ—Œ;std.Option.Option<std.Path.ap<std.Path.refl<std.Path.subst<std.Path.sym<std.Path.â—Œâ‰¡â—ŒE†O-RattleContracts.Steps.unused_by_calls.@abbrev nz˜ÔO%RattleContracts.Steps.unused_by_calls  #n’P RattleContracts.Steps.after_call  
+ #&,Sn‚˜ÖQ!RattleContracts.Steps.@{as_typed}  ßQ)RattleContracts.Steps.as_typed.@unfolding#%ET˜#%ET˜ ñSRattleContracts.Steps.as_typed #%ET˜ãT2RattleContracts.Steps.as_typed.@unfolding.@clauses #%ET˜ÇV#RattleContracts.Steps.@{from_typed}	  ĞV+RattleContracts.Steps.from_typed.@unfolding
+	#%ET˜	#%ET˜ âX RattleContracts.Steps.from_typed 
+#%ET˜ÔY4RattleContracts.Steps.from_typed.@unfolding.@clauses #%ET˜¸[.RattleContracts.Steps.call_parts.@where.parted cntwz}~˜æ\#RattleContracts.Steps.@{call_parts}  ï\+RattleContracts.Steps.call_parts.@unfolding #cdhnwxz{}˜ #nwxz{}˜ Â` RattleContracts.Steps.call_parts  #nwxz{}˜b"RattleContracts.Steps.HasSignature  #˜šŸÙc*RattleContracts.Steps.@{implementing_spec}  âc2RattleContracts.Steps.implementing_spec.@unfolding		"#%'-5:;<=CQVW|˜šŸ"#%'5:;<=VW˜šŸ òi'RattleContracts.Steps.implementing_spec "#%'5:;<=VW˜šŸ¨m*RattleContracts.Steps.@{implementing_with}  ±m2RattleContracts.Steps.implementing_with.@unfolding	0 	 !"#%&',-5:;<=CQSTVWYZoy|€‚“˜šŸ  !"#%&',5:;<=SVWYZ˜šŸ â{'RattleContracts.Steps.implementing_with   !"#%&',5:;<=SVWYZ˜šŸŠ%RattleContracts.Steps.@{implementing}  “-RattleContracts.Steps.implementing.@unfolding !"#%&',5:;<=SVWYZ‚†˜šŸ!"#%&',5:;<=SVWYZ‚˜šŸ °†"RattleContracts.Steps.implementing !"#%&',5:;<=SVWYZ‚˜šŸıŠ RattleContracts.Steps.@{leaving}  †‹(RattleContracts.Steps.leaving.@unfolding ! #%'234567DFV[\bcdhnqwxz{}˜Ÿ  #%'23456FVnqx{}˜Ÿ º’RattleContracts.Steps.leaving   #%'23456FVnqx{}˜Ÿ˜•RattleContracts.Steps.Frees   #'ŠŒšÀ–'RattleContracts.Steps.@{thread_is_free}  É–/RattleContracts.Steps.thread_is_free.@unfolding   #$'()*/S\acdh‚ƒ„…‹Œ—˜Ÿ
+#'S‚Œ˜Ÿ ³›$RattleContracts.Steps.thread_is_free! 
+#'S‚Œ˜ŸÁœ(RattleContracts.Steps.@{running_is_free}" ! Êœ0RattleContracts.Steps.running_is_free.@unfolding#" #'Scdehi‚Œ˜Ÿ" #'S‚Œ˜Ÿ ÄŸ%RattleContracts.Steps.running_is_free$  ! #'S‚Œ˜Ÿÿ RattleContracts.Steps.@{frees}% $ ˆ¡&RattleContracts.Steps.frees.@unfolding&"%
+ #S‚ˆŠš% #S‚ˆ »£RattleContracts.Steps.frees' #$ #S‚ˆà¤RattleContracts.Steps.@{enters}( ' ê¤'RattleContracts.Steps.enters.@unfolding)( #%'.VhŠŒš(
+ #%'VŠš Â§RattleContracts.Steps.enters* &'
+ #%'VŠš©RattleContracts.Steps.@{by_row}+ * —©'RattleContracts.Steps.by_row.@unfolding,(+0 	"#$%'+-?EINORTUV[_`dghjk‡˜™›œŸ+ "#$%'+?INOV‡˜Ÿ ÖµRattleContracts.Steps.by_row- )* "#$%'+?INOV‡˜Ÿÿ¸ RattleContracts.Steps.@{by_spec}. - ‰¹(RattleContracts.Steps.by_spec.@unfolding/+. "#$%'+0?INOV‰˜Ÿ. "#$%'+?INOV‰˜Ÿ “½RattleContracts.Steps.by_spec0 ,- "#$%'+?INOV‰˜Ÿ¼ÀRattleContracts.Steps.IsCall1   #%&,2FGIJLMNOSYnx{‚˜šŸ‘Å&RattleContracts.Steps.@{invoking_with}2 1 ›Å.RattleContracts.Steps.invoking_with.@unfolding3 %./2< !"#$%&'+,234579=>?@FGIOSVXYZ\]^cdfhlnwxz{}‚‰˜šŸ /2% !"#$%'+,25=>?@FGISVYZnz}‰˜š ÒÚ#RattleContracts.Steps.invoking_with4  /01% !"#$%'+,25=>?@FGISVYZnz}‰˜šìâ$RattleContracts.Steps.@{invoking_by}5 4 öâ,RattleContracts.Steps.invoking_by.@unfolding6 /25#!"#$%'+,25=>AFGHISVYZnz}‰˜š /5"!"#$%'+,25=>FGHISVYZnz}‰˜š Ûê!RattleContracts.Steps.invoking_by7  /34"!"#$%'+,25=>FGHISVYZnz}‰˜š¼ğ!RattleContracts.Steps.@{invoking}8 7 Æğ)RattleContracts.Steps.invoking.@unfolding9 /58"!"#$%'+,25=>FGHISVYZnz}‰˜š /8!!"#$%'+,25=>FGISVYZnz}‰˜š îöRattleContracts.Steps.invoking:  /67!!"#$%'+,25=>FGISVYZnz}‰˜š§ü(RattleContracts.Steps.@{invoking_method}; : ±ü0RattleContracts.Steps.invoking_method.@unfolding< /5;"
+!"#%',25=>FGHISVYZnz}‰˜š /;!
+!"#%',25=>FGISVYZnz}‰˜š ²ƒ%RattleContracts.Steps.invoking_method=  /9:!
+!"#%',25=>FGISVYZnz}‰˜š•‰'RattleContracts.Steps.@{invoking_table}> = Ÿ‰/RattleContracts.Steps.invoking_table.@unfolding? /2>'!"#$%'+,25=>BFGHIKSVYZnz}‰˜šŸ />&!"#$%'+,25=>FGHIKSVYZnz}‰˜šŸ ¡’$RattleContracts.Steps.invoking_table@  /<=&!"#$%'+,25=>FGHIKSVYZnz}‰˜šŸì˜"RattleContracts.Steps.@{with_laws}A @ ö˜*RattleContracts.Steps.with_laws.@unfoldingBA" #$%'12468FPVmnoqrsuvwyz}~‘’˜A#$%'246FVnoqrsyz}˜ Å¡RattleContracts.Steps.with_lawsC ?@#$%'246FVnoqrsyz}˜£¤#RattleContracts.Steps.@{making_law}D C ­¤+RattleContracts.Steps.making_law.@unfoldingEAD#%'246FVnpq”•–˜D#%'246FVnpq•–˜ Ä§ RattleContracts.Steps.making_lawF BC#%'246FVnpq•–˜ARD2¸!RattleContracts.Steps.@{as_typed}RattleContracts.Steps.@{by_row} RattleContracts.Steps.@{by_spec}#RattleContracts.Steps.@{call_parts}RattleContracts.Steps.@{enters}RattleContracts.Steps.@{frees}#RattleContracts.Steps.@{from_typed}*RattleContracts.Steps.@{implementing_spec}*RattleContracts.Steps.@{implementing_with}%RattleContracts.Steps.@{implementing}$RattleContracts.Steps.@{invoking_by}(RattleContracts.Steps.@{invoking_method}'RattleContracts.Steps.@{invoking_table}&RattleContracts.Steps.@{invoking_with}!RattleContracts.Steps.@{invoking} RattleContracts.Steps.@{leaving}#RattleContracts.Steps.@{making_law}(RattleContracts.Steps.@{running_is_free}'RattleContracts.Steps.@{thread_is_free}"RattleContracts.Steps.@{with_laws}RattleContracts.Steps.Frees"RattleContracts.Steps.HasSignatureRattleContracts.Steps.IsCall RattleContracts.Steps.after_callRattleContracts.Steps.as_typed)RattleContracts.Steps.as_typed.@unfolding2RattleContracts.Steps.as_typed.@unfolding.@clausesRattleContracts.Steps.by_row'RattleContracts.Steps.by_row.@unfoldingRattleContracts.Steps.by_spec(RattleContracts.Steps.by_spec.@unfolding RattleContracts.Steps.call_parts+RattleContracts.Steps.call_parts.@unfolding.RattleContracts.Steps.call_parts.@where.partedRattleContracts.Steps.enters'RattleContracts.Steps.enters.@unfoldingRattleContracts.Steps.frees&RattleContracts.Steps.frees.@unfolding RattleContracts.Steps.from_typed+RattleContracts.Steps.from_typed.@unfolding4RattleContracts.Steps.from_typed.@unfolding.@clauses"RattleContracts.Steps.implementing-RattleContracts.Steps.implementing.@unfolding'RattleContracts.Steps.implementing_spec2RattleContracts.Steps.implementing_spec.@unfolding'RattleContracts.Steps.implementing_with2RattleContracts.Steps.implementing_with.@unfoldingRattleContracts.Steps.invoking)RattleContracts.Steps.invoking.@unfolding!RattleContracts.Steps.invoking_by,RattleContracts.Steps.invoking_by.@unfolding%RattleContracts.Steps.invoking_method0RattleContracts.Steps.invoking_method.@unfolding$RattleContracts.Steps.invoking_table/RattleContracts.Steps.invoking_table.@unfolding#RattleContracts.Steps.invoking_with.RattleContracts.Steps.invoking_with.@unfoldingRattleContracts.Steps.leaving(RattleContracts.Steps.leaving.@unfolding RattleContracts.Steps.making_law+RattleContracts.Steps.making_law.@unfolding%RattleContracts.Steps.running_is_free0RattleContracts.Steps.running_is_free.@unfolding$RattleContracts.Steps.thread_is_free/RattleContracts.Steps.thread_is_free.@unfolding%RattleContracts.Steps.unused_by_calls-RattleContracts.Steps.unused_by_calls.@abbrevRattleContracts.Steps.with_laws*RattleContracts.Steps.with_laws.@unfoldingall all .all Activation	all Afterall AllTypedall Assertionall Assignedall Atall CallTarget
+all Callee
+all Callerall CanCall	all Claimall Concreteall Contractall Declaredall Environmentall Foldall Formula	all Found	all Freesall Functionall FunctionRefall HasSignatureall HasTypeall Hypothesesall Implementsall Invocationall Invokes
+all IsCall	all Knownall Listall MayCallall MayEnterall Measureall Obligationall Operand
+all Option	all Parts	all Plainall Positionall Prepared	all Proofall Resolvesall Resourcesall Rowall Ruleall Setting	all Stackall Statementall Step
+all Stringall Symbolic
+all Thread	all Token
+all Triple	all Typed
+all Update	all Valid	all Valueall []all a_method	all about	all addedall after_callall after_shift	all alive	all alone	all alongall apall as_parametersall as_typedall as_witness	all assoc
+all assoc'all assumingall before_body
+all by_rowall by_specall by_witnessall call_partsall callingall calling_by_tableall can_callall choosingall choosingâ‚all commall concrete_typeall denotationall directlyall entailingall entering
+all entersall executingall execution_laws
+all faliveall finishing	all firstall for_allall frame_of
+all framedall freeall free_besideall free_mono
+all freely	all freesall from_eachall from_typedall fthreadall give	all given
+all givingall held	all holdsall hypothesisall implementingall implementing_specall implementing_withall in_functionall in_leftall inrall instantiateall invokingall invoking_byall invoking_methodall invoking_tableall invoking_with
+all itself
+all joinedall lawall law_newall leaving
+all liftedall local_typeall local_valueall making_lawall meanall method_ofall monoall noneall obligationsall on_threadall operand_in
+all othersall refl
+all remove
+all rotate
+all row_ofall runningall running_is_freeall same
+all secondall settled
+all shiftsall someall startedall strengthen	all substall sym	all taken
+all takingall target_inall the_baseall the_declarationsall the_lifetimesall the_logicall the_machineall the_notesall thread_is_freeall to_go_onall to_return
+all to_runall trigger_ruleall types_ofall unused_by_callsall values_ofall whole_worldall with_lawsall â„•all â—Œâˆ—â—Œall â—Œâˆ·â—Œall â—Œâ‰¡â—Œall â—ŒâŠ‘â—Œall â—ŒâŠ¢â—Œall â—Œâ‹†â—Œall â—Œâ¨¾â—Œpub .pub Activation	pub Afterpub AllTypedpub Assertionpub Assignedpub Atpub CallTarget
+pub Callee
+pub Callerpub CanCall	pub Claimpub Concretepub Contractpub Declaredpub Environmentpub Foldpub Formula	pub Found	pub Freespub Functionpub FunctionRefpub HasSignaturepub HasTypepub Hypothesespub Implementspub Invocationpub Invokes
+pub IsCall	pub Knownpub Listpub MayCallpub MayEnterpub Measurepub Obligationpub Operand
+pub Option	pub Parts	pub Plainpub Positionpub Prepared	pub Proofpub Resolvespub Resourcespub Rowpub Rulepub Setting	pub Stackpub Statementpub Step
+pub Stringpub Symbolic
+pub Thread	pub Token
+pub Triple	pub Typed
+pub Update	pub Valid	pub Valuepub []pub a_method	pub about	pub addedpub after_callpub after_shift	pub alive	pub alone	pub alongpub appub as_parameterspub as_typedpub as_witness	pub assoc
+pub assoc'pub assumingpub before_body
+pub by_rowpub by_specpub by_witnesspub call_partspub callingpub calling_by_tablepub can_callpub choosingpub choosingâ‚pub commpub concrete_typepub denotationpub directlypub entailingpub entering
+pub enterspub executingpub execution_laws
+pub falivepub finishing	pub firstpub for_allpub frame_of
+pub framedpub freepub free_besidepub free_mono
+pub freely	pub freespub from_eachpub from_typedpub fthreadpub give	pub given
+pub givingpub held	pub holdspub hypothesispub implementingpub implementing_specpub implementing_withpub in_functionpub in_leftpub inrpub instantiatepub invokingpub invoking_bypub invoking_methodpub invoking_tablepub invoking_with
+pub itself
+pub joinedpub lawpub law_newpub leaving
+pub liftedpub local_typepub local_valuepub making_lawpub meanpub method_ofpub monopub nonepub obligationspub on_threadpub operand_in
+pub otherspub refl
+pub remove
+pub rotate
+pub row_ofpub runningpub running_is_freepub same
+pub secondpub settled
+pub shiftspub somepub startedpub strengthen	pub substpub sym	pub taken
+pub takingpub target_inpub the_basepub the_declarationspub the_lifetimespub the_logicpub the_machinepub the_notespub thread_is_freepub to_go_onpub to_return
+pub to_runpub trigger_rulepub types_ofpub unused_by_callspub values_ofpub whole_worldpub with_lawspub â„•pub â—Œâˆ—â—Œpub â—Œâˆ·â—Œpub â—Œâ‰¡â—Œpub â—ŒâŠ‘â—Œpub â—ŒâŠ¢â—Œpub â—Œâ‹†â—Œpub â—Œâ¨¾â—ŒÛ •Ù&ÍpNóæ3“8€>²Å2îN:;¡GóÁ  !†IzWG®Ä{ \ü‰ä ÁRNº3ŞaÔ§\“¿Q¹                                  •Ù&ÍpNóæ3“8€>²Å2îN:;¡GóÁ !†IzWG®Ä{ \ü‰ä ÁRNº3ŞaÔ§\“¿Q¹        )                         •Ù&ÍpNóæ3“8€>²Å2îN:;¡GóÁ !†IzWG®Ä{ \ü‰ä ÁRNº3ŞaÔ§\“¿Q¹        ,                         •Ù&ÍpNóæ3“8€>²Å2îN:;¡GóÁ !†IzWG®Ä{ \ü‰ä ÁRNº3ŞaÔ§\“¿Q¹                                 •Ù&ÍpNóæ3“8€>²Å2îN:;¡GóÁ !†IzWG®Ä{ \ü‰ä ÁRNº3ŞaÔ§\“¿Q¹        &                         •Ù&ÍpNóæ3“8€>²Å2îN:;¡GóÁ !†IzWG®Ä{ \ü‰ä ÁRNº3ŞaÔ§\“¿Q¹        #                         •Ù&ÍpNóæ3“8€>²Å2îN:;¡GóÁ !†IzWG®Ä{ \ü‰ä ÁRNº3ŞaÔ§\“¿Q¹                                 •Ù&ÍpNóæ3“8€>²Å2îN:;¡GóÁ !†IzWG®Ä{ \ü‰ä ÁRNº3ŞaÔ§\“¿Q¹                                 •Ù&ÍpNóæ3“8€>²Å2îN:;¡GóÁ !†IzWG®Ä{ \ü‰ä ÁRNº3ŞaÔ§\“¿Q¹                                 	•Ù&ÍpNóæ3“8€>²Å2îN:;¡GóÁ 	!†IzWG®Ä{ \ü‰ä ÁRNº3ŞaÔ§\“¿Q¹ 	                                
+•Ù&ÍpNóæ3“8€>²Å2îN:;¡GóÁ 
+!†IzWG®Ä{ \ü‰ä ÁRNº3ŞaÔ§\“¿Q¹ 
+       3                         •Ù&ÍpNóæ3“8€>²Å2îN:;¡GóÁ !†IzWG®Ä{ \ü‰ä ÁRNº3ŞaÔ§\“¿Q¹        9                         •Ù&ÍpNóæ3“8€>²Å2îN:;¡GóÁ !†IzWG®Ä{ \ü‰ä ÁRNº3ŞaÔ§\“¿Q¹        <                         •Ù&ÍpNóæ3“8€>²Å2îN:;¡GóÁ !†IzWG®Ä{ \ü‰ä ÁRNº3ŞaÔ§\“¿Q¹        0                         •Ù&ÍpNóæ3“8€>²Å2îN:;¡GóÁ !†IzWG®Ä{ \ü‰ä ÁRNº3ŞaÔ§\“¿Q¹        6                         •Ù&ÍpNóæ3“8€>²Å2îN:;¡GóÁ !†IzWG®Ä{ \ü‰ä ÁRNº3ŞaÔ§\“¿Q¹                                 •Ù&ÍpNóæ3“8€>²Å2îN:;¡GóÁ !†IzWG®Ä{ \ü‰ä ÁRNº3ŞaÔ§\“¿Q¹        B                         •Ù&ÍpNóæ3“8€>²Å2îN:;¡GóÁ !†IzWG®Ä{ \ü‰ä ÁRNº3ŞaÔ§\“¿Q¹                                  •Ù&ÍpNóæ3“8€>²Å2îN:;¡GóÁ !†IzWG®Ä{ \ü‰ä ÁRNº3ŞaÔ§\“¿Q¹                                 •Ù&ÍpNóæ3“8€>²Å2îN:;¡GóÁ !†IzWG®Ä{ \ü‰ä ÁRNº3ŞaÔ§\“¿Q¹        ?                          ë•/ÌWï~OÃµDBäfsüí\3ÿbpqrÊ¸V¡Z2 ¸È…Wx„rÎ'>Ä¯ Fkıß“Q
+ÅA JÍá7™; ö&N;¥æŞY\@r ïÊ©©{¢=÷Í{ˆñÒß‹                                  èªığº]B‰*£·I§Îú­55¥g¹]M}á
+Rs/ªq 'Ñ&¼`*O¹#Åèş÷úúº¸Î"ø’9Ö‹1„!¡z }»	²jJ‘ó³hIü5@AyËIÇB[Ñš¸·Û$                                  ÎwŒ“'V	ù
+t/ç2ršj½Ììk,l3ò@Ò¥O R4¢nÁ†;(|›¯'oÙş­eÜ
+1zt¤ÆõŞ) ,³ ØZFŒ*)˜À~r7ˆ&j®ÖpÚ/Gşìp        /                          ÀµùÌĞŠün…ˆ8¶a»©â-bÎååSÒ3FF÷b ÌİsïÄ«ö‰ô©÷šVT€4¡š>Ü/®'ÓI˜* ~+áÇ¾ğz ®/Sü‚À{V©}C­Á¢¤cÒê»Ú                                  í›íd.ì,Ü¶lyıû#ìå}çßJkwJ›?eB]øq ğSªê'@­pt×›gÂ=f à¾†>_$!o9yt öÇ]c ­ôé†øp¾)é¶T×Q:rÏŞØ¸ë                                 'ÌaØy˜wêŸÕÆ€Œ]PàìOxš†?ºx¯_u€] PWn? ¨‹bÛ	tkÚXE‚¯6½`$M£Çû                                 "U"@{(=xÈ0üSûa'}<Ì*›l’é–n£î‡ Ü\4!Ej¯pZ•K))“X{Õù`¦Í›e\iºÒ˜@                                  Ø3=`FzôAËƒj5Bné¡¶ÊbßÆÊ¹  ÅÏ'ÿL:‘³P|¯>z¬èøaBÖÁ?ä¯åÿÈ¶kBL öÇ]c ­ôé†øp¾)é¶T×Q:rÏŞØ¸ë        +                         §RƒúL€*Âªf‡~rç«(H |ÏADÆA°³ úÛ@Çw-´;§‰†N7ŠYï»¢»İE©Ÿ˜üÄ×        *                          /ç:Õrğ3Sñ
+Â
+÷µØ–@X~Í!¬EdäT `+ÚN$¡óÄÅvÏKL§÷îØ0úl\ıKM¼që öÇ]c ­ôé†øp¾)é¶T×Q:rÏŞØ¸ë        .                         ŠŠN[x—ıšœÙ7$ìM´•W;Á]*yËıÍÓ×†~Œê 3î’‚·Q¹ÊØ`°Vº¸G¨…T¥?Y¤>à—Ä        -                          ¯Pºá1.ŠN…?Í¡NÛEÅ¸G]xÌÃõæÅ ‚ŸZğP¯€E:1t7ÔÕUßTAÃ{ÔDS%#Q öÇ]c ­ôé†øp¾)é¶T×Q:rÏŞØ¸ë                                  .ûid&Q·:©#³'e°½Ğ3´Bb¿ãVSİÂÏ  FJğV{£=µ=>ñÔA:çFnÄÆQğ&Óƒo¡>á¥                                  !Å·€‹|»×2IAo+kò~—Úk™Ms"ÁÍä7’ !·ÿÅ‰¬73™gÆ”±•ië8Ã‡+™Ò\²ñÍ/V© !                                 "B2Şx±—iú€ı2ltûnbTE[M/G¤Ûn•ğSÈ "ÄÎ4&XhAˆš'4‘)Í  wó|˜K‹OmBı©¶s "öÇ]c ­ôé†øp¾)é¶T×Q:rÏŞØ¸ë "       (                         #Û·˜l2?ÏzìÖç9éïÁòÿ}ŠÊ6‹¶è ’M #¼íŒNl†ÎÔêtÄz¾¶¬3‚V«åµÆĞÉ—úå #       '                          $¤Â•ÏÎú=Èz¢sñ«6½ÑUL_|CÉZ½¹…}†óä $°
+šÃX±b¹æá\)ú,¨Ï„–­„x	ã^áoxÀ $öÇ]c ­ôé†øp¾)é¶T×Q:rÏŞØ¸ë $       %                         %J•Ú¿áù·âQOG‰Ê¦(ğ’F>CŞV¥Öb/4Fe %ûŒ¦bÀ	£(#l1dy#[ñ&f¶ìYÓ¾ü6Ÿ3W %       $                          &§qÏ=¶`«È ÖèüïÔìŒù#âT-íoi} &Š²Èdo#1ÌI“ÑgŸ	•©ÂOš‰Ë³µà›e†× &öÇ]c ­ôé†øp¾)é¶T×Q:rÏŞØ¸ë &       	                         '©è°Ê0Ù{}D}¯I¾ÁĞÍÏO¥ì:ÈOùëOp´ '‹ òdÍı¨¬§”~6Q4a@E?;e=ãÃ!•>¡c¥ '                                (ì6ÒÔGù.šü¬€]ù
+@mµ¶•qfck?+ó­cË (Ü\4!Ej¯pZ•K))“X{Õù`¦Í›e\iºÒ˜@ (       
+                          )˜ŸÁú/×0µ8ÂËoÇïy¬¦Ñ¿å+ÕŠÛ®4ğ )`ŞÒqÅ@Wä-¸:åòk¤L¥t®	*5æ„Œ4ËEt )öÇ]c ­ôé†øp¾)é¶T×Q:rÏŞØ¸ë )                                *Æèæ±£*åüMÂ×‰ ò–2_fÊ‹`ƒü¶™ë *oæt­i‘i¿‡#æÅTöƒa!s±VÇÆæÚ *                                 +b§G™ĞFâ®=êEHé¢¬$b‹ÑÃœÎ`Ö,±¹~ +’¸òùU'>xv_Úë/†D1X–µ/E5´0ŒŸ +öÇ]c ­ôé†øp¾)é¶T×Q:rÏŞØ¸ë +                                ,‰È,nJé®´ô!÷e·ÈCrÄ4­%ş­=Œë­ ,kJÊÚf{ L†•%ø1sÙ†¾ä¤¬¨;0U{¹íÚô ,                                 -DbrGïQ!ıê+}}ç«™~Îı$:+¾d„}ò,ƒ÷hô -È|½»Z·Â`Uø1.^1#´99óèI­¡Z¡ıx -öÇ]c ­ôé†øp¾)é¶T×Q:rÏŞØ¸ë -                                .òsÙÂèè <¶¢‚¢UkyvËÀ¶2>¢qe}:¤Ì>ŠØ .ıq­£•¥gÎ…Iyªsäq6íœ=%ğÙw©f«ymÿ .                                 /*FL§”ğİ¦½Pı|{=<'âÿˆH†ˆq,No·ÜÁµ /Ö¹šªµ¤ŒjO®7b’Y<ş/€á½	š Q°ˆ2Hk /öÇ]c ­ôé†øp¾)é¶T×Q:rÏŞØ¸ë /       8                         0Š>²€”ìEŒ>yEãÎr–Á/6!×È©³ƒ2.mço 0-B48Å
+Ëx´ı³<½xx¢Â@¦øGÂtİ$´¸ 0       7                          1ûó[±È;-5@¡ÆşNIÚšÛÒVĞl3Òåiº»ˆ„ 1{%ï œJ¨Œ]º$ğg½ü²d°F«¾@é›:_Yß 1öÇ]c ­ôé†øp¾)é¶T×Q:rÏŞØ¸ë 1       5                         2pÊ$2wz\›jUÛÑª_Kˆ)Z®U‘j‹¼Á 2 ÷N–qŒ]laáÏ…îk$H
+³oÖÈÑëfjÑââ 2       4                          3g-è¤€¤h€|,¶ĞA’²ˆA¯ªWiMôkªyÉ 3sğnıOÄÍv;Z6¸-»mœºÖÍdŠçO{ÆøËÆÃ­ 3öÇ]c ­ôé†øp¾)é¶T×Q:rÏŞØ¸ë 3       ;                         4,@TG/#÷ŠÀ2Í¨ƒf°N4¼4*Œ×Å­•­ 4ª,&~ƒÂõg.Û8ÀB #¾x6ÿÚÎ~5ä˜œc 4       :                          5Q²u½„¸)çÖÕÑYceøŸåÈÿË©:[˜ 5-§C×¦k"#bÇ3-Z4.yq#	Ö™nº
+Cİ‚Õ 5öÇ]c ­ôé†øp¾)é¶T×Q:rÏŞØ¸ë 5       >                         6r¹â©Iåüp×F–Ä£ªˆ‹FÁZÒbğÌ¼7A¹	 6\–Ñ¤9µße@4Ä¶ˆì†ö&`§E5`LØ¿~¸ 6       =                          7õÚ‡U‰¾õ±´Ë@ĞJf†ã¾ª9ów‰3+ 7L³3W™~ «¦zÇç}åwÄÀ#)•®
+Ü¿beìáÄov 7öÇ]c ­ôé†øp¾)é¶T×Q:rÏŞØ¸ë 7       2                         8ıøº¤ş7~õˆ·L'ÏëUœ
+8ô›B 8ú‘?`g
+/›æâç7rmsi=;Œ„’ê¦]í 8       1                          9-´NÏñ&5?w
+ö¨”–¾Â71(Â0‘«§B;ƒ¹ 9†^XœFIãOˆs…ˆ8¶½¢š6•­ÇïnpE¤ƒïú 9öÇ]c ­ôé†øp¾)é¶T×Q:rÏŞØ¸ë 9                                :¼5ÅôµßP”hÑ—J	¦TA¼0‡«‡œb€¿$ :ôÄB)½’¿é ûİ€ló8ùÌFÜ8„v±C¶¾6ƒNF :                                 ;êå<VÌ¼Ì-ß§‰ÄìæóºâÑXÿˆ†ëƒ‚> ;ô§Ú´Ü‚¿8°<oASI•8[´vÔn}ò{>Ó ;öÇ]c ­ôé†øp¾)é¶T×Q:rÏŞØ¸ë ;       D                         <‰Ü§–öl³\U”nBÀ}Ö‡í¹
+p x©jĞ <Qğ@mÇã—5›VH@g}
+ß	OôFªˆ£¼Mcœ&¸ù <       C                          =¡	ï „Ê j“b{CIVl€«LÀ,ÕØÀú\¹ =fY8èïÁ+Õöw5äx7sæşÎ¼Æ‘İÆ1 =öÇ]c ­ôé†øp¾)é¶T×Q:rÏŞØ¸ë =       "                         >m‚Š«´;È«‰ÉˆÊb¯iÏÃ>äL¥ôòbâ: >HÇ½é-ÏÁÅ"Çğ7f}f¼³¶óÍ5G >       !                          ?&¥UYmÿÑçn·ş!<H¿ôZòP^Z7x‘ªrjïP ?s¥»±.¹0ôÔÿ¾&‘ëVoTq¬ÎSk¾™7[ ?öÇ]c ­ôé†øp¾)é¶T×Q:rÏŞØ¸ë ?                                @hY1:Cª:ÑK¨ëBĞ5)ñ0igæÆ'}"*g› @~#0'ÖĞfè0¹ŒĞë0€ÇeJ'ƒŠâ¼6EêÏ @                                 AxTm\>oÌ¢|Œ©$áœaHTó…xU”½¸±†äö AdvÓwq…yÜB6÷¿ Ù> %ÖdÒb-rWİÃ^zò AìX†‚!l(A€É,Ë¤b>=jä˜(Ye`°L3s¤ A                                BÌ*Í‡o|$Y„¼îg7aòYÔæ^›ˆ*|¤Ê´œmÂ( BÁÚÌƒy_©Åî ö'v…‰Âºy,¡hÿd/:D B                                  C²à!¢·©†D†Ò¿Õhå»˜aY}1º>²7(t CÚH‹­´µÜ	HØõIòşäí‚)
+
+JR7W¾¤Cxÿ CöÇ]c ­ôé†øp¾)é¶T×Q:rÏŞØ¸ë C       A                         D’‚ü£ĞĞï3å¸®SKMWØNŒ²»ô²o	 DM!‘ë$B¸jX¥Š¼»çºJ-V›¾‹ªâ G^^›I D       @                         
+E&`¤ö½ƒ:õíj˜n
+ıï™]ìø©Êê´ÀÆ,³¹Y 
+Fé÷ªĞ"¡ŠXX“•ÒôÈĞº¹ËÉƒå Zg§]V°¦˜ 
+Gµ—C‹OşX2ÏRüFû“w;,RÔ¸RÒö¥íd©W 
+H^fˆŸU2"Àux¡¶#ÂÍ`Œ‚¸âÌÒŠãï‚ 
+I~¦,¥Š‚²ğS“~L¸¤*ÁâˆªU}V=b 
+Jí5úøì%É ¶9™{i‡÷Ò>É¡jÇx/vk  
+K„ÂìÒûIÚ›ÿœê‹pÑÙ?O0Šs²¥—ÄNé¦¿ 
+LzC2_DG(.îfçÛ`
+YÜ@^‡ s„™ptîÙ 
+M>ü•Ûâ	öö‡†€7ìTN€ùyÔ6æŞénã>ñ*= 
+NiÒÁ^³£Ò!ØÓm‚@¢ƒuÄî‹¿°ğ‡Ô55 
+OôÍ‡AåUq$s&ÒöAV
+É°[¼Ã¢KÈíşÚşäÎZ 
+P*nÚEŸFíçÛyµƒã)#æs•G?_mÑ¶¨a‰ 
+Q­|Ì:ş·¶®Œ‘Ke÷{•èÀ€1o2­m—û€T3c 
+RŒ ƒó„£ô¾ ´yÉ–DÿY‘3ŞK¼Ì0~p‹Ñ‡ã… 
+S»eÔ"Mˆ” ï.¥9õÊ×¢PĞÃ
+¨çÍ&?¼ 
+TíÁÖ7y*ªâïóäşÔÉ5~£Š°ÑI
+™µXW¤áî 
+U_võ=ªÒ2Û	ZT7¾èGÜ‚CÃrpõÒµé~³µ®ç 
+VØÛWJÌ¢ö}·…]ó{è±,OœÈ¤äT£À1 
+W»qËPúŒ—Ôªq÷3KÖòs<÷Eù?Ö 
+XÏ‹Fç¿í×S7d$Q¡Vƒ®ˆN²ÃÛãV˜½ğn 
+Yo;ëÌ5½ÈÚEHdÜ’ŸU
+ÑÿÉ0 UgÀìŞÁ, 
+ZŠ†Y"ºiîs¨·Á•=+jLD,=+BÊb“Å 
+[ÊéÇ(Z«¯ù‚CFJÇâqºs¹Ò>‡C-ÂI^KÜ¯“ 
+\éCRƒ×30[)(X_Z3Í_-EšF>¾–şĞ¹-E/ 
+]…Tr{ë7:Ö_À²yäa„qË„×’SC¥< 
+^·=+¶9W˜•[Xœrr¹ö"Ü¦^”vìîLu¬Ñ­Í 
+__Äğ‹÷v”Ë—Öğ×m2¦9€¢¶—ÈÄ˜xl¼Ù"Âú 
+`p3š·tüåÁUü‡#^d{
+*sò©ßú7­{î” 
+aüÃUnö/Öõ@=¯îÊ@Ó;£±=şúû®#vç™›9 
+bğªg3Åpª÷½3~²…bê2¾s0ë$ûqG6rágX 
+c£ìø#³t=[êü1ù¹3³7td¯ÌéêìOŠó<¹ 
+d÷+6ç0ñ\^É²+ôÌİ
+ê¢¤o@PÖ¸µ^ 
+eÇ¨íÛòæMÇªÁÚ",«äÃ»Õ{.·7VÒª—› 
+fÈî¡¬’‚öò)le Gà¬úÅªOª‚œ<j2 
+gó²C+ıº·©¼}÷$ŞˆYÛUR?A’~±—f‰ü 
+h†#uHïŠ‰ 6ù;S>›²¥ˆm7FÅÓİˆô 
+iÖ(ß¬´B×Õy{üæÊ@¨ìCæck1÷˜ËñW·Lç 
+j	‰2‚Øp¤Ğöt³ĞCæÆîšÑË õáù»£5´› 
+kÚ‡õ¨uôç˜
+ıTÆ“q"âŠUàyRR{ÄWÁê[ö 
+l*±ïA¡ŞÄvBx9ƒ	é¬¸fëL qz°~ÒÔ‘|w¨‰ 
+mşÊ£­–	
+ Wå0ãëÊ*«ru5éîaæŸ¿ò 
+n'lŒÓ¤¸‘{Úl¦¶¤ŒÃadÀvb¥‡Ïô®¨ 
+o#•Çöäø¯êåàŸö¿;#B(©¼üœè´ôV6BÌ 
+på¼lflÚ%¸ôôR$Pu®½>ì^CãTq‹ B 
+q 8ÒAo
+qèëÔ|:¶ª5ÛbÅƒÙà
+ØÌÉÀˆÙÏ 
+rdxPD7bx…œ@"°‹M@ÿ~íZ~mÔkŸa»œ_±Të 
+s§´ëö++§Á»Í°†â:+½°Ä>d,óGEï4²ª 
+t1$úS‘±‰wn¹–-}ÇÎ«D.¢å)]$š>íG 
+uÄÃPÒ2ª÷ƒ}	0ùEÑ(ğk¬Š?ãJ©lEË1 
+võ¾¶Ç‰[oû\F¥fLñ=r|àp[™dê0õhU 
+w}p§,ØäšÊiÇ:È=øüÕe1^X>Dıµ°{£2' 
+xâs×=8æ•)
+Ñee£ïs£í³a˜ì&ŞC‘Û 
+y`VáC•
+ïÇİ~QèôÈ•º*$mwƒ»µ¬ÙS– – 
+zÎ7²Ú¨Ysş®Êãõî!°F4œïæó(]ÎIÎé1 
+{2:òa6‡ˆÆºØR°?ô ›Å(»œ(Ğ2İ4q4cy 
+|¯¡…İ õ&ŞÑ/ºÌû½–© v4±6ånzù¿ 
+}ÜrÓ‰ŞØ«$š0Ò.i pæ“
+E. ÂİòˆÖ3rãy 
+~.0
+İô2K@T\öÑ[å,uúÄ8éû~‰—“¦˜ 
+grPLüƒâ’iÊrğzÕêÈL¢
+¥ºÈGtíî^` 
+€Vsz‘Î©z „w`<=‰•Ó€×tèı¯÷€İı1bK 
+IÍüÚtĞÆ9è€Xätò<LæAİáğ.ó§zJ6X 
+‚VR9€šé³.=3ÄÜÊˆ“˜áÁHüñS0®@£ 
+ƒSøj7|¤ôkéëøßåP	m3S/¼8µã=É´Øª‡”i 
+„Mv›!±‚¼TÃYÖğÆÎ²ü¤
+›ÂÃ62¯<ñ³ï 
+…5İÄr@@xI÷í2k¬ÍI#Jš0!h¹±ô…ÇŠ 
+†ÖúC¾3š/—•ák}€Õ(Ô6C;.DÏA-J!	R 
+‡Ô‡@,-,aGícô.Óº6­Â¾¡U†…š—ú‰Ş 
+ˆ(<nv‚ÎŸn€õQ Î&hóÒû%4êşÖ­[å 
+‰,@oÖ¹"XŞ`$i Ï¾n¸¾çÒÖTÄ†¦¶€`ìw 
+ŠÀ»KT»®{ÑRº¿ÁƒI9`àİHÅ“#„Ú 
+‹BWËº nmåŞ@–&7¬G+ğ˜MRsÒDv‹ùé 
+Œ3ÙåQ†E?jg?bİ÷W~åó>ãï]Á´7N?[;‰Å 
+Å_å}XshdÍ›h„¯lÑØ1â£Y"AşBÍİÚ 
+ceÏ¹Îd$›Ä´MìÏBlÁB/š‰|øR‹fN´Ù 
+ñãó<)ÄáäİšË›ÁöQ7™UŠ2¦É€ 
+ÿ›Ş½^Ã0²Âk{*úÅ&1"¡‘†è§c©¾j‘ 
+‘ğÒå¶Ã_ÊŠÕ¥T×\_#­¹j
+·Wgj¦é 
+’íZVÛÉ-è1UNûÎ„³
+Vµ‡c=IÙ	ãïêÁY 
+“ IÅfÚXş3ÕR™Üâğ‰ÕÕô‹çEtA[¤Óñ 
+”‚g±àgï–á½fîU3 ©w¹´=°¸o“ÁwÕ 
+•qzq“$Gá¸æ ‰kË«··[[u»OQY 
+–Ù!Æ§³mlC»ÿñ )Ş¸Ræ?ã¡F¬ë®w< 
+—;qÎW^Ö–’å
+j^÷9®ßŸ¸âK
+®	Ş¦ 
+˜JdõL6L¥&/´0ÖÿK”ğ+-V×b™Sò†³¡ß 
+™<çºF8¸äDuuï†}Õt)eÃÇ4ÿ8Tw^­z 
+š@Äƒ¤oPb«‘ÿn ŞGs\{áÁ^´ç5£ñ¾Jw±b 
+›¹‘É,æü™€ÊÊïù¤PÄ¦ò´²uß%;ª.UÌ 
+œ^h¶äì•KB¹°zq}äåp#èÈo6ñC8Zn 
+¬EJ>V"Q$¾X½1^i.Ü„”˜•[*Ğsık'ò 
+|ËNgÏ²bĞûb%JØ‚€‘ÒúoÈ³ëM+¿È 
+Ÿ²³4K{ÇëOªZ¶NB…+.¿£¢s3Ç7gıs“ 
+ ’,Wç e‹ï—¾PÍ:Í_ş¿c´~× ”Sºá* 
+¡:ÛS~s‰¼AadŒ®€ã¾õR*(€©‡º­¶w! 
+¢‘ëˆuÉªµ^„dToYöî†x<ÁçAù>\‘·‰˜RÒ 
+£0»ÄSÒÚ´#ï9‚øÿX¿/ÇE·d(o®fåk}0 
+¤•–_‘~£•Ù=A/ô	©jPuCj€BÏ5R›× 
+¥GÕêy©u¹jéœG—È5ãğh–+GÈ¬€õæ™Vr 
+¦î{”[¼şâ˜ª$ß–Iaµsoì‰k)íX«T×é 
+§ÅŠ|™zW¤r©ßCíéÊö)myM¡.¦ıp 
+¨×éb'»ÖèR~	é0©ÔÈÔGƒA*5‰­Ùó÷; 
+©%Â¹]rÀNªß6½²Â3cOµM#Š{¿áü8 
+ªÇ2RÆëŞæÛıËÒW×à9ÌÎ¹ ƒĞÛØÎhÊ 
+«ïH$Ç?+Vf"8ÔWqÍÃcÅh^I…Ø¦¤\kĞ¾q´İ 
+¬°zÛJ?£ÒªÇ“A«˜w±0 ŸÏª½G&|ëièÂ# 
+­¼0¯\\Â"ºˆ¤Üuœİ-ìÂ³gD„OÒË·cúQ~ 
+®ˆ,NAÂ¾&³Òã,¬I›¯EŞ,ôEÇ·s#Ü!c6 
+¯‰LyÛBû·z”?àµv^W¸ÎtrÜ>–’î 
+°\(,¯Ö'‡öÈ2ØÖ-î)(ôUFi·
+ 
+±xbTul ¼şh9­9hXGú6õrY²j]Óg¾-_² 
+²ø°5E;BX«‡BæJ3?&r¬í(‡[Ù›6ü¾ 
+³¥z~ñiœu•5¸")Ê9ºB¬uúÚHÌv:¸Gié 
+´J‹ÜìW¹Ü±ÎJ¤×€!8ÙwÊB£î¬]²H“âPÌW 
+µÕu4)ß[µ¤i°0ÅnBã'3z‘Q>¢y¢Ø]ˆ~ 
+¶šõ ˆ÷UÙÒ9…4T…Ht,3°|€sé<eL 
+·k¸ñ^Qé†_üycÓ tp!ÎücªÚñ¯d÷G 
+¸FìÔ¶4îUå)ºçq:Q‹pHsvŸöUVÍNOÙZ 
+¹HdæŒVp>kÎ¨%Š¶ñ>ù`@Èáq3º"«G$ 
+º%·=Kä`ÃMš9~üQÆY©8"jà¾âK†“‡Ğ 
+»âOovv]&Ù-õ1«¾¾
+Íœp´3Sƒlbss¨j 
+¼Éôô©¾mÖ*%§¦éæO%ôä1gƒ)†+Ù2!ÇN 
+½:™Šª4]¢‡9s3™ôƒA#±×æĞAyf )£ 
+¾Ú‡\_ªéÒõüä÷¥€ªùOİ?ä¥æNÚ”H§Ïğw 
+¿E‰˜×‰n/!¶u®¿‹5“î}-©®“Ó«ÑúÕÉU@y 
+À	Uh½F¹S¨û¹½Í]šÕ’/Yâ#d(ÎÈˆpŞ 
+ÁPa=µiøÊ¢ª\~„™ÈrûŞz
+äOÀ*'û‡ãÚ 
+Â´"úÙª×b²|ÁäÀXÿÑİÇ¢¼Ç1©«"{· 
+Ã°›(LV§ÛG÷`íŸ®Ú'l©L4|[T8·{´ 
+Ä©ºÀÎs©{ˆ½Ÿ{èŞBÛÌâıÇ™ÅN‹*M¶i–î 
+Å}Óv¨û´Mí	äTÇóBmYã`Pß•ú;‰í} 
+Æá¯æ7MuÖëâµÖ‚ûÆ ®Áwôîwnª39 
+ÇéıJ’÷Z8cÕyz_üËq¥~WâÌl.DÜA·4Ş Ò]O 
+ÈëÖ6ÖiÍOı¦Ñ})`5©AaÒ°Dì¼_3`âÈ 
+Éê‰Û*³‰²Ì"%åé7_ŸãõŸóc|CËW¯§İ…´ 
+ÊÖ|Ãe[æÓWQ»ÛïïøIÉEŠ¤ØÀ eè¦e.Mè 
+Ë”7Û7sZ	’2’Û^TÍ²5±±Ğdäßä!ŠßŒ 
+ÌC¡yõx·n—':O+÷`í»-ô…«°$ 
+Í§¸E3rb†Zª»÷Nf&óGÏBb©¸÷¢éF=&ç™'˜ 
+ÎN©¹”/×jVÍlQ„Ú<åA8ØMŠLÌŞ7²¥ú~ 
+Ïö1I¢·‰Àvkö|í¦†Î“~‘„Ş‚L¬è 
+ĞIÃ§)Ë<&B(P^ˆÕìob[¤)–kT|ÜKıÒ 
+ÑlÀ‘ÙM°wMâ"YºµóCG>ÁÊ¨XmŠ‹¨Ã‚, 
+Ò[²éUÅwÁç•ó8bÅÑBA—’Ø²²„Pç0•ü 
+Ó–×A5«*ŠVì’ì³{°)ûšà¯ÃE'9w‚¨ã 
+ÔSlrÉ¨j?ÈàŠïHİÆP…M€í—úÓÕß’zLø 
+ÕÃPyĞ†.–ÿRàÍÓÀğVG6hzÛ;¡ŒôÚN 
+ÖR›òÁ±¢”àË–À9EŒ×3£ğ–ïv¹)ø1C'œ 
+×-PÇ¯…2¬¾k„IÍïƒ†à^Ÿá2\ í¯¦Ç’ 
+Ø ™Ñ ~”“ş1<ŒB½¢ôKO«š(UÂ1‡S¥»Ô 
+Ùõ±ıgGïƒı¸óšh=†âë¿Æ“>Ÿ.Ğ¸£ò2.ç 
+Úêù—gAëNn/c~¦…§ÆÜÌ²_hSK6¯Î1$°†É¶ 
+Û#6Mã¿p{5ªØü´=ªØ!ÔœıÁ-WÙ`G$Â 
+Üº<MÿtÂx¹İ+¢V@›8ÑˆDÌı¥cõµ¨Ç1 
+İ>‚:ËOuJ=ş2­kÑn5­ÍMz©«}4òÅ’ 
+Ş+WùµÄ­NåkWdB'¡ôRĞYx^ô
+{,úÌ\a³”o0 
+ßœÁHÊŒ18»éi½S	X¸9ıˆØÂ<œÑùCœ²É 
+àŸ-'Yì¨ïh³;˜]Â¡Î‹bEÌÑ™É  
+áíåóùÂÊtïâ©Ep‚dÄ±Ş—:yûİ,Æ: 
+â2Ğc–vÅÒôÍx´ƒ©X)y·í.ó4gøğvŠ;Û 
+ãê;	ùÌã OŠÏ7Ä"‰6~ĞH!0g„`ëq»µ{µ 
+äÙO{Ä€¦Â¯xGU3Ò·l <X½Î'uq’Ê”Ší 
+å·Ì_³¸zkc•v,t1òø`ìï–¬R´Ì5ç§mæs"äo 
+æQµ^Áq,İEKºF.GK²{Zˆ>³—uÅ!{¨ 
+çül¶\–šµ¸^·/ÑEÊhmé˜HçÚîüÂ4±ÇÊ 
+èû¢Ùq¥IYmò~-r=‰lD¹…¼ÎÆ¡K?>ş³·¢é 
+éàJˆÂùi t¡L.ns?`QËhâšNUMÀ®ïıKÜ 
+ê$ú”Sº.¬Éî™¤Q!ED`ÖLÙøÙK
+<œI\ 
+ëiYÓW9)I=c‘±|¨&çŞ›ŞÖÜ¹n&~ä 
+ìâ‘¢HÜ®ÚùR+¼ÀHs²5-FÚ$`I\#m 
+íøû.ŞÈ¢É{½Øğy¬<;o3oğxÈ_*;•µHfkô 
+îµoñ
+€!¾Õ4Ì‡İŸJ|İkvUíµ»UÇX® 
+ï%ŸåÙO¥šRbã;ÁÂOÿE¢yü9v3[€M½Á` 
+ğâ”G}í»è¤úÔ6} 4jÁp‰
+}ÿÖø¯úÏ” 
+ñyb¤Š¥¼ÁËödH¢áèû·ş½ğ­U(?x»&†c 
+òó¡íği.p\0¬Š¢äîÏ.0*à,g…—·ñ[¬¿‹Ü 
+ó²*Úw†qJ÷±h ®0dÌ†°wW 0¼¨jó 
+ô‡¢ì–Ë ¿‘~a‘_iËÿÕæõ% é
+b1Ò/Ê 
+õbT¤&äÒEş¾¤ßU¢9PÙ°İò‘û[i¾’’æÖ 
+ö:0X`%ø¨²b`ïNQd3Yì&:ÙÌ,Å~ƒ) 
+÷E±ÂÍîâ÷üPÄAÿGM×R83áŠ*Øy„"¯oÃ 
+øiË–?€¥¸ÆÒ?f»Cİkµú“S7â\0UíëöB 
+ùeÆîS+–á•ËµñùU
+àYKXÍG×§8!è)r 
+ú‰E UŞ‚GìÌÔ-,•˜¶ãª¿åDß¢ £¢¸ìãÀ ¤R 
+û¬¥âş6rZp ñÇ, ğµû4æ ¡9>}î* 
+ümˆI¬ƒ®)	Ş¹íT"wF×5Âv§:ÄıÛ­~@ 
+ıüŠæù=Ò-*ë€ĞbÖ>…±(/ä»+‡#˜®ôñÄã 
+şLîå=ÂC±6Ç_A‚*)BYº(uà•ƒü®ÅS¸ 
+ÿé÷ªĞ"¡ŠXX“•ÒôÈĞº¹ËÉƒå Zg§]V°¦˜ 
+€²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+‚²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+ƒ²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+„²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+…²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+†²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+‡²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+ˆ²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+‰²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+Š²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+‹²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+Œ²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+‘²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+’o;ëÌ5½ÈÚEHdÜ’ŸU
+ÑÿÉ0 UgÀìŞÁ, 
+“²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+”²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+•éCRƒ×30[)(X_Z3Í_-EšF>¾–şĞ¹-E/ 
+–²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+—²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+˜²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+™²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+š²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+›ğªg3Åpª÷½3~²…bê2¾s0ë$ûqG6rágX 
+œ²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+Ÿ²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+ ²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+¡²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+¢²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+£²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+¤²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+¥²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+¦²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+§²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+¨²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+©²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+ª²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+«²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+¬²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+­²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+®²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+¯²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+°²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+±²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+²²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+³²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+´²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+µ²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+¶²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+·²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+¸²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+¹²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+º²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+»²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+¼²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+½²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+¾5İÄr@@xI÷í2k¬ÍI#Jš0!h¹±ô…ÇŠ 
+¿²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+À²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+Á²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+Â²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+Ã²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+Ä²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+Å²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+Æ²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+Ç²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+È²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+É²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+Ê²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+Ëztí­­s–´Q ùBS²›]…İé»K tÅñXÓ 
+ÌVŠô‚-{RÿÇ<éñ{—Ât ÇbwĞˆ—* 
+Í²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+Î²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+Ï²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+Ğ²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+Ñ²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+Ò²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+Ó²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+Ô²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+Õ²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+Ö²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+×²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+Ø²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+Ù²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+Úã—ÕãuŞ?õ°Q{ûñŞ~rWÑEÉ+5V$¶Aräğ 
+Û²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+Ü²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+İ²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+Ş²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+ß²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+à²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+á²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+â²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+ã²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+ä²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+å²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+æ²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+çî}/d rÆn#°İ2Ö[!²8u I¡ÍÔ7]<i 
+è²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+éÌÿÈ%›éuv¥s_>Ä_¨ºi#SUWX? 
+ê²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+ë²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+ì²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+í²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+î²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+ï²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+ğ²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+ñK,çví¹ËKñøÌ&O‘°•›š^Ô4´:«• 
+ò«Ù±R¿_¯CEÆhlØŠLnˆôÙ×$½Éá_Œ' 
+óR»‡å	µ³Ø¬†\`™ÀÈv™í¼ºBà‹ğúcuÛÚ 
+ô²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+õ²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+ö²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+÷²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+ø´HnßÁÔxõ€Ç1Û\l¶œ—CŸğ•}<y‰¦HD÷ 
+ùRŒ ±Iğ"	öÅ›©9QÊš–ÑÕôß>%R--Wá@ 
+ú‹]œÛY(iÑ&¦ƒN]õŞ;¯ÖqPŒ²xNC=ÿbBÁû 
+ûiÑM°8öFmk—øpèÂNªEC™uV†LÖk­ 
+ü²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+ı²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+ş²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+ÿ²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+€²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+ÕÔĞ¡tBÇj‚”÷äÁeÅ‚İ•
+•˜4pÖœûß 
+‚²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+ƒ²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+„²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+…ËlGóĞğÅ½›ÕÕXçiµé ÿÛºÔL®m®L$‰ 
+†²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+‡²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+ˆ²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+‰²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+Š²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+‹²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+Œ²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+‘²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+’²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+“}¼ıöò½˜¤Ê4/´Oİ› ÌŞÊñOÀ\àB_‚R 
+”²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+•²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+–²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+—²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+˜²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+™²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+š²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+›²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+œ²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+Ÿ²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+ ²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+¡²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+¢²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+£²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+¤²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+¥²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+¦ÅU†ÎØFº\‘Á>ìq;D»w¿ÑÔVô¸L­‹ 
+§²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+¨²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+©²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+ª²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+«²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+¬²*Úw†qJ÷±h ®0dÌ†°wW 0¼¨jó 
+­²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+®²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+¯l5#{üECabˆ&COã6°“¤..nS"×ö_Z 
+°²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+±²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+²²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+³²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+´²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+µ²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+¶²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX 
+·²'?I-Ÿ”Q°Ñ
+¾¥k²\6ö¤îr)‘òÜÚòãX ARD2…Prim.IdPrim.Native.Char.CharPrim.Native.Char.IsScalarPrim.Native.Char.lt-or_both_ltPrim.Native.Nat.OrderingPrim.Native.Nat.comparePrim.Native.Nat.â„•'Prim.Native.Nat.â„• Prim.Native.Nat.suc(Prim.Native.Nat.â„• Prim.Native.Nat.zeroPrim.Native.String.String/Prim.Native.String.String Prim.Native.String.[]6Prim.Native.String.String Prim.Native.String.â—Œâˆ·â—ŒPrim.Native.String.compare	Prim.UnitPrim.ttPrim.âŠ¥RattleAssertions.Assertion$RattleAssertions.Assertion.AssertionRattleAssertions.Assertion.Base$RattleAssertions.Assertion.Resources!RattleAssertions.Assertion.allâ‚€RattleAssertions.Assertion.emp$RattleAssertions.Assertion.existsâ‚€$RattleAssertions.Assertion.existsâ‚RattleAssertions.Assertion.upd%RattleAssertions.Assertion.â—Œ-âˆ—â—Œ$RattleAssertions.Assertion.â—Œâˆ—â—Œ$RattleAssertions.Assertion.â—ŒâŠ¢â—ŒRattleAssertions.DerivedRattleAssertions.Derived.Update"RattleAssertions.Derived.Update.itRattleAssertions.GhostRattleAssertions.Ghost.TableRattleAssertions.Quantifiers#RattleAssertions.Quantifiers.existsFRattleAssertions.Quantifiers.exists RattleAssertions.Quantifiers.given$RattleAssertions.Quantifiers.for_any"RattleAssertions.Quantifiers.givenRattleAssertions.SharesRattleAssertions.Shares.PiecesRattleAssertions.Shares.ShareRattleContracts.BoundsRattleContracts.Bounds.Found%RattleContracts.Bounds.Found.declared"RattleContracts.Bounds.Found.foundRattleContracts.CrateRattleContracts.ThreadRattleContracts.Thread.MayEnterRattleDenotation.Denotation&RattleDenotation.Denotation.denotationRattleDenotation.Expressions'RattleDenotation.Expressions.as_witness&RattleDenotation.Expressions.method_ofRattleDenotation.Operations#RattleDenotation.Operations.Builtin RattleDenotation.Operations.Call&RattleDenotation.Operations.InvocationGRattleDenotation.Operations.Invocation RattleDenotation.Operations.callRattleDenotation.Operations.OpRattleLanguage.Layout.Scalars$RattleLanguage.Layout.Scalars.LayoutRattleLanguage.OptionsRattleLanguage.Options.bindRattleLanguage.Options.only_ifRattleLanguage.Options.traverse RattleLanguage.Options.â—Œ>>=â—ŒRattleLanguage.SyntaxRattleLanguage.Syntax.Function#RattleLanguage.Syntax.Function.body'RattleLanguage.Syntax.Function.generics)RattleLanguage.Syntax.Function.parameters%RattleLanguage.Syntax.Function.result RattleLanguage.Syntax.FunctionId!RattleLanguage.Syntax.FunctionRef@RattleLanguage.Syntax.FunctionRef RattleLanguage.Syntax.function@RattleLanguage.Syntax.FunctionRef RattleLanguage.Syntax.indirectBRattleLanguage.Syntax.FunctionRef RattleLanguage.Syntax.indirect_c>RattleLanguage.Syntax.FunctionRef RattleLanguage.Syntax.method RattleLanguage.Syntax.GenericArgRattleLanguage.Syntax.GenericsRattleLanguage.Syntax.ImplRattleLanguage.Syntax.ImplIdRattleLanguage.Syntax.LocalRattleLanguage.Syntax.OperandRattleLanguage.Syntax.Statement:RattleLanguage.Syntax.Statement RattleLanguage.Syntax.callRattleLanguage.Syntax.TermIndexRattleLanguage.Syntax.TraitIdRattleLanguage.Syntax.Ty$RattleLanguage.Syntax.TypeDefinitionRattleLanguage.Syntax.TypeIdRattleLanguage.Target!RattleLanguage.Target.PointerSizeRattleLanguage.Target.TargetRattleLanguage.TypesRattleLanguage.Types.Concrete:RattleLanguage.Types.Concrete RattleLanguage.Types.a_const;RattleLanguage.Types.Concrete RattleLanguage.Types.array_of>RattleLanguage.Types.Concrete RattleLanguage.Types.instance_ofBRattleLanguage.Types.Concrete RattleLanguage.Types.maybe_uninit_of9RattleLanguage.Types.Concrete RattleLanguage.Types.scalar:RattleLanguage.Types.Concrete RattleLanguage.Types.simd_of=RattleLanguage.Types.Concrete RattleLanguage.Types.witness_of!RattleLanguage.Types.Declarations(RattleLanguage.Types.Declarations.target RattleLanguage.Types.Environment"RattleLanguage.Types.concrete_typeRattleLanguage.Types.from_args RattleLanguage.Types.instantiateRattleLanguage.Types.lookupRattleLanguage.ValueRattleLanguage.Value.ByteRattleLanguage.Value.CalleeRattleLanguage.Value.ProvenanceRattleLanguage.Value.ValueRattleMachine.HistoryRattleMachine.History.ViewRattleMachine.WorldRattleMachine.World.WorldRattleMemory.MemoryRattleMemory.Memory.ThreadIdRattleOwnership.AliveRattleOwnership.Alive.LifetimesRattleOwnership.Alive.aliveRattleOwnership.AtomRattleOwnership.Atom.AtomRattleOwnership.Atom.atomRattleOwnership.FormulaRattleOwnership.Formula.Binders&RattleOwnership.Formula.Binders.fgiven%RattleOwnership.Formula.Binders.fsomeLRattleOwnership.Formula.Binders.fsome RattleOwnership.Formula.Binders.fgivenRattleOwnership.Formula.Formula!RattleOwnership.Formula.InterfaceRattleOwnership.Formula.Row!RattleOwnership.Formula.Row.Ghost!RattleOwnership.Formula.Row.claim&RattleOwnership.Formula.Row.parameters RattleOwnership.Formula.Row.postRattleOwnership.Formula.Row.pre"RattleOwnership.Formula.Row.resultRattleOwnership.Formula.falive!RattleOwnership.Formula.â—Œâ‹†â—ŒRattleOwnership.Lifetime!RattleOwnership.Lifetime.Lifetime"RattleOwnership.Lifetime.â—ŒâŠ‘â—ŒRattleOwnership.MeaningRattleOwnership.Meaning.holdsRattleOwnership.Meaning.meanRattleOwnership.NeedsRattleOwnership.Needs.HomeRattleOwnership.SettingRattleOwnership.Setting.Setting,RattleOwnership.Setting.Setting.declarations$RattleOwnership.Setting.Setting.home,RattleOwnership.Setting.Setting.valid_targetRattleOwnership.Setting.here RattleOwnership.Setting.the_base(RattleOwnership.Setting.the_declarations%RattleOwnership.Setting.the_lifetimesBRattleOwnership.Setting.the_lifetimes RattleOwnership.Setting.here#RattleOwnership.Setting.the_machine!RattleOwnership.Setting.the_notesRattleOwnership.ShiftRattleOwnership.Shift.shiftRattleOwnership.StageRattleOwnership.Stage.AliveRattleOwnership.Stored.Meaning.RattleOwnership.Stored.Meaning.Holding.@abbrev$RattleOwnership.Stored.Meaning.holds#RattleOwnership.Stored.Meaning.mean&RattleOwnership.Stored.Meaning.mean_byJRattleOwnership.Stored.Meaning.mean_by RattleOwnership.Stored.Meaning.meanRattleOwnership.Stored.Setting'RattleOwnership.Stored.Setting.DeclaredORattleOwnership.Stored.Setting.Declared RattleOwnership.Stored.Setting.by_boundSRattleOwnership.Stored.Setting.Declared RattleOwnership.Stored.Setting.by_interfaceTRattleOwnership.Stored.Setting.Declared RattleOwnership.Stored.Setting.by_permissionSRattleOwnership.Stored.Setting.Declared RattleOwnership.Stored.Setting.by_weakening&RattleOwnership.Stored.Setting.Setting"RattleOwnership.Stored.Setting.law/RattleOwnership.Stored.Setting.the_declarations,RattleOwnership.Stored.Setting.the_lifetimes*RattleOwnership.Stored.Setting.the_machine(RattleOwnership.Stored.Setting.the_notesRattleOwnership.Stored.World"RattleOwnership.Stored.World.Valid&RattleOwnership.Stored.World.law_slots"RattleOwnership.Stored.World.worldRattleOwnership.TokensRattleOwnership.Tokens.Token%RattleOwnership.Tokens.Token.lifetimeRattleOwnership.Values RattleOwnership.Values.HasLayoutRattleOwnership.Values.HasType#RattleOwnership.Values.IsPowerOfTwo$RattleOwnership.Values.IsValidTarget RattleOwnership.Values.bool_type!RattleOwnership.Values.layout_for$RattleOwnership.Values.layout_if_any RattleOwnership.Values.unit_typeRattleSep.MilestonesRattleSep.Milestones.free_monoRattleSep.Milestones.freelyRattleSep.Proofs.FoldRattleSep.Proofs.Fold.can_callRattleSep.ScriptRattleSep.Script.in_leftRattleSep.Statements.Control'RattleSep.Statements.Control.Activation-RattleSep.Statements.Control.Activation.claim-RattleSep.Statements.Control.Activation.frame,RattleSep.Statements.Control.Activation.post%RattleSep.Statements.Control.Executes"RattleSep.Statements.Control.FocusHRattleSep.Statements.Control.Focus RattleSep.Statements.Control.to_go_onIRattleSep.Statements.Control.Focus RattleSep.Statements.Control.to_returnFRattleSep.Statements.Control.Focus RattleSep.Statements.Control.to_run%RattleSep.Statements.Control.PositionHRattleSep.Statements.Control.Position RattleSep.Statements.Control.about"RattleSep.Statements.Control.StackKRattleSep.Statements.Control.Stack RattleSep.Statements.Control.before_bodyKRattleSep.Statements.Control.Stack RattleSep.Statements.Control.in_function$RattleSep.Statements.Control.advance'RattleSep.Statements.Control.advance_by&RattleSep.Statements.Control.executing+RattleSep.Statements.Control.execution_laws'RattleSep.Statements.Control.executionsNRattleSep.Statements.Control.executions RattleSep.Statements.Control.executing#RattleSep.Statements.Control.lifted$RattleSep.Statements.Control.settledRattleSep.Statements.Known RattleSep.Statements.Known.KnownRattleSep.Statements.Rules(RattleSep.Statements.Rules.as_parameters#RattleSep.Statements.Rules.frame_ofRattleSep.Statements.Steps RattleSep.Statements.Steps.AfterRattleSep.Statements.Steps.At"RattleSep.Statements.Steps.Invokes#RattleSep.Statements.Steps.Prepared+RattleSep.Statements.Steps.Prepared.@abbrevORattleSep.Statements.Steps.Prepared.@abbrev RattleSep.Statements.Steps.Prepared"RattleSep.Statements.Steps.calling+RattleSep.Statements.Steps.calling_by_table#RattleSep.Statements.Steps.entering$RattleSep.Statements.Steps.finishingRattleSep.Statements.Symbolic&RattleSep.Statements.Symbolic.AllTyped&RattleSep.Statements.Symbolic.Assigned(RattleSep.Statements.Symbolic.CallTargetRRattleSep.Statements.Symbolic.CallTarget RattleSep.Statements.Symbolic.a_c_pointerQRattleSep.Statements.Symbolic.CallTarget RattleSep.Statements.Symbolic.a_functionYRattleSep.Statements.Symbolic.CallTarget RattleSep.Statements.Symbolic.a_function_pointerORattleSep.Statements.Symbolic.CallTarget RattleSep.Statements.Symbolic.a_methodTRattleSep.Statements.Symbolic.CallTarget RattleSep.Statements.Symbolic.a_part_method#RattleSep.Statements.Symbolic.Frame)RattleSep.Statements.Symbolic.Frame.known&RattleSep.Statements.Symbolic.ResolvesQRattleSep.Statements.Symbolic.Resolves RattleSep.Statements.Symbolic.by_c_pointerLRattleSep.Statements.Symbolic.Resolves RattleSep.Statements.Symbolic.by_implLRattleSep.Statements.Symbolic.Resolves RattleSep.Statements.Symbolic.by_partORattleSep.Statements.Symbolic.Resolves RattleSep.Statements.Symbolic.by_pointerORattleSep.Statements.Symbolic.Resolves RattleSep.Statements.Symbolic.by_witnessMRattleSep.Statements.Symbolic.Resolves RattleSep.Statements.Symbolic.directly#RattleSep.Statements.Symbolic.Typed)RattleSep.Statements.Symbolic.constant_in(RattleSep.Statements.Symbolic.generic_in(RattleSep.Statements.Symbolic.local_type)RattleSep.Statements.Symbolic.local_value(RattleSep.Statements.Symbolic.operand_in'RattleSep.Statements.Symbolic.target_in%RattleSep.Statements.Symbolic.type_in&RattleSep.Statements.Symbolic.types_of'RattleSep.Statements.Symbolic.values_ofRattleSep.TripleRattleSep.Triple.after_shiftRattleSep.Triple.runningRattleSep.Triple.trigger_ruleRattleSep.Triple.triple_lawsRattleSep.Triple.triplesRattleSpecs.AccountsRattleSpecs.Accounts.ThreadRattleSpecs.Accounts.Thread.id RattleSpecs.Accounts.Thread.owesRattleSpecs.ContractRattleSpecs.Contract.CallGhostRattleSpecs.Contract.MeetsRattleSpecs.Contract.TypedRattleSpecs.Contract.call_foldRattleSpecs.Contract.call_postRattleSpecs.Contract.call_preRattleSpecs.Contract.frunningRattleSpecs.Contract.mean_onxRattleSpecs.Contract.mean_on RattleSpecs.Contract.call_pre RattleSpecs.Contract.call_post RattleSpecs.Contract.the_logicRattleSpecs.Contract.on_homeRattleSpecs.Contract.the_logicRattleSpecs.CrateRattleSpecs.Crate.ImplementsRattleSpecs.Forms.Picking RattleSpecs.Forms.Picking.Caller&RattleSpecs.Forms.Picking.Caller.lasts'RattleSpecs.Forms.Picking.Caller.picked&RattleSpecs.Forms.Picking.Caller.suits'RattleSpecs.Forms.Picking.Caller.thread&RattleSpecs.Forms.Picking.Caller.token"RattleSpecs.Forms.Picking.Contract(RattleSpecs.Forms.Picking.Contract.Ghost(RattleSpecs.Forms.Picking.Contract.Suits,RattleSpecs.Forms.Picking.Contract.arguments)RattleSpecs.Forms.Picking.Contract.during'RattleSpecs.Forms.Picking.Contract.fold-RattleSpecs.Forms.Picking.Contract.parameters'RattleSpecs.Forms.Picking.Contract.post&RattleSpecs.Forms.Picking.Contract.pre)RattleSpecs.Forms.Picking.Contract.result RattleSpecs.Forms.Picking.row_ofRattleSpecs.Proofs.SepAssertion%RattleSpecs.Proofs.SepAssertion.alone%RattleSpecs.Proofs.SepAssertion.along%RattleSpecs.Proofs.SepAssertion.assoc&RattleSpecs.Proofs.SepAssertion.assoc'(RattleSpecs.Proofs.SepAssertion.assuming+RattleSpecs.Proofs.SepAssertion.choosingâ‚$RattleSpecs.Proofs.SepAssertion.comm%RattleSpecs.Proofs.SepAssertion.first&RattleSpecs.Proofs.SepAssertion.itself$RattleSpecs.Proofs.SepAssertion.mono&RattleSpecs.Proofs.SepAssertion.rotate$RattleSpecs.Proofs.SepAssertion.same&RattleSpecs.Proofs.SepAssertion.second)RattleSpecs.Proofs.SepAssertion.â—Œâ¨¾â—Œ RattleSpecs.Proofs.SepMilestones,RattleSpecs.Proofs.SepMilestones.free_beside!RattleSpecs.Proofs.SepQuantifiers*RattleSpecs.Proofs.SepQuantifiers.choosing)RattleSpecs.Proofs.SepQuantifiers.for_all&RattleSpecs.Proofs.SepQuantifiers.giveRattleSpecs.Proofs.SepRule!RattleSpecs.Proofs.SepRule.shiftsRattleSpecs.Proofs.SepScript'RattleSpecs.Proofs.SepScript.Hypotheses%RattleSpecs.Proofs.SepScript.Judgment!RattleSpecs.Proofs.SepScript.Laws(RattleSpecs.Proofs.SepScript.Laws.weaken!RattleSpecs.Proofs.SepScript.Mode"RattleSpecs.Proofs.SepScript.Parts"RattleSpecs.Proofs.SepScript.Plain"RattleSpecs.Proofs.SepScript.Proof%RattleSpecs.Proofs.SepScript.Proof.it!RattleSpecs.Proofs.SepScript.Step%RattleSpecs.Proofs.SepScript.Step.run"RattleSpecs.Proofs.SepScript.added&RattleSpecs.Proofs.SepScript.entailing,RattleSpecs.Proofs.SepScript.entailment_laws(RattleSpecs.Proofs.SepScript.entailments#RattleSpecs.Proofs.SepScript.framed#RattleSpecs.Proofs.SepScript.giving!RattleSpecs.Proofs.SepScript.heldERattleSpecs.Proofs.SepScript.held RattleSpecs.Proofs.SepScript.others'RattleSpecs.Proofs.SepScript.hypothesis’RattleSpecs.Proofs.SepScript.hypothesis RattleSpecs.Proofs.SepScript.remove RattleSpecs.Proofs.SepScript.taken RattleSpecs.Proofs.SepScript.others#RattleSpecs.Proofs.SepScript.joinedFRattleSpecs.Proofs.SepScript.joined RattleSpecs.Proofs.SepScript.added#RattleSpecs.Proofs.SepScript.others#RattleSpecs.Proofs.SepScript.remove$RattleSpecs.Proofs.SepScript.started"RattleSpecs.Proofs.SepScript.taken#RattleSpecs.Proofs.SepScript.taking%RattleSpecs.Proofs.SepScript.â—Œ==â—ŒRattleSpecs.Proofs.SepTriple'RattleSpecs.Proofs.SepTriple.strengthen$RattleSpecs.Proofs.SepTripleStarting.RattleSpecs.Proofs.SepTripleStarting.from_each#RattleSpecs.Proofs.TypesStoredWorld/RattleSpecs.Proofs.TypesStoredWorld.whole_world9RattleSpecs.Proofs.TypesStoredWorld.whole_world_objectiveRattleSpecs.StepsRattleSpecs.Steps.on_threadRattleSpecs.ThreadRattleSpecs.Thread.fambientRattleSpecs.Thread.flocals_lastRattleSpecs.Thread.fstandingRattleSpecs.Thread.fthreadRattleTrees.NodeRattleTrees.Node.NodeRattleTrees.Node.â—ŒâŠ•â—ŒRattleTrees.TreeRattleTrees.Tree.TreeRattleTrees.Tree.nodeRattleTrees.Tree.triggerRattleTriples.FoldRattleTriples.Fold.CanCallRattleTriples.Fold.CanFallRattleTriples.Fold.FallsRattleTriples.Fold.FallsToRattleTriples.Fold.Fold!RattleTriples.Fold.Fold.may_abortRattleTriples.Fold.Fold.measureRattleTriples.Fold.Fold.onlyRattleTriples.Fold.Fold.runs_onRattleTriples.Fold.IncludesRattleTriples.Fold.MayCallRattleTriples.MeasureRattleTriples.Measure.MeasureRattleTriples.MemoryRattleTriples.Memory.Machine RattleTriples.Memory.obligationsRattleTriples.MilestonesRattleTriples.Milestones.freeRattleTriples.Obligations$RattleTriples.Obligations.ObligationRattleTriples.RuleRattleTriples.Rule.AnswerRattleTriples.Rule.ClaimRattleTriples.Rule.Claim.foldRattleTriples.Rule.Claim.threadRattleTriples.Rule.CodeRattleTriples.Rule.LogicRattleTriples.Rule.MayDoRattleTriples.Rule.OperationRattleTriples.Rule.callsXRattleTriples.Rule.calls RattleTriples.Rule.unless_spawn RattleTriples.Rule.once_allowedRattleTriples.Rule.enteringRattleTriples.Rule.everything%RattleTriples.Rule.everything.@abbrevCRattleTriples.Rule.everything.@abbrev RattleTriples.Rule.everything$RattleTriples.Rule.meets_row.@abbrevRattleTriples.Rule.once_allowedRattleTriples.Rule.shiftRattleTriples.Rule.unless_spawnRattleTriples.State!RattleTriples.State.machine_stateRattleTriples.TripleRattleTriples.Triple.TripleRattleTypes.Rules.Invariants$RattleTypes.Rules.Invariants.law_newRattleTypes.SettingRattleTypes.Setting.lawRattleTypes.WorldRattleTypes.World.Validnative.Boolnative.Bool.eqbnative.Bool.lebnative.Bool.ltbnative.Comparenative.Compare.is_eqnative.Compare.is_lenative.Listnative.List.get_elem?pub .pub Activation	pub Afterpub AllTypedpub Assertionpub Assignedpub Atpub CallTarget
+pub Callee
+pub Callerpub CanCall	pub Claimpub Concretepub Contractpub Declaredpub Environmentpub Foldpub Formula	pub Foundpub Functionpub FunctionRefpub HasTypepub Hypothesespub Implementspub Invocationpub Invokes	pub Knownpub Listpub MayCallpub MayEnterpub Measurepub Obligationpub Operand
+pub Option	pub Parts	pub Plainpub Positionpub Prepared	pub Proofpub Resolvespub Resourcespub Rowpub Setting	pub Stackpub Statementpub Step
+pub Thread	pub Token
+pub Triple	pub Typed
+pub Update	pub Valid	pub Valuepub []pub a_method	pub about	pub added	pub afterpub after_shift	pub alive	pub alone	pub alongpub appub as_parameterspub as_witness	pub assoc
+pub assoc'pub assuming
+pub beforepub before_bodypub by_witnesspub cpub callingpub calling_by_tablepub can_callpub choosingpub choosingâ‚pub commpub concrete_typepub denotationpub directlypub entailingpub enteringpub executingpub execution_lawspub f
+pub falivepub finishing	pub firstpub for_allpub frame_of
+pub framedpub freepub free_besidepub free_mono
+pub freelypub from_eachpub fthreadpub give	pub given
+pub givingpub held	pub holdspub hypothesispub in_functionpub in_leftpub inrpub instantiate
+pub itself
+pub joinedpub lawpub law_new
+pub liftedpub local_typepub local_valuepub mepub meanpub method_ofpub monopub nonepub obligationspub on_threadpub operand_in
+pub otherspub outpub refl
+pub remove
+pub rotate
+pub row_ofpub runningpub same
+pub secondpub settled
+pub shiftspub somepub startedpub strengthen	pub substpub sym	pub table	pub taken
+pub taking
+pub targetpub target_inpub the_basepub the_declarationspub the_lifetimespub the_logicpub the_machinepub the_notespub to_go_onpub to_return
+pub to_runpub traversepub trigger_rulepub types_ofpub vpub values_ofpub whole_worldpub â—Œâˆ—â—Œpub â—Œâˆ·â—Œpub â—Œâ‰¡â—Œpub â—ŒâŠ‘â—Œpub â—ŒâŠ¢â—Œpub â—Œâ‹†â—Œpub â—Œâ¨¾â—Œseplogic.Bi.Basic.Defs seplogic.Bi.Basic.Defs.Assertion!seplogic.Bi.Basic.Defs.Entailment)seplogic.Bi.Basic.Defs.Entailment.Entailsseplogic.Bi.Basic.Defs.SepPropstd.Boolstd.Bool.Boolstd.Bool.condstd.Liststd.List.Defsstd.List.Defs.List#std.List.Defs.List std.List.Defs.[]*std.List.Defs.List std.List.Defs.â—Œâˆ·â—Œ	std.Logicstd.Logic.Liftstd.Logic.Lift.lowerstd.Logic.âŠ_elimstd.Logic.â—ŒâŠâ—Œ!std.Logic.â—ŒâŠâ—Œ std.Logic.inr
+std.Optionstd.Option.Option!std.Option.Option std.Option.none!std.Option.Option std.Option.somestd.Pathstd.Path.apstd.Path.reflstd.Path.subststd.Path.symstd.Path.â—Œâ‰¡â—Œ çé¨èn¢µ¯\œÇgD%.AÒ¼0;s‘ÙqÁ ¬	Ö­Óbäïù+ç5 <)º‡73íU}¥Áô Ö^’á¶›+wÃA¯ém»†
+¶8 !R8[êÎ `ÍÙS»¥-§D§ŞØ†
+'¡ú1×î-ìËÛPh`¾|¾‘ V^¹i(].xêºõ–kû§eŞŸşÕWœÈ_×õ¼t¶ VXŸÜÁ³€v!öÄ,<rUÆº#Ë:ì®4WÑŠv0È„ öÇ]c ­ôé†øp¾)é¶T×Q:rÏŞØ¸ë  ±lDJF†ZİÊœe{éJ%ß»]x;Š¶Ä’ò¤¨ƒÃ / 
+E<– %›=ş3Ò§D2DgáÕ»ä&Õ­úi7¨  R„9Vc ÇQpydL`$N¹®óqïÏÒˆè`!x  '.ÂtsPĞ]uº4›µFoZ§›5¹u¥×]šiµËÑ  	¯„VdùÓB^-?iæ˜]ğúšõ8/~b	”‚t5 	À—ÛÊ$qµeô¦•ëF£~#¤ÙqDç>™«†	  
+ ğ[|`êvçïo¾@àŞI|ÄÖ„"Ç¶šs  ²;Í§¿?_A…Pv3‰(Xär 2áW¡ítĞ Ã¼Úz¢ş³oaöğ½¼o© ‡›jÄ¬ZşHê0‡Fs öÇ]c ­ôé†øp¾)é¶T×Q:rÏŞØ¸ë  “	N,9d¦¯=òÎ“ÑÂ¶18ÈóZ¦ôì¾m)y !'rR¿„ç÷ ˜²zòÍ„ğÃkk%%TX·›ÀÍ`"P^  R|ì×¬õˆ4`§Üu‹}Ä2ıaô»İ[_ ìDÄœk´ükA"ÇóÿÅ¾`¹Óˆ£±FÛ` Q³}6Ùz)³¼Éã3!£XÂµ:Lºv"ù4’£V  |Ñh&¨ˆ|ôïÚòœ2Ã¬hY6z5ÁHŠ8FB`Rº(ƒ©`•ª˜ß‹Ü77ºrÛıXJ2Õ^¸KµB                                6% Ğ­ŒT*Lmm·˜ÆÚk`1Ñû{4BCP¤„j(B²´øwR—¶:Bç§ÏÌß,"šƒÁoÓÀ`biPw¥†œ ¿È<Ë+°aø>šŞ‰JuÊ–2™ê“àæÛ¿^Ü¬«a¦bÑŞz…Ö ÀLÓ‰³ÙÛåKAI¾Á‹ÖÒÏÖüx                                ØÑ&K@ÕuLç  Ò•
+'wô0Ußo)7–R‘ßÄÀ9Lî“Õ^]·#–äéátˆ÷>™á´è¦¿tAÒµÊ                                pÚX`]kiAÎrØI# ?ÜğĞ€ ˜ÑdIêôe:’‚ u(.m$;è½U¼	Z·ıå§;ˆï™÷eòñmñ2[—"ofí8ÂÎw0uR?¯¥q‹D5å{goÃ0Ú/jÙBH»(OÉ'¡¾‹"×ulää                                 "ùâà“U±ñ½-¥gwë¤l ç-÷q,ßI »‚ı{bÕ˜¿úR²·ĞOµÁ×ßúŸÎ€Œc;iÛ: @£9G                                 ¾&œÑæR½5e¥=Àn4Ìxï®à&şG<I'§€y«ADÏòÏ³	ºgš*§xİÕj!»…IÉAñw }                                 ”˜F*ÏCcú€(ÍÄstu€¿zÑ}ÀAÃş-;şwÇUÚœë+°š,é}š©R “†=W „uÉÇ&                                 šXïÈ¬ŞA¸´‡Y(ŸğY¬áM§R8ìÄ»=’b«PT ª:zÍ"€ŒÁ¿¶"6ø’¼­ê¯—5+%QJfC•T "Ù’Cu8"l£‰õ\µ6ÕÖÌ—Ñ=ñóbqyrã³5 ""T·Ø
+`¸¿*’¸š’s/¡¤KNšµO'c|ú.â_äß""                                "#"$Ù’Cu8"l£‰õ\µ6ÕÖÌ—Ñ=ñóbqyrã³5 "$5-a}àé–¢ü^½ˆ—±®ô™‰êƒ­"o‹«"$                                " %ï­v†Z·/ß²LæAş^yvœL„ø-¤ÊPXŒ©o"%1Â¼/_àMp§eœ«€_ıâÌHB¼3ßÔXÃ"%Ö¾§JşÄÊˆÅøˆ?¡õX&Gàà{Ş™EfµØ\}÷"%                                "'Lİw ]@´ 6$¹;¨“ “àbo.ŸÙD£÷{®}'(ú€¤&“5%SoLöZÏ¢ÜƒÇ¢ãûËT®ƒÎ¥Î½' *xO3?DGÈ3côÈ%˜=|K¾ïÙÈ“Ê¤œ¾ï**`¿\İ†_Œ
+óóé?+èf‡$ÔNõ NhŒ±Ğ10›**                                * +Z¢÷w‰02ÄPâc œ¢ğ¸ı¤TÁ,s* ,ï½xF%çÎ®±3epŠ{¢M‚ÅsjÿİÖş»¶´* /Bø@úG­bÜiåEˆˆ«àöê# 	“òX™ˆ/°//«¬êæÊšÇ]"ØÖDÎÊÂ¨ø¦á`Ç7Â˜j‘z{ğ-//à0ìõôƒ¦dİ2aládË'#®D€_­û¦SAÄ]î//                                / 1]giÍíç!QEÛäÈ:¢šYßÛÌ§•eE£çİb€_11¼_­û¡.®x!¦“s;Mv‡}ls(ƒRP¥\T¡G11                                1 3•[-öIšcKW”·J¬Ş&<ğäk+Ê` SÑ33o¬ÿ¯	3Á>Q4İ+ù­Ä{ÇøudÑÎ–ñ”33(òÓ^ yü&áút­!Å³ÇÈô(==ºô} 33                                3 4Àm?´t÷ğtømc¹Áı¡›€÷½8ÁNÂ©¡34?€¹ŸûÅØïh"]¿³gªBKa„Hu8@}«Víæ34õÚ¸|Üéa”#L*”?ğëŞRÀŸY˜F±Ğö34                                36ğ_—c¡5lZÔ“ßÉ°ş¬pÌé¿H5Ó?kÂªØ67¶ìnÇc/–÷a1bc‘ó±æu&KªşµÑ±æ"Šã¡67BÌâtR2,ú’ §X}¹í†ÌGÕÈ‰ ÌqtœuëÄy6 8€áßŸ±ıfş 4‘:ôG¸¶ÜÿİO;ú‘^cV¥Û0ıPí68½ Õr¹ªŸwdİà[YuÔÂ]éjZÓ%c:ÿÔï‚68                                6 9‹i?ŸÂµÿÓMÁ±ßWjıq±©ò×€CøèÇD6:¶ìnÇc/–÷a1bc‘ó±æu&KªşµÑ±æ"Šã¡6<Eu”|U»ÙPpejÉùØœ)ÿB˜Î?İ–<>B(oKét»2á?ZG÷Z3”ô½’áşMÆ‹‡>>*ÀM&€Ä\İŠÓWh{…|‘­³.«F„c>>? —œÀ±'ªÛÈ1^`Ğ]ñ¿ÚĞ¼mÉu’§Æ>?ÑòØã\ßLTÆ)ÓÿÂö¨ë%°¨@m›/ã.×> @ğìHÕMªŒˆrÏG9öA`ÖºÖ =g¦•ºVW>@4·wˆ¹Üß±Ñå$„?¦¦pz%¦;"”l@u’Jr>@¶¢aÓÄKİ€[EÈ§C­Ê}tœ¿¹Eò±>@                                >AB(oKét»2á?ZG÷Z3”ô½’áşMÆ‹‡>Aå"‡èñ‘_^ÁG¬b]©+–ÅRV•Ë¼²ƒV¬ŸW> C „¿Ãj¢3ÜLú•ºƒr!ĞpgÉ6-Ú‘ælÌÿçfqCCtx¾Ïwfq€YèYÓ©úùÒL!¾;dMR
+)¡CC                                C DäK=.MÈô6àvP"Ùsİ«:ê¨MëØŸğC Ed¶ÏÇhšdÌaÇK¯c3hñC²j¶¤Ëc+X¤Ò?ãC F^zóc`*ÕŞ¹é¢Õó¥Mš“KU§ûn6î¸RRëZƒC Gu…×ü3‘u@û2ı¼ã:WUÿ¸½TÀÖÖ O‡CHmq²UlßgÚaYâÑ·`Æ3¹İªÆ#øÍn¥c6C IHëÅğø…Õmå#µÅEì{¬ÌÔÍ¯K!Õá<§1oCI}üŠ°VœŞ	Ùh+š'>™û+êÄ)íÖ›8ˆƒš$ÑCI                                C J`†şÎ8¶wé[rª¡6ÎáoóxhJY\f{ä÷åC Kkôµ€â(	»Tbúê£<=°”¨Æ¿–ß”+mÔC Lµhº6‹á3Q-Ãi' )Øôœ‚ï`8Â€İ„W”C M²Höím.Ÿ¢ïàãXC¨¶_qõN1ÆšJ(x¢ ~CNfÂw9F)Håˆb@ğä¿.¼ƒ!Î1î“øíé=cš}CO*é7+Më¸mV„Û¬½&½³( šY·7 %‚…CPvc³g!ğRñ4geğE$šÁfîÅŒ-äJÕ};CQmq²UlßgÚaYâÑ·`Æ3¹İªÆ#øÍn¥c6CRmq²UlßgÚaYâÑ·`Æ3¹İªÆ#øÍn¥c6CRÆ(h4T“ê>=2¨qÊ™ëë I¼åÑV'Y\ÂHC SuÍåeıúr Ğ¦îN› ¼ksÜu¬w†f[ÿCSfî
+ékvÎšcæaØ³IííË‚á@µáÅ)ACS                                C TÛV…É¿y„	ÓE¶&T±]„³ôƒ<,$,'şZ„.QCT<(îuUTÎÊd‹LB}úà‰íÂ…œ›CT                                C U{(ê’ äïuîO+•/²=Ş‚W +Şú•e4$CVmq²UlßgÚaYâÑ·`Æ3¹İªÆ#øÍn¥c6CWmq²UlßgÚaYâÑ·`Æ3¹İªÆ#øÍn¥c6CWÆ(h4T“ê>=2¨qÊ™ëë I¼åÑV'Y\ÂHCXşSöı1pÙÊ—ËÕwtmÿ 2k:S=ÇNls›kÒDCX                                CYºå£t-Ÿœšÿø7ÍéËk³½Îş÷ã»ù[CZmq²UlßgÚaYâÑ·`Æ3¹İªÆ#øÍn¥c6C\
+—òAÍ—³ÁMs¢ÄÑxğ˜UN7£‡¸Eöx{]T\]0BsúË#Æ"nĞ"sA©ñá7Ô8rÍş<æˆg8¡)\ _I‹$ 	;}~?	†Z¦£UêDç`ÖN–7P\__<lxÈâLÀ;¢©½‰÷h‡«…×Íjß°i,ø"__                                _ `â™r• h»_Àc¡kE³±/ø9Š=İÿ‚v ×ùÙ_ aı
+‰70ù2crÑ®÷	Â¿¼´Œ”Š)ÈØ©ğ_ bÁô†%xY¥‚N¹÷İ\>SùˆO~	ß©:>Ò-[<$_ cšÒ5
+Â>M±÷RNf†RîÙ±It<Y¼l€´xn_ d`_B/„`-I;i„è]KL‰b³°íÔ™+ÙU9P_ e·ş“¯ãXÚ«Ro¥9N[m˜¦oæ#3?Vx‡ÕbŒ_ f•HI\9ÜJÖP%C7½¿ĞñEp"UuÆáâèå_ g
+-tv¥Zó‘(s#í(¼Š®/îyo¿ìhƒ+_gÔæù÷Ÿ7¶˜oŒxš€ÀjÈ½’=Ôlññáúó_ hÕ˜åÊ¸€QlB/øƒAë\eá»ú#æKnôÒ`)G_ iL÷1”{$}gİc¤\97ÒdCmI™¥¢´²GË_iÃ[&D¼™Åû|lI¦‘Ñ”N;Z¸]éVÔrÜ¢ê‡Z_iéôR2°P–I¬ãÒ½€M‚ŒÎ]Ùä:²_û^:º_i                                _ j7¥<±ÕRóŸX"-<ÌàG˜ç;ıZ*¿—@8<
+_jK’}Û¡&V~'Éƒ²ÒkÌš4)C›²IÆb ŒÅ_j                                _k¿ålßÕ§£$ÙÌi_ÖæÏŞ¾CVÎ7¬øf$¥_ lìß,oœyk®‡Ràï±ÚîñÚŸÙ§àqĞÄA­n_lî™1ó!@…¦cI¥àú/@ÓC¯e_l                                _mà¦ªöwtÄäÊ=¬Ñ„gÏÅ·Ë´¨÷6YêË_mØ¹V\Ú{ C´#=¹Hµ"
+f	â{ˆ;:’GÛÜšş_o@n1S¯·û@g—¦]¤bßôqÜxT-0º~ù›o p˜ˆôÇ3î„ˆ¹›¨`&*¤'í?]N4ß‘ùòop:%D*çìè×*:£Œ”Ÿ€ù‡Ï`õúNáä >op                                oq8<’!*uš­&òİ6d ¹Ö^Wˆèz¹yÖ”_˜o r!ÌtUXkª†bXï·ÌĞºÅe¯U.>
+C&£‡Ş¨or¯«IlRó~Gô\kÌì?­ÎÏßê€Â¹íCã6úor                                otmq²UlßgÚaYâÑ·`Æ3¹İªÆ#øÍn¥c6tv"õğ7	ìA«ÏäéÕì$dOT¥â÷+…KoÕ &vx5BŒ%P—J«„Ì¾ƒ	M³'öÛÑ¯e@
+‹›M“—ªxxÆ(h4T“ê>=2¨qÊ™ëë I¼åÑV'Y\ÂHx zÅüöä[ëñûÇ *”{¹Éë÷aù0—œğesèâzzfÅ'™ÀRd˜İòQI‹Í“ö®Şƒò¿$¸ğTHiÿúz {0—tœ#Y>d6jÏ1FËb¸‡ÔwòO“²z{D*¨Š!ÿ=»&/D¡·ÄvŸ¹¾Ò*UwÑ’iÑJŞz{                                z}Tğ5?Èâ0ø—‚Ê¼¬çØœUÍÀÎQibò'5ÎÑ}~ü›NìÁ ¹Œ¹h;oğÇ ²L*}45;Ü¹‹}~‹î­ı>[7şkQÜò09 WäOénG¬$PÕ<OA}°¨£>ÿE)W8öÙ%öÊÏ†0_×İâÉ €PûS §Šäšt?h1¹÷À¾VB†/+.1îsn¿<”]«¾‚é<P¡rØË9å"ËÅôw ËªÇ¨CIc£yÙâ¯Éïˆò‚ûúyI·_ßƒ•ğ2ß\S)3¼ì-½¬÷`C(ƒ „‹FJ±‰„U%¥™Öıs]`,—Ná;¤ñ¸šÖâ3Z€„Iß<¯‚Óõ ìkb¦ƒ*I}kRX<øU[#€„                                €…¬ ’İü¥¿w‚NnóÈğ§a­Jèx4ù¹^;¿Bû¨€ †ÚHekªŸ«ámiàú„D«¢®—.è}ğÛ€†9Íi'úÜe=Ízö1pîéaÊ[:ëç	‹ü/¿€†                                € ‡Ödk÷İLğØ™~Qò¯BZƒ­õmn,pâAûÜÔ¯€ ˆ•åOÿâ)ß‰ºqLmqIzb3ÒlF³væôEÄPX€ ‰\pqÖ< ŞDj ŞÙş’Øj˜Ë0:å¿Pë)Ö]€ ŠN0İ!ú\%èS)Ug¤
+aÇ‰§Ğ†ñ ›]İŸPí€ ‹˜\8¬™¤-şóà|(·ÉM½Ê.‰õ+ÓÇ4óQF}€ ŒkãñÕ× ±Ÿ¶!ÚÜÍB^”I¾59Õ™sMáKi,'€ ÷†2™Æ51• ­+{q,p»•t7µ29Ô G•_Fô€31éy»Sİèš5ß–¸Ô®p3y*jx>€Pú…ã€£·2¬ì:ùRÌøş'^f*`J±“D9d9&Í&±Ój,Ş‡€                                € „Í;ø3›.-˜ÄT…)=,$+‰VŠ¸¾i¹'º¦ı€ÖuĞ‡²…Ã4¾Y¾;~8ÏO;j0~ÔdÂÅå¦¨R€1Ğ; 6Šm@‘t°¨kÊU¼¼[\2¼Èƒ¡ü‰€                                €‰/«|òiÕ»fŒÙCOJ6ßyòÖÈÅæ!pm‚ ‘NÑáÊÿI;1©lk(fÓ« ¦˜lÊĞdhm¥Oì‘ŒU›¸ïÉ»ÎªŒüó!ÕĞ5€?¢µzÄ^>Ú‘                                 “äÔÊÙ ]±*_æ1ìuµ»	z&`»JaEËÄ«UlR¯“ ”´ùn*1ÉS ÷ŒAJ KÔJúAï>CX¸Lá=°,“”ÂÒ»æbM· ñ á¿®hp¬B#vä°ã¥÷ğQÖÌL¤¶“”êœó¹ÏC+)òuAÍŸõ6Ú	Î¸_@KAaåÁ“”                                “–mq²UlßgÚaYâÑ·`Æ3¹İªÆ#øÍn¥c6– ˜9Q[m€%;µdçş"RpÖ›)bL–¬ŸÉZaÕ-†=˜˜¥}'wb˜Y¨™É÷ñzµê3òÑ¾Ê¶vï€7Ğáa˜˜                                ˜ ™‹t@„lk:@RMÊ3jÌPØŠ”y[ë4lÖf\˜ šN–Òá\)×n*@ÄËÔà‰läºQNY	#Ñ“uÀæúñ˜ ›mİGÃ…p×6Kq6‚ÇÒ4²¯éXH}ñş5V›JD˜œ¢">,Zx*ˆ¼oÇ†âz–sPÊÑêcÉã~V¨q3˜œ°bËµYã®`‰WöJ`Q¥L6¤¹î!oÄV[áıÏí˜ ¹ 7-HÈ®‰É LB‡¼+â%1SVIÅ?¬Âõ€¬Îe˜“êV«S0ü¸Cf1N…yEfµmıû_éF“e¢IÇL˜ÏŠšÙD@üøÖÅlá›>ùxÆVÆ×ÕıáÿÂ„H§6˜                                ˜ e0Ê¾MËœ§"ğ,©}wnfÚq·âwı½>p˜øvmªàø­×}Ÿd¥¹¼vÜG‰Ğ³5*­
+_àèd¸˜ˆá5ØJ°Ø+'í¥ñâıetÍ¡)ò*…a+}‘$å˜                                ˜ ŸwJV×êßY‹vå=±‘pn À@­'7™|Iœ¢¡˜ŸVñ«+¬â{~®%ÿq@Ë¯×7ù¤Ï=¤3÷*@_˜ŸcáGv¥”¥)¢0°PmDi¥¦EiÀTÚ/’‰ó˜Ÿ                                ˜ ˜ ¡êü8rÚJeúƒ÷F"´>s–k¤ú3Å—É3%˜¡+wŠ¤Ø<¿Øò`L9d”©9g…k.ßyÃ¬¦@ô.˜¡W¢åDp[phF™÷¥Æ4öıü¼ˆæÒA%ŒAâ˜¡                                ˜ ¢fşínØË¦xî:mûYàJì|¼+ák5‡ŠÛjŒ3Àœ˜ ¤ì²ÈÌá}ÕVFY¸íkPMtËl0ÛNª˜ê”ì¤¤†à<ß©çk|îI­ul“X]ÊIT¨{Q™àÉÑ¤¤%ı³vå®KG[·×>æS Ø7ÈX'á«3’“¤¤                                ¤¦r]&3ÏşäW"âàÏ%Û—›wı"³ê7Vîx¦¨dÿhBëj»u‡ø3±1É¨a?C0‹aN—q©VDÈ»¨©Õ?Ëş•'Şï,)ıÌğ²kt®–ƒí¨²n÷nB3À¨©                                ¨ª†%íg/´À³ãŞïA»*w¨ƒõĞ EPòí¨ªÛf‡±Á¹d5ŸÖè†ÔÓf”¡ô4c“±ì¬9Si¨ «;¬ë®p)&£‡JšYÛâ¾ƒ‘q»iÂŠ’×â<ùLæ¨«'ÍqIU±çëÕÊŸ É~æ)°n÷¡-CaFåÅb³/Id¨«jhÙY'¨­˜uiõÇbÓŞ†9-ş#ğ €µ:¨«                                ¨¬¨ ®áhŠ”•å2GŸxÎƒô„ğnôUï¥<«8¬+ÿ^(®®~\Mª½¨H°	øˆ–-Î´@…aÊ­J7q}xù»¼®®                                ® ¯s›Ş`µzA)ZÓƒí;¼—T]ŸìLb¤'£Ã¥‰® °ŸûBÇÛÙ…¯`%WÊæ&®CqØˆM?¹Í® ±tyu‰Ÿk„ùêv{ıDÌ•Ìü±cÜÑ£İƒs¤¼©Z® ²H	l8f/˜Òı£è$‘¨?´¶‘àø,ÇâF‘­® ³ÔM}¢áFø‚f}k\a5Ó¯j›­ü"h3.™q`¸®³:ëÃ—ÉxO&mæ|T	§SÌËÍ'ÄÇ¡X4·Ö%Ÿ£®´ùLŞW#th,‡bz—ú@F Í“ã³’öNäJA®µïåÅw¨9øa´0ÖçI‡Î¬I^“¹Ë¸ÁúØ_œ	®¶QjpQÇŠß$ş¥9¹øİ®î«XÌ6ÊœÃ£›®¶cáGv¥”¥)¢0°PmDi¥¦EiÀTÚ/’‰ó®·˜şyqôX—}%é\Âv»cÒ*?ëá¬/ÑfÍR®·W¢åDp[phF™÷¥Æ4öıü¼ˆæÒA%ŒAâ®¸ûL 2š4¢×Êœ¸®sd_Á±ã -*¦^Ğªmq±®ºÂL6—ÎÈeóµÿ˜Ôm~Ûx¨LA£é‰*ººè<Õ”¾å¸R«f—· :	P8¾˜¼)±tÉ·Û÷—ßéº»‚:)4f¼=¾ì§1ÅüErõõ¿>àùå6kšùÌ¬òê–º¼<Ù±¦Â@”Éî{[x»V·E7„ÁshÒ½gsº ¾M.•ëmFWü«ÁŒk>*Ï)±‘H6g·>Ñ^ÄÍó<sM¾¾É™O¯å‚ÁZO?	pŒ”Ë«%0˜ˆ
+ë?™¹„‰¾¾                                ¾ ¿;´·hÊ
+C’Ğür´
+ódSSèmt´#)™í5âáYC¾Á wj ÙÎÃ£\ã‹ìíõõ4´“zE`®/LšYTÁ ÂgÈ™Ô1it%(VŸVšÅÔy ÚÚBV39j–/’ÁÂ;UŒ!MVY¦4¬\r”oİdÍ Úbãß¹hÁÂ                                ÁÃHŠ³8e!y¿µ™ş$š‚Låä«ˆØ‹é¢=¹[ÁÃgÔ´±ú­öEKó¨Å‹[³ıì_Cå]- °@›ÁÄ½¬³m›w#íĞJ˜ÒIšü‹UfMKsÁÕ,ƒáÁÅáÿëhk5u²müm¥É½®é…@á%¥,äTÈ5tX3ˆÁÆh	Ó¢·àÚÎRN/é»$Û»!GÜ¯ì­y©æE¹]ÁÇTû÷Û™A/ttwÛıäz¼¸y¾®¾R(»‹ËÈmšù®….ÁÈáÿëhk5u²müm¥É½®é…@á%¥,äTÈ5tX3ˆÁ Ê5óª%DåŠğqW`{Ÿ ·ŞŞg(„íI4k^¤ÊÊX7>¸•¥Sª«Éõ9g‰YdM˜‰¿8ÚoDÊÊ                                Ê ËÁ7,œ<øc4HyCTK^¬i¸›áÓĞmÑ„õpÊËeîyø—àCğ«I1hÀ;•şª÷”Új4k#)çÉ‡CWÊË                                Ê Í÷wÔÄ‹‘F@Œt®° –ÙŸz©‚¯+t¬1J-+ÍÍ™±û¬:!ÏHlÕÆ2û£½>Æ@Ô&yşÍÍ                                Í Ïhúûû«•S¥†.¶!-Cú(BTá}º¿AQûÏÏÉSFHL×´Î(‘ƒÂ!sO?UÊˆ‘»«á!gÏÏ                                Ï Ñ/¯©ÄæaK5Ü…F&s‚ÅÚæãØ€@{ÚÅäÑÑë×ú€
+8EŞs¦QÀ—k¯Ø,Ÿë^™«]ku]£5ŠÑÑ                                Ñ ÒT]Øhë	iĞHÙql?Y~[rı5?Fí‘É4=ómÑ ÓióÑ^t$ÌÉ€ßÆ	M%M³ù¨‘Æßú<µßë^67Ñ ÔÛìŠ¨oñûzEŸÍ© ‘%‘Â”é%Ç9G,ÔvÑÕùß0°qÑÆÅáeìj×ø|8¼€ ¾øÿCøÚfÃ¾øÑÖÛl„$ŠNÛ¨9È¯ª9Â‡ˆD¤/Og¶L\€°ÑÖ                                Ñ ×ä²æ‰Æ/¾û¶A§m;7O«o
+Ü‘gŒjÄœ^Å5üÑ ØWägŸg2`T®sdÒö+‰Œ—0šµu9B¢¶ğÑ Ù²rH`)ÊûÄ°[çvçœq¤í™wD	›±¬Ñ ÚÆšÊÍóÊk±Œö…1yM=÷¹9À¥Ï‚™–ÖU%xÑÚÜÂ_Ï`u«Ø;âş¨h€]ôüz;äWH^©¯ŞjÑÚ                                Ñ ÛŠ†™'7xgÿ_{ædÛç	Äèdˆu´`„ˆm¿åŞÑ ÜZp˜Ö1Wmœ¹‚€ûæ˜Sğã¸;–ü~]w®Ôe‚ÑÜ×BÏoâT¤Ø¶Ó‰<ô]G!~JˆˆªPÜËí´^YÑÜ                                Ñ İòİÕÌ”¯:-ñ…#ñ¾Ñ |K~ ´ås¿Cõ¤Ñ Ş`
+c–’d‹ÓY`1—®%jiSY˜O&Ï–`2ÊD3[-Ñßs|–Õ“³D_ëzü¥õ¹6x^QKˆÙ3©[m!ã(Ñß¾ÆÉÏÜÄ=:œ»$¨«ªˆ©Ğ˜Ã‡²K²{Ä«Ñà¸1ôÁ^¥©š+¿SNåš$Û«õH±“êÑ]PwÑàŒ†–@fšcFF‰I8õpğÃ•Ğr¥ÑšÙ°
+ŞGb„qÑ áR•İ°ıÔçôÚ—›;„ĞWú×ÂÚ;æ‡²\Í™TÑá§^úÍ5M07¶ÉÀ™kWwyO{MÓ$ïÚÏ¥5 ÑáB+ğ}QL
+Ùƒœ[H½¿—ÁÒvÙûnÿ”æ”¸¾Ñá                                Ñ âÊF„¹?áúÛº»­P o$†`ƒòja/áÈpŒ¼Xy^Ñâ°(âFSÛr÷±a4qâ°pQşd—Tßş5ºª0‹¤nóÑâ                                Ñãµ!k ]À]]s ÷Í¨º¨ı1ª:Š›G|ş#ÙlÑã1uğCÇ1ezöèx´ëä¹@—ZÁ–ªªÑäÑ å>f—¹¼Ğ¸¸¦oÚ`²!ó‰ÑÛÚ2F\s),Ñå-L““YM0éX&²=¡õ(½UÑë6¢ØÍHƒÃh¨Ñå                                Ñ æš–¡Ä‰Ùâ™pU&–Ü@äÄ\kø#şbJ~šßğÑæ‚Ît\°h¢€n‚FÀEBÚïÏİ_¹2j¨İÑær»ö±mïkGíL™(ŸâóRF/s©Ñæ                                Ñ èÏ¤ˆl]’ñ‚Cg×`Œ8¨î¿ÏD55¬‰”ÙÕÎèè×JcÛoN>òš*X•«¨Q;Œ¯ÿ)Í5,èƒ¯èè                                è ê4µ»=ï¦Š¤Şy­ìA¢ÓH\gË–Ÿ5ıÜé\ÔïêêfØ½·jÀõOöüçÏÕM‹`\ªš¾¿‘9½£Ï?–ÿŒêê                                ê ë)* ô“ª¯[ã_cE|_Óºì#=+oÚï_ğe=êëúëó¤İ¢Ú©?…z>ŞëAƒqÊ/3^[ëSQ¥ùêë                                ê í*ê`İ3q Nm™€y´¶—Q]°œ¢ú'|‘,õíí“z[:°2êĞv‚†á ›ë˜æèŒÁpi íí“an uæU'Å¨PåG­°F&#§é|õéNª`4íí                                í î¼y4xõÆ3Ù…áÆ¤Õ96“ä #•Ñ} °yíîw3‹Gÿ>›nÅÉÌ3r÷;§AÇ¿û÷098åõüíîLªÌò†•ºòÁÓ	nê„«ƒšĞ=”EdZ‡Ëp"íî                                í ï}±û ñìJF®d¾è@XKBû,‹"çS‰ŒŞ_1.íïÇï„?òÅfSU‚T”•è@PÛ@ZÈÒè”HháZ:ñíï‘æ:Q|¬ŒG}u w¿&œiñjo]jšPŞ(7ÁÈ†íï                                í ğæ"!çUö!ÒU…õXWÄÃhÅŒÿaÅ$ñÇ’&óû ÃíğÓÈŠ§Ú¤ÃW}0LS×ØõIc†¬îŸB¬,ríG%/íğ¯\™KÌÄâ$jìÌåÿøÁëIÌÅêõõÇCíğ                                íñ#¸$?`BŠô…å5NO0Ò6O°A<ÉÏqïîŒíñš‚u™À#ŸYÛD4xy¸Öä—õ¢fˆöéÔ ‘³šíòí ó,hUf(oÛ+çè£B#%,£N2îO‘øBBªÖRíóÆyÔ¨8:ï¹ßî¦Ä
+C²†<ğÕKğùGZ '¦#íó                                í ôàĞ¸¸[òLjë'ËæšíŸ¼K O1ùkñÃsíô]­ã?Tû]„€]Ææï;F5äâf“€ªZêÙçP1”Uíô                                í õÊc§ºãk…1ÜÒC~£X~°ø´	CÂç,xm)ºííõ«ó$¬Ñ&Ædƒ©xå¬ÀNê?mŞ‡oçSĞÛ§,ªíõ                                í ö(è
+®§ª·ÅšFõAÎ×“9ĞèQÙÚÄ¥Ø.GÃŞ-íöËÃ--kòrŠDõ¢Tó&ûİ†Ì€Ì2Å˜g†ırå+iíö                                í øíB1/ç¦"uŸ‡Ì[FùÛöñ)ô ¨ÎøuG"øøöÚa$Sì2£ˆ)_Å %©¸LÙÂÉı’P»ªØE¨øøf'Ï†·¥É¤n¡G¢$“U8à |‘{x†ê‡$ Aøø                                ø ùãœÜ­É[ºnKÛÿsñj;—Şâ»¤E~ì¼Êªêøù,Ò­=(µ¤ÁBp±*i¦_Är€X£²6VÄÎøùëÂ-ÖÚxhå h4êÓòI‰£~Ôè'ØcÁ\j}»Køù                                ø úm¿:òpĞ»§n*+)ñòÊ˜Ùê ´B	K‹G
+%"øú®Ä[¸YÉÀ}$ÔAïòÀ‰xrVÆ¢›ß|ğ48İ·øú                                ø û#ƒ‘ÿ~¸ƒÚnkk{(êpÊ-¨XãqËÔ~Ãø üıíRŒ8Üé^º©ñ8üÎW±ÂˆOWm~Ÿ:+Cø ı@G:«€Èã´ ®XãK\¦……‚÷rê}¸Ï¦ø şğ–&w3ZrfÖ fTûx3ûÉQ
+ºAuvÁp’üáø ÿ‡Qá>¡&m„«Oõ‹Á@8ïd.Çğ] ğšø€$„ƒ(Ó‚Y d|ñ‡s“:Ù[e:ˆÇ±çV–Ğ=ø häH¾Ì¼÷ô]Jÿ0I9{Øô¼¹BùbL´,$È
+‘ø ‚AU¾"+·]+@`µÂ‰½z"Î0“•)Î‰‘Xø‚ûeÔx»Ì¡YTŞË·Ãæ>BÑPØHVHfO¼z]oø‚                                ø ƒ1íˆ™Ø©¯YÇÊ
+÷vÕL‰ê»#@PÿÑÏÁ“ø „"·–L§«P·¨@ûŞÛÊuïNgLeÅmãÍš©=iÑø …OY4s“4nu>é†§­-G':ª·€íG
+îYˆø †ïW9ºûÉ©æŞ *µa‰:Ldw°UúSë?‘ø ‡C¼ëæ¬«‘ãûß€×1/Ø+²À¦Zöy2º?ö0ø ˆ4WÖ…{¿¹ëÿçŞrñå^'A]ÁÚÆö¬9Ëñ2ø ‰š—ùƒí`R‰aZzvr8¤i]zJ{^ÍÆŞñ¡ùQßòø‰,Ò­=(µ¤ÁBp±*i¦_Är€X£²6VÄÎø‰i‹!yF´£˜¹+¾¤bÁëêiùTÍ‰ø‰                                øŠ?Ü7¡óM—(ar0…ZîéàO¡Ky4µi‚`IN!øŠ•xÓš?mèÏŠî‚Ü^õŠº_kÁwşoRúˆÉ'ø‹[·…Rğ«1—&\S¨,ËÒšÕ)¿i²ÙÜÅT†`ÇUÜø‹^Î÷×jéÂ•PÌˆÑ5YZ|”/“w	Øªc¸Õ%ø Œí¯Cƒ)vpzr+_Õ›ÏlhâòÓpá¹•]Vc@yl
+øŒHå	æ÷æ™¯œé3ĞÆœ¸IGÂ®ª=°Ø®­ç}øŒ’¶ŠÔ¥ÇXş3neŸñ!¼4Èn`=~´
+7,øŒ                                ø ñ‹›˜ê,UˆÜOmÔ†fáMÉ¸j7ß†?‘9øWÁxz¨aòôö`ùj†èÂT$ùÕ+Vp©51ïÈøÓdÖ»Ìëœ"Xf]2˜‹Ñz!™¸lX6¶b'
+)eø                                ø Of€t4<ê¢`“Ç²S–bÈ¦‡ˆüåš:›ÈÅø›–šScVúˆ=-_œ*oT…ÆìÀíI¤®‚º`PøÄÀ"ó«ïÜaJyË…{8r±õ7á‚„ƒ´bhÔs¢ø                                ø ˆßûJĞÙíÌÊü˜:t3Dˆ?Z÷ßåÜàåºş×øë¥[íd&_ ›wµ›Ìzª“Î¼$ÃÄı1¶AHÊ+¦°ø03ì©a—6Æ	-ÔqŸœôh]…™pì¿Q7ø                                øxÜ«zY~%öı=ìëâÓ ÕıÎY§uµÚcn¿èø ‘1ÓôË`b¨’@*tw¯ª@¡; j™Î#
+6{y*ø‘ŸR8ƒP'è{8Ş`ØQWJ¸ú3ÇÿÃ’M·˜ªŸŞ9fø‘ÖİDuw¸Ÿ´ñ“ÓT½’È®Ë¿ä[0¼õ^eA<YN¹ø‘                                ø ’y$	0J/ªn¢Úi!ƒZ eP»Ò“xXù	"tø’ZĞÓWşåü/&ŸäOÇdR:}_¿ÕØŒ¶ø’                                ø ”ÊCøä U£¶‡$íşºpİ;°~Ai0¡ï³’Ó«º””øë±¯ÓElr;	(M¹›Eç²E5"±DIÓĞÁÖò””                                ” •\
+ ›¨ˆ0S|®m6ß™>50ë·tÔ°N´l×9Ÿ”•ÅËV¯´Á>yV|9‹N1ıŞŒ +ùDu{ĞO¤¯8”•}-ÒÇUt*”&lê¬µW7E|aÖ`‹ô\ÂR¿x”•                                ” – µbOQŒôCõèK‘c½Ù€_1…Jh«{Ÿ>‚)N”–³Q8¿
+géâ9O]àü…õ ×]NUáˆ„vÃÏ•Ó”–                                ”—Â•{ˆS¡lä-§ˆ¼ ”=-3ßR¥ePL€ÚÇ”˜ÁLîı|8ìéã¢mİ¥aò|Hë¿ıÔ'Ç>ñrˆ”˜ç%d$¢Æ•[m0ØÓv×ã‹{{èJöçÓI” šwfa<‡r%)óÿAlSÓ²î¡‘|F*¬
+cş º¨9šš‚ï €ºr<—ã³3*fäÇÿ,Şöª”qaÎgXDšš                                š ›š–Ÿá ¯à‰İ7 g•fI!dUlâ×Ù©¸ªÉJ›š œ^púû¶S
+oÃT<
+EöCYC†ùn¦ì9›×W¡­š¹ıìÌY|^}ÜûÌ%zÉ‹Y`ª6K0Öé¨ëŒv[\òá6İoXîPh•Tøï›b©ÌçYLTÒ=Ÿ[õæ–lrÃü®|qî€º
+Ùt1jâşÓ¼ Ààò§QŸ¼|Y €ãÑAÁİ:1“#nMƒ­'ì^	Fqí–«  —F…§|z:´pà"½¡€1"E_UuZk–ŒoæODèõ 9Ê*zıª¯¹ö¨Àô3(^#s­Òzã»˜†82Qü )õ‹êoƒ°Œµ„Ò·ßú¹®	éõ™çlzëSâ?ÊØ                                 ¡Ti5°˜Ğãµˆı»}õ ¹½Ï!\Oââ†í¡Éú<V°ñ[3+°¬×jÏ–×Œr‡eiGpTÄ9^™¢5vøù¼£°A" Á€H«%Ñ¨Á¹°2W¯çªy£?j'ÒÍlµ)S3Uëd—S¾-şİÉÔ©±
+l¢õê£XN­aÍf\Ês8¤D^…z2#Œ&~ï‡ıô“õUÙ¤wşdÑÍ˜Gyc¦X”m/Çg~Ü&"K”½Údç¤¸… ¿agŸ±%O`µ±¦@@Â9nàüïVØ^+Àµ¥LN?;.¿>õÔóÑp¥´©-ÕHvÜ?Ë‘4¥Î%ıù²ò´áEÍ—6ç)S:Ï³nY>•!Ùø±Q°!¥                                ¦§º‹[|L‚1è¥~C{>E¨Â%[\1ÿ]&¦Í= ¨áÈhüZ9µT]"1‡8  ˜¥£ßßŠQÒ<kÕM¨*QÅgÔ—ÍRˆ	+ˆÄ®j›:^ƒŠ´8ÆüŒ˜{L¨å™‚Ñ=ÚM[ôœ1d5v¨{Ğ8£±gÁ.ğb€ÈáN¨                                 ª;Y”Á–“:tPAÜg×ùZ7_Õx8ÅGGªªU““5å8 wú*Ù»‚>¶yKBàäx<"Œât§ Áªª‘?î­õ~Ü‚D@ŸŸH•6ƒ«†ğg)3æjw:%Nªª                                ª ¬|ÔpëÓ£UJ[İ\¿M"Âùœ]ñeT?
+­Œ ¬¬uËK#÷tĞš—ŠS=iï‚R#lîd\båßv6 ¸¿¬¬                                ¬ ­c† ˆ5	D÷32X¢×TJ&8OV.H&…ïœ.BÀQŒ¬ ®G:à©•ãL¤…· Fš¦¢½½„¥àa¥UöjÚ
+ˆ¬ ¯¬PC…?ÄC[¶Læ
+( #>™>—Õ%Ã>ä9ûïq:“¬ °%¸§~°­m;‹Jæ6)ÚNŒ¶y…¾ñZÎ·N€2üŞ¬ ±Ÿı<gÉóCTŞ\3×”ÅÓ£Ø†â}ôÍª¬ ²ŸÊBğfª\Íõ™ŸÆ5pœÖÅvçãö
+e¼tdJ.Ñ9¬²ØÚ‚MâC´'şª6,İöéö”‹9¬°ä8`¯%Œ¬²                                ¬ ³kPc¶ºª¦_s·›°òyÄ7'fdòJ,ı?<A¬ ´ZfuüZAïUØk¶¼İ…I÷ª’A™ò¡a¼Íá=Š_I¬ µê=íàçÜ«ŞœïôÀ!û©|şoê´ƒ‘†I^h±¬ ¶l˜Ö²­„?)JùÃsó\¦†ë4®e_#‡XÏ!ıA¬ ·Äê+"`"86ó¶¹ûhVw¿Ô_ÎJHbo’+ã¬ ¸w¯SşólØz­5$5õ.bP‡åiÚ­÷R'€¶¤¬ ¹Ú&‡? dÁĞ³»,öxCÃmá^åv/ï­ô C¬ ºƒ¾AôAÄOµwçÊõyòYlÈ8Dj¡³M+7©¬ »™“¬NÓÚm£r³y[ôlI,½™{v-¬æ‘¬ ¼}gÉ8¥ìš˜Bô5ª eÑaìúâ@6c  ŞJ ¬¼õÏ¿ØD²˜Æ:¸\_é^æ*HPVì¶,ïwˆì°ß¬¼çËÂsåPğéº:ä®kÄs––økØè»bb¾·eò¬¼                                ¬ ¾ùj&€ŠkP'ÂìÓó{ö²rŒ­çûá(8×j4ÈÅ¾¾§ğQ½ù»@¤U…«®`dÛG^&Ãxš®gÛË¾¾                                ¾ ¿eAÍxõ¾dîzÿ©"á¾²èW¢âë‚WtŠD°ËsN¾¿ùaic)L)Ylƒgœ¤\URÀ¿ÿ
+‰ØJø¬zãc¾¿                                ¾ À5Îòÿ¿sh`utl¦ğ«¶ª2&3Û|iòW¾ÀÖ5D;‚úĞƒõ•Ş8ç‰l'»c°uî0?†V¾e¦Oò¾À                                ¾ Á@¼ãS‹Øh| é„TºBfGÁ,+òÜŸ:é>ôl&î¾Áxª4 ûò8ÇX]·Bï?B+AãMy¡ÈŠ14i]¾Á                                ¾ Â ñëõ¨š^<?jƒ!L!]o >Ä§¼ö›©TG<¾Â°byfóI&Y<>‚÷Aš?d$•œPçÎ¨ n'¾Â                                ¾ Ãhob6ô¨9ÆzY°ˆB¡Ì(h¹â×…x$ß'R_½Í²¾ÃŞ®o˜Xê£˜i[\F`Ã0ºvÃÇ9
+MCn¿>¾Ã                                ¾ Ä„–Ú6ÕÒ>R÷ÌHø´¤‚ÃÄ™=•üÎº8º;)¾Ä|.P1}5³B Gå+¦fN/.\œ|ã¹ñÔú¿ãp~¾Ä                                ¾ ÅôI…Nˆß[Ğ0g¿–”3’7Tî6å˜E“
+ÇûÑĞë¾Å!Â ˆI|9ñ`¢PhÊÁFÈ–Õÿ25¾Å                                ¾ Æ—¢æq6~KéWà£ã,ºé$¨	J?Ä Šu»ººä0P¾Æğ—hˆ­=H®/%Á<~÷;]ÚÉ-ìı:&ærK4¾uö¾Æ                                ¾ Çå'	Ú¨>ŠQ @EšZæÔd‚º‹»Ru”¤ñì"úPÒ(¾ÇÖ¶··}Ü×62`+…]‚6˜
+ŠÜßY'‰'ùOfÕ­š¾Ç                                ¾ ÈárÅ'|)áK>oüÆ€¾“½¯Ì‚M•ÅöÀpë_›¾ÈM¯¼>VÄ'*>€)"Ã|¿µ€(å1t·ínÅ¼¾È                                ¾ ÉX#9Nu'¥×/põÒ¨?µ^yÖæ,)¹S,
+/¾ÉßªOô4ÜåÃà´<K½«%«ZHm³éc¶+¾É                                ¾ Êó+\Ğreµ,ÿÅ£“¬˜å·Rûg+b‰­|œsµwÅ¾Êã™J!Rú‚ùıDğÉØEÕÆ¥é¤åà–2J[‡”cğ¾Ê                                ¾ Ë`íŒ‹8¬˜ê•EŞµ¤]†
+6›\Ã‰í3Œ4x¾Ëg“ó½M²‘ñ}\t<×·é4ÍJdôŠß¯Ë:¾Ë                                ¾ Í³ Q‚hÆ—IÕĞ‡Æ{ìt¤§Dãfñº²2¬ü
+şÍÍãºÖ†ñåı±ñŞ% áß°â©¡óÌS#?Ü°†wËÍÍ                                Í Ï*,´˜|ê’ –“¹Ì{[
+6—®×§¡åb P!ÏÏwcF2ZÈx¹D]o8]-¼ÿäèÛ°ˆ
+] ÇˆK>ÏÏ                                Ï ĞÅÊìüwÜ£é‡ŸyŸ±Î³eaãùrb•3»õ˜ƒ¨ÏĞ«äwIÍ¿ã?êËLŸDÖø|t)2Å>ºMJÏĞ                                Ï Ñ!¢±¡a§]E‘¼NÕèñ~|DÃ«’Åòj¦;¹iÏÑç37g“³rŠKW—	èI¤ÚˆbLüSÚ<v&ÎÏÑ                                Ï Ó\™‚ÓzãŠQrlrÛù$ˆÓà]íªZåOÓÓÌ(Ğ® ş´^¾–“"GÆßÊ¾Y÷U#÷(Â—|,kÓÓ                                Ó Õ]HüæŠs!$&˜Ğ¸à´ƒ.&’éJ5Âeó	&ÕÕ.Â¼·gPz¹šÉëdÃ982'ŞÃ8qpØs^d{fî›‰ÕÕàY?µÄÊO\Eô¶GÆéÆëST=´ô,ÃÂk½ÕÕ                                ÕÖ*ˆÁéá6±Ëí=EÜCól@¥º¸Æ1Y–©ı)*¬ùÕ× Aô}’Ä”¸¢g¦Æ…ÙÈG4m¤½z;qìè—û·ÁÕ Ø«çJOiãC7fÜmÕ šéL\#Œ¥´û	Ómów­EÕÙû^{‚óÅUTz	e¿$Zh“4òQ>‘-OJšíÛ;\Õ Úº?ò)¤yŠİ®®š“uñ³¤™2şÄ
+ÂKW	}85ôÕÚ=ŸÓ•Ïj.,«üèşÿYì7šyBí^!Ù· ÕÚÖ™CQÖ“€3nï Õ°»v1·HÛÑÇ_¤«–P J+–ÕÚ                                Õ Û;9hÑPÇF¤ïÓÔT\ƒTè@…İWz&ƒM+"™ÕÛkã5)Dv4yŠ«Ë¶ì?UŠçÔ†¢—I2„ÕÛ}äéÄÓæ£*B‘d#~g©Û«»Ô…›Ğ@ñÿï–ÕÛ                                Õ Ü­Yi*ôì‰´m];Ù.n`0öz ¨[è­E kÕÜqkôm‡YLªÇù|)ïq´rbíÖÔ\*äR|ÕÜ                                Õ İ{`Éü%Eğ»:øÑôõHí/Öƒ=OFtf"Õ Şì†Œ:|ú¦êTœÃêßt6*®4å*ñü€ÕŞDéŒšiŠ¶IßWƒ©õk‰ó‹½OÉÍ™ÎğhY„˜HÕŞ                                Õ ßc›hXø)ºÔGÌ±Í)™t ¿ÕA½ö‘IUËü/‹·eÕ à$jnJ2´î‘È*Ùì²ÎúV±!ÇµvA¼dGç"r¨ÄvÕàyáaôæğaÍ»JÃi<“o2^ù†Ú¤4GNÕàË%I9|)5~ŒÙw6_‰rÀÿ#DW¹'ÄÕà                                Õ áû„IZ.:¯™ø½Œ}¤e+X³âoğib½tZ¡Õáñæ.2†b§î2ötçˆÿ€ˆ	•¶& ŠD#ŸMZÕá…ÜƒÜ€¿#yæó±¹„(Jnp2Ò$®öLıÕá                                Õâ&x:s¡x&kÓş¼qŒÈv!¼!V’‚Y„¦Ë¨	éÇÕã>±–Nf“°¤ã5-I? Eg‰?,JüÖ{·½o€<_âÕã™R¥ñû#)H÷¤LHå …Œhş]ñI	+L2N&ñkÕ äNa/àëŒˆ‘ÄFllıœä
+«»Æ‘H`İ†nšhÕä,.Ú†Rp÷T+XsàºİawbİGÁĞË]Õä                                Õ å¿ïÍÄ]ÌQiûRÄii	çÜ£*Dıi¢sÍS"pÕåAOÊO§Ì@áIÂ}œ¹4{ã{ç2üe>‡ÇlUéšá6Õå                                Õ æªh¿§i&[¢p]­!AøšwããÁè,}ôD(H9Ş.fÕæfİ€Àê·ŒwÒxËzJÒ uÀJ×u„Uo´ªÈæòÕæ¿$ˆÿÚ/Zé<‘cá¤V’ÀÁrZtÑş>—GgUÕæ                                ÕçÕ è>×ïn¤Í‚üõö[¶Ä¹<8½¿dŒp7öÅ >ÖıŒTÜÕè[&MıLÑ´T]±FU®9ÁƒQò#¢ÓÙHeuÕèr@Æ'ùŸšdÈ¥Ú™;}î¿&7a$”ß&RÎxxYÕè                                ÕéÕ êoÑ4r¿G`§–¦¿ø²7í§È_C£P2{ïmGoSÕêê97%¬OÜDX×·t˜òßRå·Åj¡™‰üØåP>Õêz¨€¸\ÌH±ômÀ;¿½_™ ¨*L+-ë™s¾Ò'jÕê                                ÕëÕ ìaø/Ì+hÒ*;Í'¾4†èäÁå÷QÂ/P²°)EÕìÎ±gî“(‘¡ûM5Ö¹ñœ°ïV­çŞsTÉú Ğ‰´9_ÕìNİú©›Ò û`Æ€²6‡÷Ë&vû*Îjñ36óÕì                                Õ í–tS¹÷†ŞØÓ³ig2¹ülãSJÛâ°ncYMèÕí÷‰° —Ì…«éã8µ/Ò1[Ô“œE™'ëÛ„wŸèÕíEæ…_ĞŞİb‡Ù4:ğ¨]˜èÙ/¥Ÿ¿M†‰õ@"†Õí                                Õ î(œ7Q‡2ér„F‰.¿de÷»Óm-…Ğ³‡±&Õîè¦íx[Ğ—ĞËÉ¥„~BéØ¯¦·Kms0İÄGcø8Õî                                Õ ïÇ3ëu³o¾ıëKH¾}g÷tG.‡ÂQ˜–9×J¤ÕïÍônÛH²ºìXZË^£ìq”U€xE±"nÔwÕï{—qY=°§ÍğW£Z¡ˆ˜Â¡]ãC,JÔgÔúÕï                                Õ ğw´ëNu¯w$ÁBª ñ{"­[µkF&15OÈØ÷KÕğ‘4,ñÉ3AŞ°çà†BH<MÎ‘é_ào¾šŒê*N>aÕğ                                Õñ­/}ğbä@„?ø,7<z°œ™k±ºYa‰½VªÇ]ÕñZß2n~I9ZX’G1%äóÒ9“.	…ZÄóèP«Õ ókÈà™ş6¶òÕŒ±Õ¨+ˆ(Ãæ¢ªJÆÊÃÊJC#óó‰ÇAŠ¤—¡Í…}êÓjİö¬qÓ»ÏØ{V»tşóó                                ó õÈêêün·Ìçe"Vûõ‚™|\–#U¤¥÷†Eñõõ­a‡ìÌy ë²ÿ¤V+@­Ü[.å¡ƒ(VXŒFõõ                                õ ÷ÒºÈİ¢-JôÈ©gN¡¯5·ë¸g/9íŸYÛÑ²÷÷ùa±f³\­Ù)ê6ìÇÖı «»}éßéöâ÷÷<\™¢€ıÕ‚,ì¯£»a7Šñ®Q)Ÿ+P§)yõê÷÷                                ÷ø˜i¼S^ÆA}µ1cäi$ˆ/Õ8v•3U6e¯‘±‘7-—÷ úhË&6¦p¤ö.ÒµëVÑƒÙ†oP{òõ œî5úúhâv#&)ƒ„¹åvr¾ª­$•aÓ÷¥T—¸úú¸ò	ÛhûÅ/©hxÖ«™¸ {­$îRèøj„úú                                úüé;X›ê,…@yéÚÈuf¢M©Pâ²XÓ*º½aO÷[½üü                                üı²ÒùëäŒ:3-w…§Ò´eeî‚íB˜™NVç¸üı                                üş—×];ÖÈiUõ¿Ç%ÊºP£°F‚¶bûN•k‡®üş                                ü ÿiu©¤+=k=Ä?ÑùT¿E$‘¯¸rC!î8ó8üÿ†<ä	ekC¬çGO§/ëE´cH0ÙğU¹xüÿÌ3|Ûx\Ò[bBM†òÜ^cË&_úJ„¨¾s7¯§üÿ                                ü=P	^O¬â¬S=Ø p"
+‹yràÅ¡d±8¶;ôÓ‚Tç=4»@Ä>Ng#OF$ø¥ øŠ% û·E4Õ.Ô=â‚“DQœƒlx\)H`EˆÅ¬6âI`»J éÿrëİ‡c„Ğ®P2,\}ùb…TsÚ†ôt‡ùM‹ºÈ¨(ñ˜/_„…Zá^J0ë©ú‰ÊOícà„D	ã.àÕX‹¶ò{YÍ†J„†¶h¯ ‚ ¨–Üú-«K¯JëtÚ×îp3Z‰'±ïb`„†^PH³	:ˆ§ÜxT»cï¾D<B´Ù»DşM/„ ˆé›¼.«ÔùbxºŒ¯……Z·?®EÓU5¼ÀÌ­7rˆˆ#Åû’1Í¦Çí*İÃH~|ë0Ù‰ÍtHÔÙÚVjòˆˆjkK¦ ¨²T%ğ-IÎd\ı™†óÆ‰+jÛ8™¼è)ˆˆ                                ˆ‰#Åû’1Í¦Çí*İÃH~|ë0Ù‰ÍtHÔÙÚVjòˆ‰¼³Ê1yÇU gáÇ±T”v)À‚rñ[FÊ OìOpØõ¾ˆŠ#Åû’1Í¦Çí*İÃH~|ë0Ù‰ÍtHÔÙÚVjòˆŠóéã€fñÑ¶¬Ñœqİ¾÷±œ g%Zjãëy*ˆ‹£*cõx^†ÛIöÍh¶?~Á~‚fæNf¶4\íÏ„ˆ‹§4D©­Dş¨ô»Á¢ÃÈK´¼aGşZD£‘|,ˆkˆ ŒœÀŒ™	6Å:KtôZhğ:#ÎUeiÌÏä[1ë÷.mˆŒMŒF¥»¼ğ×<<ÆqrØG—`g<“¡ ®YÑ#Á*ÚˆŒ                                ˆ ğ˜±ÎÌyF
+…*Â“~¹Ö2…5\]D‰~fQˆ »ï
+ÎÒÆ˜p/ÍJwÀî»bkô·\ŸØÿŒÇİT#ÅÈˆ $ÂÿDâ‹—¶±¥jÿâL{´cçj[¿zxù¥™}£ƒˆ ñ>”“Şø«ZG“´¥¼™îm…ı-,ÀG
+İêº‡‚qÉˆ‘zÌ}¾Ñ˜T§vÚÃ=†4	%ÇÖB…‰¥è°û•Ükˆ‘ç÷ÑI Ğ!©‚/H/ÃÛÕn ìÙZê§îm#s2dX Íˆ ’ÆÌnö2KyNš8ÊãìBv
+Xy$:Nûù@… Áˆ’#Åû’1Í¦Çí*İÃH~|ë0Ù‰ÍtHÔÙÚVjòˆ’ëÔ†Ìvz BÜ…eàJ1…$jaÅ
+çù-ˆ’                                ˆ ”œóüZÍFõ³qs‰A7hÉYÎqÆ €½PãÖ‡U9””Ld, y:7 ÿßùÉÄ´º+QîG¹¦¿‚™³İõ””                                ” –ë]·4Ãô’EMË&İqpu%fæxkÎ¥­{f•ÆCé,o–– 90»G5eA6cäR‘Ä|5N+åºÁ"±¨%(v?Ä– —k9Tm½Õö¯¢]²ŞK³;ÌaÔ,­¾ÿµîggl–—`òb[‚iµàQ÷`½šo¶©W}˜t<ì+pb´º”ª–—                                – ™T?ÚÄœFûkV77Şïg]ÎÈhÏÊÓwŒ"@z+
+™™)—ÃòºI8¸!ÅC™r¼5úI6v“>ŒêäŞ49N™™ßUİxŞûˆy,óçtF‰EPÏ,I†Õm­ihîãOÚ•™™                                ™ ›¢Óú®û“QÁ½<@õ’~àşZ¶f«ÖÕÌWùLî››s´ÃÖE¥2+¹R-tcÿíN±İÉv2©×d2ì ¯››                                ›¬Äd“ÇäÊôÓSÈ u¤àsX«½Æ¬ô"H’3.üÓ5Ã©î1µí³C|Š,^³„O¬&ƒÀ…ö ‚‰UeõIÊN4NDX(ÌPãS¯Üê]¤5°¢€ÈAl/ŞyÙˆvÖŸ¡Æ×aûÑPUü{Òé²–„                                 ŸÍáÍh5)Î°ÌÂ×««;D¦ÍÔŠÙ±8f
+XÉª)„dy  GÛQŞ¡¾R¡§W]£JZ"³ä“c·i]Ù´/Ûò¡U¦ô¿4-ƒr¢õ9vÓó&™±ã4¯¢”:ù]¡,<©†qv6¯GÍ2I«3ˆià¾m¤‚B6‚ÊD ¢Oä#ä7·Á>ßxšˆ¢2•wmkZ(Y-À@&‚¢éì.Oš9 Ecƒ*1QÄÇzü%8²i ‚reóîzğ£H ÌÏ%İrÉÀõwdö:¬DÈWµŞA¨fÀL£æ«€èåƒR~É”`"DÈÒîB #´SŠÓ—¼¤’ØUG`‘í÷eæ¬h­“k£&N2††TòÇY÷¤¤¥1Â)­Ãò;ä±ï‚„Ü?:°}ö=ÂS01 é¥§f’Ççî™Ï7¸<´DÔøÊà¾;íş¯ÚÕ×í»hŸ¥a Ğ*\C7@Nß'~óÌ‰tÚAù¨şjXçİÚ¦ §~DSğÎrâ¶ä ×)}—T>Šuu×Q*v…zİy§×‘êåÆûš¯c1‹¾äE3mrËæ}à%˜œ¼ĞÚÇ§[Wı¯%?Í°ö¸˜3ENÉzw²"êtAÃÓ¯
+Ã§                                ¨h±$©F³¡­"ì!R³o\çL·³¹¡Š‡'gp¨²ñO“íGTÆ§‹åvÛ«À^£l¾^¦+hØ¶=••ø©ëÂ7H³ÙÄ=1 C|À'GÎª/ÎğLu‡Õlì›V„:©/<»BS7™1”iÙ¿\OJÕ¸DˆMZ§–Øµd²äª«ŠS˜¹^17:Õ4:&	kRV“à<ª¾ù‚¹‚Õu«İHo”¬¿`aÌË7ˆ=ğIÉh=Ş·á¬rr¨kgg^ñ«                                ¬³îp¢r‘©ÿÂŠLÑdë>,®m!”‰Ñyñóï>ï³•[¬K!Ì™{¾Eó\ÅÂ¦‹èc#¶¶RÇšÉÃÛ=uyP:*ï­TÏÅùJù½‹|y3á;ÈûO¤şüÎû®!¾¶ËˆÑ­                                ®³îp¢r‘©ÿÂŠLÑdë>,®m!”‰Ñyñóï>ï³•[®Vı´Xï† #w/#ÄÇe_¡ÚúÈò÷4Ü…&WÚ°°ègG1OW–ª[4urzªI*s?mÆ'×ä…MWh±°°                                ° ²))y×êÕ*e77:÷GsãÒ:l‘
+ÃûùÏ³z)²²kİsd	ËÅñe=^KŸå8˜°3À#—ú4§-	:ï‹ûA‘²²                                ² ´îÔwé'sàÿ±’ıß“²r @´Y³‹)€*¾4V´´"œ©C»[(ˆÕ¾v×Ñ¢svLÀ%KÔæ5/7W´´                                ´ ¶›1^áÏ¾e™PzŠôÁºï…xÊ÷Ô§ú³º&kÌ¶¶ô­B»C\KğZÃ˜òµÒrh~°ZÛ !ÕÆ×o
+¶¶òä…©í: (©9§6
+¤,Q K—A9ZŒ–¶¶                                ¶ ¸¬'úù3/„âÈ¥‚üXĞ3[áÖ¹ÈR;Î¢úä Ru¸¸ã$r#44û[:3À«a'Á7ÉÿŒ°êEô{_ÙÁ'­¸¸wÀ»ÄîÈÆ‹ø5F-­ß î0"ÿ¬2©º°ÂYçTF¸¸                                ¸ºEÜî7‡ryˆùóóxÉòŠ‘^Š†tˆ…ÉFÌ²ººP•ÿí(]d—Ì—Pá çwi¶)Ê€İb#†Ãº»EÜî7‡ryˆùóóxÉòŠ‘^Š†tˆ…ÉFÌ²º»s&¾r¢†M:éQ"yäaìí¨O +³ª U¼¯İp÷º¼EÜî7‡ryˆùóóxÉòŠ‘^Š†tˆ…ÉFÌ²º¼S:ôiª­š·1}ÂĞÍö³ÿî'Œ¶‹°]ïùº¾ R0¹™ÃşG˜„<¸ê«
+×_\Ù‚rrÕ»3AÃ®¾¾•Ã¿(Öë¥tİŒ'´­â*¡ÂN3ñ?ûah¡rÛY¾¿ R0¹™ÃşG˜„<¸ê«
+×_\Ù‚rrÕ»3AÃ®¾¿ 
+g‡ş™·ğ[:Y0ßœ£¤qgAí†’üïyNMMÃ¾Á,c’ù.g"/;w ¨hC¼“UÕf÷½_bÿ/ÿ‡!ÁÁXº©æ}¡R|zÉfÈ´ã/©Åt‡"ªÓ“„e`¹ãÁ
+Âİ¼¼ XĞˆci8+ºQ¶%OıÌnÕNßÅş¹(ç
+Âİ¼¼ XĞˆci8+ºQ¶%OıÌnÕNßÅş¹(ç
+Âİ¼¼ XĞˆci8+ºQ¶%OıÌnÕNßÅş¹(ç*
+Âİ¼¼ XĞˆci8+ºQ¶%OıÌnÕNßÅş¹(ç.
+Âİ¼¼ XĞˆci8+ºQ¶%OıÌnÕNßÅş¹(ç/
+Âİ¼¼ XĞˆci8+ºQ¶%OıÌnÕNßÅş¹(çz
+Âİ¼¼ XĞˆci8+ºQ¶%OıÌnÕNßÅş¹(ç€
+Âİ¼¼ XĞˆci8+ºQ¶%OıÌnÕNßÅş¹(ç“
+Âİ¼¼ XĞˆci8+ºQ¶%OıÌnÕNßÅş¹(ç˜
+Âİ¼¼ XĞˆci8+ºQ¶%OıÌnÕNßÅş¹(ç®
+Âİ¼¼ XĞˆci8+ºQ¶%OıÌnÕNßÅş¹(çÊ
+Âİ¼¼ XĞˆci8+ºQ¶%OıÌnÕNßÅş¹(çÏ
+Âİ¼¼ XĞˆci8+ºQ¶%OıÌnÕNßÅş¹(çÑ
+Âİ¼¼ XĞˆci8+ºQ¶%OıÌnÕNßÅş¹(çê
+Âİ¼¼ XĞˆci8+ºQ¶%OıÌnÕNßÅş¹(çí
+Âİ¼¼ XĞˆci8+ºQ¶%OıÌnÕNßÅş¹(ç”
+Âİ¼¼ XĞˆci8+ºQ¶%OıÌnÕNßÅş¹(ç
+Âé÷ªĞ"¡ŠXX“•ÒôÈĞº¹ËÉƒå Zg§]V°¦˜¬
+Âİ¼¼ XĞˆci8+ºQ¶%OıÌnÕNßÅş¹(ç¾
+Âİ¼¼ XĞˆci8+ºQ¶%OıÌnÕNßÅş¹(çÍ
+Âİ¼¼ XĞˆci8+ºQ¶%OıÌnÕNßÅş¹(çÓ
+Âİ¼¼ XĞˆci8+ºQ¶%OıÌnÕNßÅş¹(çÕ
+Âİ¼¼ XĞˆci8+ºQ¶%OıÌnÕNßÅş¹(çó
+Âİ¼¼ XĞˆci8+ºQ¶%OıÌnÕNßÅş¹(ç÷
+Âé÷ªĞ"¡ŠXX“•ÒôÈĞº¹ËÉƒå Zg§]V°¦˜ú
+Âİ¼¼ XĞˆci8+ºQ¶%OıÌnÕNßÅş¹(çü
+Âİ¼¼ XĞˆci8+ºQ¶%OıÌnÕNßÅş¹(ç–
+Âİ¼¼ XĞˆci8+ºQ¶%OıÌnÕNßÅş¹(ç™
+Âİ¼¼ XĞˆci8+ºQ¶%OıÌnÕNßÅş¹(ç
+Âİ¼¼ XĞˆci8+ºQ¶%OıÌnÕNßÅş¹(ç²
+Âİ¼¼ XĞˆci8+ºQ¶%OıÌnÕNßÅş¹(ç´
+Âİ¼¼ XĞˆci8+ºQ¶%OıÌnÕNßÅş¹(ç¶
+Âİ¼¼ XĞˆci8+ºQ¶%OıÌnÕNßÅş¹(ç¸
+Ã¦DëÁ]Ûs2ù‹½Ë7)ØmÙ
+·'£(r5
+=Ñ
+Ä|d;‘jQ9e÷ûHå[ªT,ù&hA™çT(}zINÊ®í
+ÅÁœwÙÉHéDó#æ C<TRR{G–+p½•¿ø
+Æİ®KÜbËVI}\ô-;ÕÿéV4Jn.n6n³7ãç
+Çv
+–úèºš¦#i_Ğ°ÆÒ&7º:u¨8%‘\/xQø
+È:¾€§Îä¡’Àú‚Qd-KÙc:İa©®I(~n[È]²í
+É‡{úä+ùí²ˆƒdĞ-Ã5…x­5ì*”Ø]ÿšø
+ÊH*)äíb;ú{"=™î İıQR1Êue——gOşøWYğo
+Ëºq^ä1Ê½§›¥2ñÒ2ãSÁ:añ·“‰:Â¹l‘Ş¬
+Ì0zX™ù›¢æObœ1õk•}Ó™¸> H)ö2‘+¸ˆ
+ÍÁEL%ŠdıuocGü<U3kc€´xkg
+)-øzò
+Î‘Ò`f
+ß¬ïE”BK'KŒMá|Š]Ù\`'úõ4«y_
+ÏY'Úæ'² ;‘¬¶†øpÂå›0Šˆ/²İ„</_‘Ü?Ÿ¬
+ĞÁi¿Ü¼}ÔáRvçŠê ²ôüa8Lœ«3dÃ9ù®
+Ñ‘,#6ï—’î'wíJCğ1Ø(Ñüç[šYÿ»_
+ÒİU!­
+Gş\Œ•G€ÌÇt*õÉœËÔ¿`iÚXõßIˆ
+Ó°\È&µVø+FÓNµ¢±Éˆ™Kç_¿Êe]ÎçŒµÜ£”€
+Ô|İ°NlÄ3,°KÆl.=d‚çaÔÆZ‚Ùâ´îÓ*
+ÕÄØø±s7éù	£6oüÊúvşñ|Lµ?“C
+ÖG¹i=ú’– Ü±G€wR˜ÚDÙ=TÉ@¯àC
+×ä,>"ü
+—·&¥Ò!œŞ™tEDolÙĞ¯ˆ¿¿Á
+Ørr5M`Í@úçZı>:³“üsìšWÆ±%&ºé"Õ
+Ù‹F*B˜A*hOÛké:€cxû¹ßÁ×·æ8¾ƒòr!.
+ÚND]y„W02'7E][ªfgİ¹9"İoè÷©­6
+Û jt…pøåÏ§²!Ç­—›UèI'&Àf-?Z¡í
+ÜÆJèNxƒõóüV¹lá°´ ù4¢û{€=¶¡§è
+İvjSµÊËì*›‡Ş+g‡ĞæŞÚ4æÒÇ	êyÔ÷ñ
+Ş¡»g†_Ø¯4ã±äBœ{So$ÔÓ;ÿÙìàáˆ
+ß¤D Pßüc•rif¶‰®´ÁÈ<ÿ©OíÕ Õz/
+à% ƒFi¥&Ã3sÁ ÍÍW±NœÎ>w>3¹¦ëÍPœ”
+áig˜Y¢ŒÁ<§ïbOs/g€µõ’ñğA;#ÒnÅq›
+âãè#"£^[£îfúlôKô…ı™S™£"hª£ß«ïôfC
+ã?s‚ÄjìÅHü‹ş-!‚^+·ƒ+z®G¨§ü
+äâr¡BÄË2èaë!ŞÁ¯H9÷s19Qs/šôˆ.…Õ
+å5ß%×k„hDduœfYÛ®Á¬Ö&¢‡‡ µ¡SÒşÕ
+æ¦<.•Ñ-¬J1^t(¦ã	6*D…ß¡ßÆ)xiäÑ
+ç*œ‚Ùò^ã?I|†ü©€áÍì¯ÿ>Ãïæ-Ï*º^í
+è+p¶U3€ÿ¼ËÛ´ä¶Òuæ++ıŸùŒÙ5d3Õ
+éyÅøõBAÜD¾n¿³X©û¬ûî$oz›ó)³å
+ø
+ê™zø‚+Xg(ü½o‚ÉhÃ"¹<å†ÿl018‡æJÑ
+ëŞê,²W¥ôçĞ=¾OFËÓ(=.qÙ¹1€©ÿVS€
+ì}7•éqv´G¿)ê3h\65Gêv_A-Ğ·c5Zø˜
+íÁZQ©!oş‚ª¤YµyĞšd‚ìåR>¢š$/ÖÌ7¸ï‰Ñ
+îŠS,Ou"ºÃ{ÜPÿ?¸Ş %„ò˜yb@š?ÀW"†C
+ïïié_rCı‘<øb`O+™j¿f_±°„
+£¹Õ
+ğ;ğœg6˜ñ‡K#Ñì¦Ë{/¨M¼«€3”k]İÖş•š
+ñ¾Øxä¼Lº<úñ”Œ=\w„>$üŒîDô÷Cc«Yã!Ë¾
+òã2QØSoFŞ=ÙMªFÁ¯±îú‚'
+A<©<¨±²
+óŒ¹ŸØb¼«\ÆQ5Dâò.›ø¯%SbrÓ¹J×ïy îø
+óîÕ©]¡ç~(Œß˜iGŠ°S×	&Ç›2Ä—ô£ö
+ôb ‹²êMä¾ZÄ7LbÑ±5h@ÂJØ6áú\;®‡
+õò1õç‰l‹C6„´ürÄ)js‚Í1ãúÍ8Î)‹††¸
+ö:Yß÷1`nÖÉşØM‰ÏÂÙ….(Ô&d^;6`ïÔ³o
+÷" &ú2 •9:ÓªU×7ê‘†mùkÓAÍKî²ÿ_ëñ
+øsö(è‡›M8ÒJ,qÕÓGì2,1ÌDW¸P†‰ğTkø
+ù?gSÁÇHÇ=d]E’	t {"±Ù?İ)ÚÑ
+úÜ(êv#hişXÇ®‡®İV€ç]\yfn—.Õ
+û                                ø
+û                                
+üiçñ<òyôÎ)7feŸ¥æK-ªÜ[ÄXÌŸÄ”
+ı#‚í¤Òj¡Z‚H|ã‚„Ç½‚²[@Wtõô¨´
+Ôz
+şŞÂ#è‘ìaú—ÚijÑã)õØóÊÒIc¼…A
+¾
+ÿz‰…[ —VPt]~±n
+eFh$´¦³º"Ô¾
+€[O²6şE´De¿›¼‰fæã»²UåXÄP"+›Ñ€
+ı±÷ü÷MytÂ8hS[Í1£mìT³¥ù>8Œ g›ê
+‚ïºuÚ¬} ½,mæm¨¡éX“¬Lß«—,õø£~Ü·3
+ƒÒ(wÖs#5Y÷iœƒ½x:[lÍNàYg£Ÿ­3}mZ¾
+„ú—>‹€îiè5­\YÄè¬ù.û„ÀIE¹º²Ş¤³¾
+…²0Öpª³ûékò«4wÖŸ¸ºá>‚ÍìçmÙ*0.d¾
+†                                ø
+†                                
+‡á©|éHKùÄÑGMp^×TïOÉA¿š|KÙÏßÍsÑ
+ˆ®Xşè%—F¯c+1ÑµAÎìÙº&©šıcAÔÁÊˆèø
+‰                                ø
+‰                                
+Š­Í…6¥×ÍÄJ“šì‰¤Xg“TúÚ—-¥‰´í
+‹.e8Éô†HeüMØQ€t„b´ár°'?™î;ÈÔÉí
+Œğ4ÃX„o«„VEêÍf8â>¦"	Gıé˜€1¨Í
+Hñx2>Æ§p>ú*Oõ±çU5öİÏãÍu;/­–Ï
+éTR¸òcD'"îS#:½35îÛ¢R’îj3ˆ	«,l¾
+R5U”ú¢ö„zutIÍôšêNêñy‹•òßÑe‡¼|º¾
+ò<õ1¡ıØ("I
+Ó¨™¥8“¼4>C…B èWçü_
+‘Úín¢00îq*7æ0nYW	
+™)U]`0ÏÉ1
+’5 P9«[e;8?`‹‹G)#,ù83Zåìc»üj­>ø
+“8"H“‘>à‡«á˜ŒíWŞ‘÷¡• áO»õ¼Õ
+”IŞJô¯b¡^nÍå´¥³“¡õ˜“8ÊVdÍÜí
+”nş -îWÓùCiÇ/ŞYá'*©y»¥–SüšËoLä
+•€/Õ¥±~~LQÓ…ôıÁZŒÖ3¡k%QÅSXdÖƒ¤Ñ
+–—ß™QøòƒáüÍÁ*ÉÓ]ê–áşÊ–Ä’EÚ‹ö˜*ëDÑ
+—                                ø
+—                                
+˜OÿÂ'Â‹lã“ÚLIg¶äÓ.ˆi÷1:w˜¦€
+™ó„‘ºVI˜Ë-éWÿ’â˜ºÿe¡¤;ÊU‡+ıÖèÊ°í
+šI†ûn½we(Ê.ƒ£c9¬Åœİ×©wÔˆDıûf¾
+›Ğä·ÀšBu‚ñÔ¼İ¯åÙ´–¡¤kØG23A¸Ï
+œ¯ØK¸¤9ŸŞnï˜á8à[i9¤Šsµ÷)&ªCê
+û‡¦LS™ĞÌõi/d¨±‚9—<é2Q'öÇ’8Õ
+ŠË•(p“8_œ}B¶è¤næ§ïCÛvi>eõâ®­Ô™
+Ÿ‘å„&—f??‰B>¬RïÏ\ÄåZZ,Õ“€=Pş+Í
+ =¾µ´‰3(rîõ5¸*XL½·\¿oIÌqÎò[&½h²Ê
+¡×7 H|ÀÊncPÔCÀ\vQËc×'ö­0sã*ÑÊ
+¢Àd°O‘|ÅÌ@'øÑGlFÅÚÎ¬<‰¶Zè}öLõ
+£S!nÈg@û–1úL;T¿Ö2ûæøº‹ø1ã'Nü
+¤Õ(2+6®If¬u±9Br6¶€!°bK…0FÏ
+¥‹^pèg¯"?3  Ö&c^³`ÂORıµ9üräŒç"
+¦ôÕök³» _’,<ÿğy İ1eëüoMNùÉ¼JÕ
+§cæ{]îFØ¾‰#§äÈÈ?)™mêqÍ°WÛ2Œ…ìÚÕ
+¨l§*ïYø°§Û6!¡?eŠ,Ï–˜¼]$£Ëeüƒ“
+©¢_µB×wô•—jC¡”ƒCŠ· ıß
+K¯+‚¼:E2Õ
+ªnÎÜ>ŒØ—‚U:'ÑN}¨'p¯<g¾ÔšzA»£Ñ
+«²’ny\€1âyØ¶éñ…¡Mİ‚+İµ³ÇSÏ
+¬„vàÜ!çlO¨{ı2—ï(õX±ÌkGm¸s¯ ö
+­•PVµÀ’	Ÿ»mÄymDx1›J,}²¼ŞW k³Dú_
+®W¾Ã™1©yH
+Å÷kõz§ûĞ¾À6ÿ¨E[ó²À ÃØ¾
+¯ŒöT ¯ccÓ²ş»˜z¼ÿD¤¡©íÒ¤w]dG±Õ
+°¸¡ñU«Zß!ê}ì.ït‰ÒY0^¯Õ#
+Œ?o¶
+±ºctOìf¦Æàs‡u[¡gå4?w­ıNìà—‡KÒĞ¦0´
+²f–øùÍ,ÜÚ"Azé$‘Wñ‚À|‹°ÉÇÔ±Ck3ØÑ
+³uz³.)­–R¡™ÎYÑÇ”­ÿ~8Í«JÂg:Àø
+´%«8l*]Ï33&åJâ´{¾A…¶œ$ªîL¸ğø
+µ                                ø
+µ                                
+¶çz‰›xé½Yí7¹ÁßD‚×C€$>cŞ,ëD+U“
+·)¬ÛpuSGE÷ø‡—úÏ"–K‹´lŸœ•rƒ¨N#r3
+¸eƒ1`>°11×M)Ø[1Ô1äIyòf/kÉºo½·í¾
+¹aíŒC{¦å˜µ?ªÆî-Ôà³Ì‘Ä—Rì"M€ü
+º,wË‰ÂÅTÏËU\«ŒœRKÈÃÆó±ÈûX)H¤É–
+» ®ÊÉ˜§0Fb|ô‘Ïéš;®%#‚Ú±‘mÂ—ÜÏú
+¼G®½}Ó¬K-†!İz5Ò
+ã…@ù´À’¦KH8Igˆáø
+½Œoèß‘’•Ü±Æ<Ip˜æ„ÛIç¯nÿõ'îÕ
+¾                                ø
+¾                                
+¿òd64rAk´İĞßšf~Í8R]UíS©1Æ	ÇT€
+Àa¬š–ä]íŠ…œm½’gøïxéÜ=U0¸ÉUÄ[IPÕ
+Á3QE±ET?MÍ÷Š¸¼DåÖËß®
+Ëİ*[:›‹W¾
+ÂŸ*ôœ!SñˆmêSŞÚşÉ­ƒZ3	Õ–}dÚ%È¶ªƒ¬
+ÃÀ^g…¾ÃÙÏT;’ÍŞ@’æq©ÜÇ¿âmƒÜ(”
+Ä3«-[ıKTNœësÿ–—­ºœœæE8N\5¤g'F×¾¾
+Åê~b¾rÓIB”_:ôÃ‡}¦ÓB£•Î8ş·¾
+Æq©d£F6F&ÒfnR¶ã;¢œ¿pZ‚lÑ
+ÇµrOxÜİĞ«²û:g«ÅTi“œßØe•Â\@@
+Ó
+È)ß8ênêd¥z™ËœG N†d—Üî@i¬İ}.ü
+É0Ûéú&X¦%š	&`/NXø¼<öc8çD'/VÕ
+Ê‹º¢»–Tî˜6@Å>ãóÃÁ‚z½	C°XuÒ“Àó
+ËÆ8 ¥Äw/bFµÜÇ'Õz»HhŞh±aLX­j€
+Ì8ÑÊËÇW*–_/éD£Òá,mÖÃÓV8<!ŒÃï.Vè€
+Í                                ø
+Í                                
+Ît\XLWH`ü†ì»kÖeMqDó­Å³4n¹Õ
+ÏuÎO,2ê	Eìú#ñÛÉ„ºU%?—\$˜V‰F3Õ
+Ğ                                ø
+Ğ                                
+Ñ–üsĞx>ù¯İ®A%€öé|‹…ÕXª´7'0f–Á¥øø
+Ò;âä5ˆpRj·Ù$~Ô¹ÉV
+ˆ?}J8ıåèv®³˜
+ÓJ Miæ&UŠ¦Øá+À]øÙ…¢÷cÂ•©:˜
+Ô¡ô­ ¢‰‰xh;$ÖMN°†[È-üŸ?²‰‡Èª¸¶H˜
+ÕŸúÒ•¯›UgòûAa[zÀâ¨SLFEîşWÊ›.œİ
+Ö=WêFƒèNş q	­5ÒÓÂ°Pş¿ÖsÚ°Ä¯ññÒ”˜
+×ÿ8fŞ7¥Àô—èJ•‡<¹d½,ì?QAlĞCÒ˜
+ØÃ3ûBîB®#›5Îõ­Djè¾¹êpPgƒ£é4€ëÑ
+Ù,A!e/´Ô6úÚIœ0åEº/ôÑÎê[m%Ú¡ëÑ
+ÚŒİÈÔN“ ‚(GÑMóéÕa–_ªœ± ˜ÁäÑ
+Û7¡<4ÛšÃÏÉIkX%‹İxz°AÄ‘ÉxLU{¬2´>
+Ü—+V<VcvŠM×ZË%³‰óÍD…‚¨;(]
+x
+È?.”
+İ?Dè7Ê$g{î'!¾ ÈŠöKÂş‹óÒœ\SÄu®ø
+Ş                                ø
+Ş                                
+ßİ´W÷Øô4Ö
+"ÒÄ"nò³o;“‹Á©Ïœø®L3Aø
+àº òÃ3‘×—š¯í‘´”«"&*Î'§?_÷
+áDR<ä±…\…ÀÁ€Ê”gPşÖå¬aÖMCâ-[ó
+â`£àó…tã¯ñªGéŸ_mW~îHkjz«ñ
+ãøBá{a¶BâĞó(Ÿ³F›‚Uƒ§s#-
+Ù€
+ä’W©†7=L9½‹—ùQF4€øø4•O€÷vNàô‰
+åµ`=µÓèS.1Q<ªÉ^0A£Ô…Ù,=ç½µùĞuÀt
+æèª/¸5Íç9¬µ°pmªàï åBê':#0;$³ò€
+çk9±ö¾ÁFƒ&çõ Ïë'ta°9KîÌı)Í(Í?¾é—
+K ,ÇAl­rë8:äûwt‘J¯Üš&ùîšéëç¯ oÔÓéâ°‡ª°“uyÁÍæIh#?`êòúnX(ëì­ÚåG¢Z:;&ë?g›¹´ŠèT¨Kí”,ëmî¤)éì’~Me•‚Pê‡44ÀyÉZ„;5é“ rO£N0_éî5¹ ù¬RÀdqölî!oÏ·ïs VÑF«nÙĞ*HÕîî                                îïNü§FŸc§à?ü5bª§†~©vC ïÎû®ÎĞfîïtGDßpà¨®Wi¡4Aó=©ò‘”¼‹àjŞÊ’<Mî ò–—‘ôÎ~	Ù[úâ`z_xnÕu‹f†ş¤(•=·_›òòA‚c,†ã&„ôàr	¿éÅğ$öl×ti¾ı¯¶"òò                                ò ólšÅE[)Üº¬†—€ÙÆ©#N÷Ô!´Ñ^b½J)aLò ôU“ù–H+° ØÑ/ßiÍ“ÙUÖ"`¢v7Joqÿ†)!òö¤;LÅS*#”~¯~Öú»Mu1$f¹¬õë÷ö ÷ïãá4¢nÌ–ÂT’s¾qï)u¤+ÁŞA&û;´ÂWöø*åUĞbã*]¤ÚˆŞ¹ásº„Û®Ş<úüÜ¤ªöøÏŒ¿€Ì§Î>Iõ¢F€1ä®<Ğ1gà~4Š¢öùÂÒü#Ì#ŞÎö±$
+‰óZQ¡Ç‰.âÅõ¼U»|"öù                                ö ú|éö4üŒÜ÷¯üYİv„œµÖÍˆÓHô.Œ]/uÊ€ö üè'ûš8ïŠ3"I×? ïíÚ€DÂ"{m»:4?ÛÌüü.ßÁö¢>Ã:¶´kqZÊŸ™‹ë„½³;ßÊ¿S9±9ØÕüü                                ü ı®ÓòÜ–³Æ©Œø3ü	AôuîaÅyŞäĞX³á<}ü ş0²ÇÊ:‰Ï°OJG¶·¥µ½HC:5˜Õ·û““×ü €ç–÷\Ê§“=>ËÖ¥˜õ_SKáyk}JóBé&»1
+€€7qÛxİzQ“µáÄ0îú¼RwÆ0ØèJuÄDV· ·€€Ğl»–Fİb¢¥r–¦“òÓnIm:£ÑšÿŞ®íâ€€                                € ™³ğàZş<zi [A/Hù«W?Aœ·(çÌ¶K
+&W¦€ŸÓPh¬·ai·o	vGDwá·a&ñoÒ;dG$2¤:€                                € ‚àyÒªmƒSÚøëkyÆã¸wªÃ4+¹¹MÅµ,©€‚¡Üñ¥•ÅÙ†e}åc`™Ü²äœšo™¸¡
+›€‚                                € ƒƒ‘èëÛãe±³	´4#>ùAŸp3E\
+¡÷=³eã€ƒ
+Í9ŞQé)‡¯©F‹„5ı²”#?‘G¨AÎZ÷ç €ƒ                                € „:—’cqâî-De¸l‘—&´©¨WÄª°ÉDˆ½Ç‹€„˜Fºá?Ïí£$#\×mÙ#îöÊ8r³»d­”ğ3]uÁ€„·àuVØ@Néê1Çœ0éj]Æ8Ä 'İ÷"îCû€„                                €
