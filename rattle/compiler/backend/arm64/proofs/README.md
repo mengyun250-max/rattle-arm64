@@ -204,6 +204,26 @@ python3 tests/arm64_elf/machine.py --case control --symbol arm64_debit::debit \
     --elf "$out/debit-test/debit" --checked-mir "$out/debit-test/debit.mir" --negative
 ```
 
+### 双层循环的全输入结论
+
+`--case debit` 在同一份文件上另验一个无须假设源函数正常返回的定理。
+[SourceRank](semantics/src/SourceRank.antt) 允许一次迭代本身包含有内部步骤的计算。
+[Debit](../../../../tests/arm64_elf/control/Debit.antt) 分别对剩余扣款单位和剩余轮数归纳，
+证明初始余额 x、轮数 y 和每轮扣款 z 任取 u64 时，原版函数恰好在
+`y × (z + 1)` 次重启后返回 `max(x − y × z, 0)`。这里的乘法在自然数上计算。
+[Total](../../../../tests/arm64_elf/control/Total.antt.in) 中的 `matches` 核对完整 MIR，
+`computed` 将这一等式交给通用检查器，`unconditionally` 为每组参数构造满足栈及寄存器约定的入口，
+推出 ARM64 在有限步内返回相同值。该结论没有机器执行步数上限。
+
+用上面脚本生成的文件可以单独复查。负例将余额更新的 `SUBS #1` 改为 `SUBS #0`，
+并独立篡改 MIR 中对应的常数。后者必须同时破坏 `place` 和 `matches`。
+整程序的进程定理只针对 `main` 调用 `debit(5, 2, 3)` 的具体执行。
+
+```sh
+python3 tests/arm64_elf/machine.py --case debit --elf "$out/debit-test/debit" \
+    --checked-mir "$out/debit-test/debit.mir" --negative
+```
+
 ## 带度量的循环
 
 [Iteration](semantics/src/Iteration.antt) 展开原版 `run_statement` 中的 `iterate`。

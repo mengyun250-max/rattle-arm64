@@ -1,0 +1,56 @@
+-- SPDX-License-Identifier: Apache-2.0
+pub mod Debit
+use A64Candidate.Debit as D
+from Prim.Native.Nat use zero, suc, ◌<◌
+from std.Path use sym, subst
+from std.Option use some-injective
+from A64.Word use W
+from A64Semantics.Entry use Supplied
+from A64Semantics.OneAt use wide
+@CONTROL@
+
+-- Check the totality lemma for the very same MIR function that the
+-- automatic proof related to the ELF. No ARM layout occurs in Debit.
+pub matches : fn ≡ D.model
+unfolding @GRAMMAR@
+matches = refl
+
+abbrev initial : State → ℕ → ℕ → ℕ → State
+initial before x y z = record before {
+    pc = @PC@; sp = 0x40000;
+    r = λ i. cond (eqb i 0) x (cond (eqb i 1) y (cond (eqb i 2) z
+        (cond (eqb i 27) 0x30000 (before.r i))));
+}
+
+pub start : (before : State) (x y z : ℕ) → Stack fn m (initial before x y z) 0x3fff0
+start before x y z = rw matches (refl, omega, omega, omega, omega, omega, omega)
+
+pub supplied : (before : State) (x y z : ℕ) → x < W → y < W → z < W →
+    Supplied (initial before x y z).r wide (D.args x y z)
+supplied before x y z a b c zero v e = (omega, a, sym (some-injective _ _ e))
+supplied before x y z a b c (suc zero) v e = (omega, b, sym (some-injective _ _ e))
+supplied before x y z a b c (suc (suc zero)) v e = (omega, c, sym (some-injective _ _ e))
+supplied before x y z a b c (suc (suc (suc i))) v e = grind_qf
+
+pub computed : (ctx : Context) (s : State) (fp x y z : ℕ) →
+    s.pc ≡ @PC@ → Stack fn m s fp → Arguments ctx fn (D.args x y z) s →
+    x < W → y < W → z < W →
+    let t = D.answer x y z in
+    ReturnsAfter (D.delay y z) ctx fn (D.args x y z) (integer true t) t m s
+computed ctx s fp x y z pc stack given a b c =
+    let t = D.answer x y z in
+    let v = integer true t in
+    let d = D.delay y z in
+    let h = all_inputs ctx s (D.args x y z) fp d v pc stack given
+        (rw matches (D.total ctx x y z a b c)) in
+    let bits : t ≡ h.0 = grind_qf h.1 in
+    subst (λ o. ReturnsAfter d ctx fn (D.args x y z) v o m s) (sym bits) h.2
+
+pub unconditionally : (ctx : Context) (before : State) (x y z : ℕ) →
+    x < W → y < W → z < W →
+    let t = D.answer x y z in
+    ReturnsAfter (D.delay y z) ctx fn (D.args x y z) (integer true t) t m (initial before x y z)
+unconditionally ctx before x y z a b c =
+    let input : Arguments ctx fn (D.args x y z) (initial before x y z) =
+        rw matches (refl, D.given ctx x y z a b c, supplied before x y z a b c) in
+    computed ctx (initial before x y z) 0x3fff0 x y z refl (start before x y z) input a b c

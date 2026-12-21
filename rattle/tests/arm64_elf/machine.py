@@ -514,6 +514,9 @@ SCALARS = {
     "loop": Scalar("arm64_drain::drain", 128, 0xc100, 108, "drain",
                    "for every u64 x: MIR takes x internal restarts, MIR and ARM64 both return 0",
                    (20, 1 << 10, "elf_sub_0"), (85, 1, "mir_sub_0")),
+    "debit": Scalar("arm64_debit::debit", 268, 0xc190, 235, "selector",
+                    "for every u64 triple, returns max(x - y*z, 0) after y*(z+1) MIR restarts",
+                    (46, 1 << 10, "elf_balance_sub_0"), (164, 1, "mir_balance_sub_0")),
     "distance": Scalar("arm64_gap::gap", 144, 0xc110, 84, "gap",
                        "for every u64 pair, verdict MIR = machine result = abs(x - y)",
                        (24, 1 << 30, "elf_add_register"), (62, 1, "mir_wrong_left")),
@@ -570,10 +573,18 @@ def verify_integer(name, elf_path, mir_path, work, report, negative, symbol=None
     src.mkdir()
     template = (Path(__file__).parent / folder / "Instance.antt.in").read_text(encoding="utf-8")
 
-    if not spec:
-        template = template.replace("@CHECKER@", AUTOMATIC[name])
-        proof = (Path(__file__).parent / name / "Result.antt.in").read_text(encoding="utf-8")
+    if folder == "selector":
+        base = Path(__file__).parent
+        mode = "control" if name == "debit" else name
+        template = template.replace("@CHECKER@", AUTOMATIC[mode])
+        proof = (base / mode / "Result.antt.in").read_text(encoding="utf-8")
         template = proof.replace("@INSTANCE@", template)
+        if name == "debit":
+            shutil.copyfile(base / "control/Debit.antt", src / "Debit.antt")
+            total = (base / "control/Total.antt.in").read_text(encoding="utf-8")
+            template = total.replace("@CONTROL@", template)
+        grammar = (base / "selector/Grammar.antt.in").read_text(encoding="utf-8").strip()
+        template = template.replace("@GRAMMAR@", grammar)
 
     def bind(code, body):
         expression = "0"
@@ -592,7 +603,11 @@ def verify_integer(name, elf_path, mir_path, work, report, negative, symbol=None
         needed.add("dichotomy_at_entry")
     if name in ("branches", "distance"):
         needed.update({"ready", "computed", "unconditionally"})
-    result = check_tree(src, {"A64Candidate": needed}, ("nat", "char", "string"))
+    required = {"A64Candidate": needed}
+    if name == "debit":
+        needed.update({"matches", "computed", "unconditionally", "observe_at_entry"})
+        required["A64Candidate.Debit"] = {"total", "one_round", "spend_round", "spend_one"}
+    result = check_tree(src, required, ("nat", "char", "string"))
     result["instance"] = {"symbol": label, "id": ident, "address": start, "words": data,
                           "elf_sha256": hashlib.sha256(elf).hexdigest(),
                           "mir_sha256": hashlib.sha256(mir).hexdigest()}
@@ -611,11 +626,13 @@ def verify_integer(name, elf_path, mir_path, work, report, negative, symbol=None
             modified.append(0)
         bind(data, modified)
         source = expect_mismatch(src, "A64Candidate")
-        source_check = "place" if name in ("branches", "distance") else "exact"
+        source_check = "place" if name in ("branches", "distance", "debit") else "exact"
         if "place" not in bad or source_check not in source:
             raise ValueError(f"unexpected rejection in scalar function proof: {bad} {source}")
         result["negative"] = {word_label: bad, byte_label: source}
-        if name == "control":
+        if name == "debit" and "matches" not in source:
+            raise ValueError("the changed MIR still matched the totality proof")
+        if name in ("control", "debit"):
             # B with a negative imm26. Redirect every back edge in turn
             # by one instruction, leaving the other edges untouched.
             for index, word in enumerate(data):
@@ -680,6 +697,8 @@ SEMANTICS_REQUIRED = {
     "A64Semantics.ForkCase": {"next_arm", "route"},
     "A64Semantics.PlanCase": {"classify"},
     "A64Semantics.Abort": {"before_return", "at_return"},
+    "A64Semantics.SourceRank": {"loop", "total"},
+    "A64Semantics.CounterStep": {"subtract", "split", "stop", "continue"},
     "A64Semantics.Delay": {"raised", "follow", "excludes", "unique"},
     "A64Semantics.Observe": {"straight", "compose", "jump"},
     "A64Semantics.ObserveIf": {"cases", "blocked"},

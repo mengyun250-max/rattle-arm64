@@ -39,6 +39,7 @@ edges = [v for k, v in negative.items() if k.startswith("elf_back_edge_")]
 if edges != [["place"], ["place"]]:
     raise SystemExit("expected independent rejections of both loop back edges")
 PY
+"${check[@]}" --case debit --report "$out/total.json"
 "${check[@]}" --case checked --certificate "$elf.certificate.antt" --report "$out/checked.json"
 if [[ $(uname -m) == aarch64 && $(uname -s) == Linux ]]; then
     status=0

@@ -1,0 +1,57 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64Semantics.Iteration use break_out, leave, repeated, restart
+from A64Semantics.Ticks use later, plus
+from A64Semantics.Timed use Prefix
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
+from RattleDenotation.Context use Context
+from RattleDenotation.Denotation use exiting, normally, run_body, run_statement
+from RattleDenotation.Expressions use Locals
+use RattleLanguage.Syntax as S
+from RattleLanguage.Syntax use Body, Ty
+from RattleTrees.Tree use pure, step as tick
+from std.List use List
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+-- Source-side rank induction, independent of any machine layout.
+-- A step may itself contain a finite loop. Its delay d plus one
+-- restart and the remaining delay must match the proposed cost.
+mod _ (ctx : Context) (ts : List Ty) (p : Body) (inv : ℕ → Locals → Type 0) (post : Locals → Type 0)
+    (cost : ℕ → ℕ) where
+  abbrev pub Base : Type 0
+  Base =
+      (l : Locals)
+      → inv 0 l
+      → (r : Locals) × post r × (run_body ctx ts p l ≡ later (cost 0) (pure (exiting 1 r)))
+
+  abbrev pub Step : Type 0
+  Step =
+      (k : ℕ) (l : Locals)
+      → inv (suc k) l
+      → (u : Locals) × inv k u
+        × (d : ℕ) × (d + suc (cost k) ≡ cost (suc k))
+        × (run_body ctx ts p l ≡ later d (pure (normally u)))
+
+  pub loop :
+      Base
+      → Step
+      → (k : ℕ) (l : Locals) → inv k l
+      → (r : Locals) × post r
+        × (run_statement ctx ts (S.loop p) l ≡ later (cost k) (pure (exiting 0 r)))
+  loop base step zero l ok =
+      let a = base l ok in
+      (a.0, a.1, leave ctx ts p l (exiting 1 a.0) (exiting 0 a.0) (cost 0) a.2 refl)
+  loop base step (suc k) l ok =
+      let a = step k l ok in
+      let b = loop base step k a.0 a.1 in
+      let t = pure (exiting 0 b.0) in
+      let h = restart ctx ts p l a.0 (normally a.0) a.2 a.4 refl in
+      (b.0, b.1,
+        h ∙ ap (λ z. later a.2 (tick z)) b.2 ∙ plus a.2 (suc (cost k)) t ∙ ap (λ d. later d t) a.3)
+
+  pub total :
+      Base
+      → Step
+      → (k : ℕ) (l : Locals) → inv k l
+      → (r : Locals) × post r × Prefix ctx ts (repeated p) l r (cost k)
+  total base step k l ok =
+      let a = loop base step k l ok in (a.0, a.1, break_out ctx ts p l a.0 (cost k) a.2)

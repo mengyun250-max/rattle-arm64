@@ -1,0 +1,87 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Word use W
+from A64Semantics.Binary use integer, result
+from A64Semantics.Comparison use choose_body
+from A64Semantics.ImmediateTest use perform, test_stmt
+from A64Semantics.Order use Different, relation
+from A64Semantics.Representation use same
+from A64Semantics.Statement use action, literal, source
+from A64Semantics.Ticks use later, pass
+from Prim.Native.Nat use suc, ℕ, ◌<◌
+from RattleDenotation.Context use Context
+from RattleDenotation.Denotation use and_then, exiting, normally, run_body, run_statement
+from RattleDenotation.Expressions use Locals, update
+use RattleLanguage.Syntax as S
+from RattleLanguage.Syntax use Body, Statement, Ty, copy, skip, ◌⨾◌
+use RattleLanguage.Value as V
+from RattleTrees.Proofs.Tree use pure-bind
+from RattleTrees.Tree use pure, ◌>>=◌
+from native.List use get_elem?
+from std.Bool use Bool, cond, false, true
+from std.List use List
+from std.Option use some
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+abbrev pub put : Locals → ℕ → ℕ → Locals
+put l i x = update l i (integer true x)
+
+abbrev pub flag : Locals → ℕ → Bool → Locals
+flag l j b = update l j (V.bool b)
+
+abbrev pub has : Locals → ℕ → ℕ → Type 0
+has l i x = l i ≡ some (integer true x)
+
+abbrev pub dec : ℕ → Statement
+dec i = source true true true i i (S.constant (S.int S.u64) 1)
+
+abbrev pub branch : ℕ → ℕ → Body → Body → Body → Body
+branch i j on off tail = test_stmt Different true i 0 j ⨾ S.cond (copy j) on off ⨾ tail
+
+abbrev pub counted : ℕ → ℕ → Body → Body
+counted i j work = branch i j work (S.exit 1 ⨾ skip) skip
+
+mod _ (ctx : Context) (ts : List Ty) where
+  pub subtract : (l : Locals) (i x : ℕ)
+      → suc x < W
+      → has l i (suc x)
+      → get_elem? ts i ≡ some (S.int S.u64)
+      → run_statement ctx ts (dec i) l ≡ pure (normally (put l i x))
+  subtract l i x small read ty =
+      let one = S.constant (S.int S.u64) 1 in
+      let h =
+        action ctx ts l true true true i i one (suc x) 1 small omega ty read
+          (literal ctx l true 1 omega) omega in
+      let pred : result true true (suc x) 1 ≡ x = omega small in
+      h ∙ ap (λ y. pure (normally (put l i y))) pred
+
+  pub split : (l : Locals) (i j x : ℕ) (b : Bool) (on off tail : Body)
+      → x < W
+      → has l i x
+      → get_elem? ts j ≡ some S.bool
+      → relation Different x 0 ≡ b
+      → run_body ctx ts (branch i j on off tail) l
+        ≡ (run_body ctx ts (cond b on off) (flag l j b) >>= and_then (run_body ctx ts tail))
+  split l i j x b on off tail ok read ty eq =
+      let a =
+        perform ctx ts l Different true i j x 0 ok read omega ty
+        ∙ ap (λ v. pure (normally (flag l j v))) eq in
+      let h = choose_body ctx ts (flag l j b) j b on off (same l j (V.bool b)) in
+      rw a (simp (pure-bind, h))
+
+  pub stop : (l : Locals) (i j : ℕ) (work : Body)
+      → has l i 0
+      → get_elem? ts j ≡ some S.bool
+      → run_body ctx ts (counted i j work) l ≡ pure (exiting 1 (flag l j false))
+  stop l i j work read ty =
+      let h = split l i j 0 false work (S.exit 1 ⨾ skip) skip omega read ty refl in
+      h ∙ (simp pure-bind)
+
+  pub continue : (l r : Locals) (i j k d : ℕ) (work : Body)
+      → suc k < W
+      → has l i (suc k)
+      → get_elem? ts j ≡ some S.bool
+      → run_body ctx ts work (flag l j true) ≡ later d (pure (normally r))
+      → run_body ctx ts (counted i j work) l ≡ later d (pure (normally r))
+  continue l r i j k d work small read ty body =
+      let h = split l i j (suc k) true work (S.exit 1 ⨾ skip) skip small read ty grind_qf in
+      h ∙ (rw body (pass d (normally r) (and_then (run_body ctx ts skip))))

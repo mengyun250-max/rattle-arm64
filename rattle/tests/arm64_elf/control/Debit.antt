@@ -1,0 +1,206 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Word use W
+from A64Semantics.Binary use integer, typed
+from A64Semantics.Composition use Fragment
+from A64Semantics.CounterStep use
+    branch, continue, counted, dec, flag, has, put, split, stop, subtract
+from A64Semantics.Iteration use repeated
+use A64Semantics.SourceRank as R
+from A64Semantics.Ticks use later
+from A64Semantics.Timed use Prefix
+from A64Semantics.Whole use full, meaning_delayed
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌-◌, ◌<◌
+from RattleDenotation.Context use Context, have_types
+from RattleDenotation.Denotation use and_then, normally, run_body, run_function, run_statement
+from RattleDenotation.Expressions use Locals
+use RattleLanguage.Syntax as S
+from RattleLanguage.Syntax use Body, Ty, copy, local_types, skip, ◌⨾◌
+from RattleLanguage.Value use Value
+from RattleTrees.Proofs.Tree use pure-bind
+from RattleTrees.Tree use pure
+from native.List use get_elem?
+from native.Nat use suc-mul, zero-mul
+from std.Bool use false, true
+from std.List use List, [], ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+-- Only MIR occurs in this proof. The control checker independently
+-- derives every slot, gate, exit and back edge from the actual files.
+abbrev move : ℕ → ℕ → S.Statement
+move d i = S.assign d (S.operand (copy i))
+
+abbrev inner_work : Body
+inner_work = branch 0 7 (dec 0 ⨾ skip) skip (dec 5 ⨾ skip)
+
+abbrev inner : Body
+inner = counted 5 6 inner_work
+
+abbrev outer_work : Body
+outer_work = move 5 2 ⨾ repeated inner (dec 1 ⨾ skip)
+
+abbrev outer : Body
+outer = counted 1 4 outer_work
+
+abbrev program : Fragment
+program tail = repeated outer (move 3 0 ⨾ tail)
+
+abbrev pub model : S.Function
+model = record {
+  generics = record { parameter_count = 0; terms = [] };
+  parameters = [ S.int S.u64, S.int S.u64, S.int S.u64 ];
+  result = S.int S.u64;
+  variables = [ S.int S.u64, S.bool, S.int S.u64, S.bool, S.bool, S.non_null, S.non_null, S.usize,
+      S.int S.u32, S.unit, S.raw_pointer, S.non_null, S.non_null ];
+  body = full program 3;
+}
+
+abbrev ts : List Ty
+ts = local_types model
+
+abbrev pub args : ℕ → ℕ → ℕ → List Value
+args x y z = [ integer true x, integer true y, integer true z ]
+
+abbrev pub answer : ℕ → ℕ → ℕ → ℕ
+answer x y z = x - y * z
+
+abbrev pub delay : ℕ → ℕ → ℕ
+delay y z = y * suc z
+
+pub given : (ctx : Context) (x y z : ℕ)
+    → x < W
+    → y < W
+    → z < W
+    → have_types ctx (args x y z) model.parameters ≡ true
+given ctx x y z a b c = rw (typed ctx true x a, typed ctx true y b, typed ctx true z c) refl
+
+pub copied : (ctx : Context) (l : Locals) (i j x : ℕ)
+    → get_elem? ts j ≡ some (S.int S.u64)
+    → x < W
+    → has l i x
+    → run_statement ctx ts (move j i) l ≡ pure (normally (put l j x))
+copied ctx l i j x ty ok read = rw read (simp (pure-bind, ty, typed ctx true x ok))
+
+abbrev spend : Locals → ℕ → Locals
+spend l zero = flag l 7 false
+spend l (suc x) = put (flag l 7 true) 0 x
+
+pub consumed : (l : Locals) (x : ℕ) → has l 0 x → has (spend l x) 0 (x - 1)
+consumed l zero read = read
+consumed l (suc x) read = let h : suc x - 1 ≡ x = omega in rw h refl
+
+pub work : (ctx : Context) (l : Locals) (x k : ℕ)
+    → x < W
+    → suc k < W
+    → has l 0 x
+    → has l 5 (suc k)
+    → run_body ctx ts inner_work l ≡ pure (normally (put (spend l x) 5 k))
+work ctx l zero k ok small bal left =
+    let a = split ctx ts l 0 7 0 false (dec 0 ⨾ skip) skip (dec 5 ⨾ skip) ok bal refl refl in
+    let b = subtract ctx ts (spend l 0) 5 k small left refl in a ∙ (simp (pure-bind, b))
+work ctx l (suc x) k ok small bal left =
+    let a =
+      split ctx ts l 0 7 (suc x) true (dec 0 ⨾ skip) skip (dec 5 ⨾ skip) ok bal refl grind_qf in
+    let b = subtract ctx ts (flag l 7 true) 0 x ok bal refl in
+    let c = subtract ctx ts (spend l (suc x)) 5 k small left refl in a ∙ (simp (b, pure-bind, c))
+
+pub stable : (l : Locals) (x : ℕ) → ((spend l x) 1 ≡ l 1) × ((spend l x) 2 ≡ l 2)
+stable l zero = (refl, refl)
+stable l (suc x) = (refl, refl)
+
+-- With k units still to debit, saturating subtraction of k from the
+-- current balance already predicts the final balance of this round.
+mod _ (ctx : Context) (y z target : ℕ) where
+  abbrev Inv : ℕ → Locals → Type 0
+  Inv k l =
+      has l 1 y × has l 2 z × (k < W) × has l 5 k × (x : ℕ) × (x < W) × has l 0 x × (x - k ≡ target)
+
+  abbrev Post : Locals → Type 0
+  Post l = has l 1 y × has l 2 z × has l 0 target
+
+  pub zero_left : R.Base ctx ts inner Inv Post λ k. k
+  zero_left l h =
+      let eq : target ≡ h.4 = omega h.7 in
+      (flag l 6 false, (h.0, h.1, rw eq h.6), stop ctx ts l 5 6 inner_work h.3 refl)
+
+  pub spend_one : R.Step ctx ts inner Inv Post λ k. k
+  spend_one k l h =
+      let a = flag l 6 true in
+      let x = h.4 in
+      let b = put (spend a x) 5 k in
+      let kept = stable a x in
+      let inv : Inv k b = (kept.0 ∙ h.0, kept.1 ∙ h.1, omega h.2, refl, x - 1, omega h.5,
+        consumed a x h.6, omega h.7) in
+      let effect = work ctx a x k h.5 h.2 h.6 h.3 in
+      (b, inv, 0, omega, continue ctx ts l b 5 6 k 0 inner_work h.2 h.3 refl effect)
+
+pub one_round : (ctx : Context) (x y z : ℕ) (l : Locals)
+    → x < W
+    → z < W
+    → has l 0 x
+    → has l 1 y
+    → has l 2 z
+    → has l 5 z
+    → (r : Locals) × Post ctx y z (x - z) r × Prefix ctx ts (repeated inner) l r z
+one_round ctx x y z l ok small balance rounds width left =
+    let t = x - z in
+    R.total ctx ts inner (Inv ctx y z t) (Post ctx y z t) (λ k. k) (zero_left ctx y z t)
+      (spend_one ctx y z t) z l (rounds, width, small, left, x, ok, balance, refl)
+
+-- A round makes z inner restarts followed by one outer restart.
+-- All products below are natural numbers, even when larger than u64.
+mod _ (ctx : Context) (z target : ℕ) where
+  abbrev Remaining : ℕ → Locals → Type 0
+  Remaining k l =
+      (z < W)
+      × has l 2 z
+      × (k < W)
+      × has l 1 k
+      × (x : ℕ) × (x < W)
+      × has l 0 x
+      × (answer x k z ≡ target)
+
+  pub zero_rounds : R.Base ctx ts outer Remaining (λ r. has r 0 target) λ k. delay k z
+  zero_rounds l h =
+      let eq : target ≡ h.4 = omega (h.7, zero-mul z) in
+      (flag l 4 false, rw eq h.6, rw (zero-mul (suc z)) (stop ctx ts l 1 4 outer_work h.3 refl))
+
+  pub spend_round : R.Step ctx ts outer Remaining (λ r. has r 0 target) λ k. delay k z
+  spend_round k l h =
+      let x = h.4 in
+      let a = flag l 4 true in
+      let start = copied ctx a 2 5 z refl h.0 h.1 in
+      let b = put a 5 z in
+      let inner_done = one_round ctx x (suc k) z b h.5 h.0 h.6 h.3 h.1 refl in
+      let r = inner_done.0 in
+      let sub = subtract ctx ts r 1 k h.2 inner_done.1.0 refl in
+      let u = put r 1 k in
+      let end : run_body ctx ts (dec 1 ⨾ skip) r ≡ pure (normally u) = rw sub (simp pure-bind) in
+      let path = inner_done.2 (dec 1 ⨾ skip) ∙ ap (later z) end in
+      let done : run_body ctx ts outer_work a ≡ later z (pure (normally u)) = rw start (
+        pure-bind (normally b) (and_then (run_body ctx ts (repeated inner (dec 1 ⨾ skip))))
+        ∙ path) in
+      let inv : Remaining k u = (h.0, inner_done.1.1, omega h.2, refl, x - z, omega h.5,
+        inner_done.1.2, omega (h.7, suc-mul k z)) in
+      (u, inv, z, omega (suc-mul k (suc z)),
+        continue ctx ts l u 1 4 k z outer_work h.2 h.3 refl done)
+
+pub total : (ctx : Context) (x y z : ℕ)
+    → x < W
+    → y < W
+    → z < W
+    → run_function ctx model (args x y z) ≡ later (delay y z) (pure (integer true (answer x y z)))
+total ctx x y z a b c =
+    let l = get_elem? (args x y z) in
+    let t = answer x y z in
+    let ok : t < W = omega a in
+    let done =
+      R.total ctx ts outer (Remaining ctx z t) (λ r. has r 0 t) (λ k. delay k z)
+        (zero_rounds ctx z t) (spend_round ctx z t) y l (c, refl, b, refl, x, a, refl, refl) in
+    let r = put done.0 3 t in
+    let out = copied ctx done.0 0 3 t refl ok done.1 in
+    let tail : (q : Body) → run_body ctx ts (move 3 0 ⨾ q) done.0 ≡ run_body ctx ts q r =
+      λ q. rw out (simp pure-bind) in
+    meaning_delayed (delay y z) ctx model (args x y z) program r 3 (integer true t)
+      (given ctx x y z a b c, refl, refl, typed ctx true t ok)
+      λ q. done.2 (move 3 0 ⨾ q) ∙ ap (later (delay y z)) (tail q)
