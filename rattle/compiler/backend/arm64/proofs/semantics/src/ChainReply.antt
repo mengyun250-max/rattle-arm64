@@ -1,0 +1,61 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Machine use State
+from A64.Word use W
+from A64Semantics.Binary use integer
+from A64Semantics.CountedTotal use AtMost
+from A64Semantics.ForwardPlan use Plan, continuation, reply, select
+use A64Semantics.ReplyBound as B
+use A64Semantics.ReplyProof as R
+use A64Semantics.SelectCounted as P
+from A64Semantics.Selector use Arguments
+from A64Semantics.Ticks use later
+from Prim.Native.Nat use ℕ, ◌<◌
+from RattleDenotation.Context use Context
+from RattleLanguage.Syntax use Function
+from RattleLanguage.Value use Value
+from RattleTrees.Tree use pure
+from native.List use length
+from std.Bool use Bool, false, true
+from std.List use List
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+mod _ (f : Function) (id : ℕ) (o : Option ℕ) where
+  abbrev Selected : Type 0
+  Selected = Option (Plan id (length f.parameters) f.body)
+
+  abbrev check : Selected → Bool
+  check none = false
+  check (some a) = R.accepts f a.0 o a.3 (P.select a.3.0)
+
+  abbrev output : Selected → Option ℕ
+  output none = none
+  output (some a) = B.from_input a.0 o a.3 (P.select a.3.0)
+
+  abbrev pub safe : Bool
+  safe = check (select id (length f.parameters) f.body)
+
+  abbrev pub bound : Option ℕ
+  bound = output (select id (length f.parameters) f.body)
+
+  finish : (ctx : Context) (args : List Value) (s : State) (x : ℕ) (a : Selected)
+      → check a ≡ true
+      → Arguments ctx f args s
+      → x < W
+      → AtMost args x o
+      → (k : ℕ) × (y : ℕ) × (y < W)
+        × (continuation ctx f args id a (integer true x) ≡ later k (pure (integer true y)))
+        × AtMost args y (output a)
+  finish ctx args s x none ok input wide prior = grind_qf only ok
+  finish ctx args s x (some a) ok input wide prior =
+      R.total ctx f args s a.0 x o a.1 a.3 (P.select a.3.0) ok input wide prior
+
+  pub total : (ctx : Context) (args : List Value) (s : State) (x : ℕ)
+      → safe ≡ true
+      → Arguments ctx f args s
+      → x < W
+      → AtMost args x o
+      → (k : ℕ) × (y : ℕ) × (y < W)
+        × (reply ctx f args id (integer true x) ≡ later k (pure (integer true y)))
+        × AtMost args y bound
+  total ctx args s x = finish ctx args s x (select id (length f.parameters) f.body)

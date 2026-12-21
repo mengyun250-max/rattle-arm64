@@ -2,7 +2,7 @@
 //! Encode the exact packed function and the candidate ELF as numeral
 //! data. No identifier or proof term is taken from either input.
 
-use super::process;
+use super::{Proof, process};
 use codegen::Unit;
 
 const IMPORTS: &str = "\
@@ -182,9 +182,13 @@ fn raw(out: &mut String, unit: &Unit) -> Option<()> {
 }
 
 pub fn source(
-    units: &[Unit], elf: &[u8], entry_id: u64, depth: u64, structural: bool,
+    units: &[Unit], elf: &[u8], entry_id: u64, depth: u64, proof: Proof,
 ) -> Option<String> {
-    let mut out = String::from(if structural { process::IMPORTS } else { IMPORTS });
+    let mut out = String::new();
+    if proof == Proof::Chain {
+        out.push_str(process::CHAIN_IMPORTS);
+    }
+    out.push_str(if proof == Proof::Replay { IMPORTS } else { process::IMPORTS });
     out.push_str("abbrev crates : Crates\ncrates = [ ");
     let mut sep = "";
     for unit in units {
@@ -193,13 +197,13 @@ pub fn source(
         sep = ", ";
     }
     out.push_str(" ]\n");
-    if !structural {
+    if proof == Proof::Replay {
         out.push_str("abbrev fuel : ℕ\nfuel = 16384\n");
     }
     image(&mut out, elf)?;
     out.push_str(&format!("abbrev depth : ℕ\ndepth = {depth}\nabbrev main_id : ℕ\nmain_id = {entry_id}\n"));
-    if structural {
-        process::append(&mut out);
+    if proof != Proof::Replay {
+        process::append(&mut out, proof == Proof::Chain);
     } else {
         out.push_str(STATEMENT);
     }

@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: Apache-2.0
+#![total]
+
+// Buy the ticket only if affordable, then charge a unit service
+// fee whenever funds remain. Budget is the *second* argument.
+pub fn after_ticket(price: u64, budget: u64) -> u64
+    ensures { result ≡ cond (ltb budget price) budget (budget - price) }
+{
+    if budget < price { budget } else { budget - price }
+}
+
+pub fn after_service(price: u64, budget: u64) -> u64
+    ensures { result ≡ cond (ltb budget price) budget (budget - price) - 1 }
+{
+    let rest = after_ticket(price, budget);
+    if rest != 0 { rest - 1 } else { rest }
+}
+
+pub fn spent(price: u64, budget: u64) -> u64
+    ensures { result ≡ budget - (cond (ltb budget price) budget (budget - price) - 1) }
+{
+    let remaining = after_service(price, budget);
+    budget - remaining
+}
+
+fn main() -> u8
+    ensures { result ≡ 7 }
+{
+    if spent(5, 9) == 6 { 7 } else { 1 }
+}

@@ -28,7 +28,9 @@ A64 指令编码、汇编器和构建调度参考了 [punnerud/rattle 的 arm64-
 用函数终止证明构造退出行为，无需逐次展开长循环。对所有初始通用寄存器、标志位和初始栈空闲单元，
 [扩展启动证明](../compiler/backend/arm64/proofs/README.md#任意初始寄存器和初始栈空闲单元)
 保证相同的退出字节。程序参数、装载地址和内核回复仍受模型限制。默认模式为 `replay`。
-使用 `RATTLE="$sdk/bin/rattle" bash tests/arm64_elf/process/check.sh` 复查两个模式。
+`RATTLE_ARM64_PROOF=chain` 还要求[多层直接调用与全输入证明](../compiler/backend/arm64/proofs/README.md#多层直接调用与全输入证明)。
+该结论从 `main` 的实际调用点开始，覆盖所有符合参数个数的 u64 向量。
+使用 `RATTLE="$sdk/bin/rattle" bash tests/arm64_elf/process/check.sh` 复查三个模式。
 下文关于拒绝 `verdict` 写可执行文件的记录仅适用于早期版本。
 
 ### 独立证明 SDK

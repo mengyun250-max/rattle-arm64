@@ -1,0 +1,90 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Machine use Map, State
+from A64.Word use W
+from A64Lower.Branch use link_to
+from A64Semantics.Binary use integer
+from A64Semantics.CallStep use ReturnsTo, direct
+from A64Semantics.ChainFrame use frame, next, room
+from A64Semantics.ChainLink use Table, ctx, fn, linked, parameters
+from A64Semantics.ChainPlan use Chain, bound, call, head, leaf, placed, safe
+use A64Semantics.ChainReply as Reply
+use A64Semantics.CountedTotal as Counted
+use A64Semantics.ForwardPlan as F
+from A64Semantics.ForwardSound use callable, correct
+from A64Semantics.ForwardSource use request, target
+from A64Semantics.MainPlan use dest
+from A64Semantics.Selector use Arguments
+from A64Semantics.VerifyCode use both
+from Prim.Native.Nat use ℕ, ◌-◌, ◌<◌
+from RattleDenotation.Program use Program
+from RattleLanguage.Syntax use int, u64
+from RattleLanguage.Types use scalar
+from RattleLanguage.Value use Value
+from std.Bool use true
+from std.List use List
+from std.Path use sym, ◌∙◌, ◌≡◌
+
+enough : (db : Table) (c : Chain) (m : Map) (pc sp limit : ℕ)
+    → placed db c m pc sp limit ≡ true
+    → room (fn db (head c)) m sp limit ≡ true
+enough db (leaf id) m pc sp limit h = (both (both h).1).0
+enough db (call id tail) m pc sp limit h = (both (both h).1).0
+
+-- Each proof gives the same answer for all conforming call sites.
+-- The actual call at the next level is obtained from the caller's
+-- prologue, rather than being supplied as a hypothesis.
+abbrev pub Service : Program → List Value → Chain → ℕ → Type 0
+Service p args c y =
+    (m : Map) (s : State)
+    → placed p.functions c m s.pc s.sp (s.r 27) ≡ true
+    → Arguments (ctx p.declarations) (fn p.functions (head c)) args (link_to s (dest m s.pc))
+    → ReturnsTo p (request (head c) args) m s (integer true y)
+
+pub total : (p : Program) (args : List Value) (c : Chain) (r : State)
+    → safe p.functions p.declarations c ≡ true
+    → Arguments (ctx p.declarations) (fn p.functions (head c)) args r
+    → (y : ℕ) × (y < W) × Counted.AtMost args y (bound p.functions c) × Service p args c y
+total p args (leaf id) r valid given =
+    let f = fn p.functions id in
+    let h = both valid in
+    let a = Counted.ends (ctx p.declarations) f args r h.1 given in
+    (a.1, a.2, a.4,
+      λ m s code input.
+        let k = both code in
+        let j = both k.1 in
+        let pc = dest m s.pc in
+        direct p f (target id) args (scalar (int u64)) (ctx p.declarations) m s pc (s.sp - 16) a.0
+          (integer true a.1) (linked p id args h.0) k.0 j.1 (frame f m (link_to s pc) j.0) input
+          a.3)
+total p args (call id tail) r valid given =
+    let db = p.functions in
+    let env = ctx p.declarations in
+    let f = fn db id in
+    let sub = fn db (head tail) in
+    let h = both valid in
+    let j = both h.1 in
+    let k = both j.1 in
+    let params = parameters f sub j.0 in
+    let prior = total p args tail r k.1 (rw (sym params) given) in
+    let a =
+      Reply.total f (head tail) (bound db tail) env args r prior.0 k.0 given prior.1 prior.2 in
+    (a.1, a.2, a.4,
+      λ m s code input.
+        let l = both code in
+        let room_at = both l.1 in
+        let sites = both room_at.1 in
+        let pc = dest m s.pc in
+        let z = link_to s pc in
+        let sp = next f s.sp in
+        let site = F.site_at f pc in
+        let below = enough db tail m site sp (s.r 27) sites.1 in
+        let child = frame sub m (record z { sp = sp }) below in
+        let space : F.Space f sub m z (s.sp - 16) (sp - 16) = (frame f m z room_at.0, child) in
+        let v = integer true a.1 in
+        callable p env f args m s pc id v (linked p id args h.0) l.0 (
+          correct p env f sub args m z (s.sp - 16) site (dest m site) (sp - 16) (head tail) prior.0
+            a.0 v sites.0 params space input prior.1
+            (λ u here limit stack arg.
+              let match_sp : u.sp ≡ sp = stack.0 ∙ sym child.0 in
+              prior.3 m u (rw (here, match_sp, limit) sites.1) arg)
+            a.3))

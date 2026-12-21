@@ -1,0 +1,95 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64Execution.Enter use Ready
+from A64Semantics.ForwardSource use target
+from A64Semantics.MainPlan use value
+from A64Semantics.OperandsAt use is_word, pick_word
+from A64Semantics.VerifyCode use both
+from A64Semantics.WordInputs use types
+from Prim.Native.Nat use ℕ
+from RattleDenotation.Context use Context
+from RattleDenotation.Denotation use can_start, check_result
+from RattleDenotation.Program use Program
+from RattleLanguage.Syntax use Function, Ty, int, u64
+from RattleLanguage.Types use Declarations, Environment, instantiate, scalar
+from RattleLanguage.Value use Value
+from native.Bool use eqb
+from native.List use length
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Table : Type 0
+Table = ℕ → Option Function
+
+abbrev pub fn : Table → ℕ → Function
+fn db key = value (db key)
+
+abbrev pub ctx : Declarations → Context
+ctx ds = record { declarations = ds; environment = [] }
+
+abbrev exists : Option Function → Bool
+exists none = false
+exists (some _) = true
+
+found : (o : Option Function) → exists o ≡ true → o ≡ some (value o)
+found none h = grind_qf
+found (some f) h = refl
+
+abbrev empty : Option Environment → Bool
+empty (some []) = true
+empty _ = false
+
+only : (o : Option Environment) → empty o ≡ true → o ≡ some []
+only none h = grind_qf
+only (some []) h = refl
+only (some (a ∷ l)) h = grind_qf
+
+abbrev passes : Option (Unit {0}) → Bool
+passes none = false
+passes (some _) = true
+
+typed : (o : Option (Unit {0})) → passes o ≡ true → o ≡ some tt
+typed none h = grind_qf
+typed (some tt) h = refl
+
+abbrev pub ready : Table → Declarations → ℕ → Bool
+ready db ds id =
+    let f = fn db id in
+    let c = ctx ds in
+    let w = scalar (int u64) in
+    exists (db id)
+    && (empty (instantiate ds f.generics []) && (can_start c f && passes (check_result c f w)))
+
+pub linked : (p : Program) (id : ℕ) (args : List Value)
+    → ready p.functions p.declarations id ≡ true
+    → Ready p (fn p.functions id) (target id) args (scalar (int u64)) (ctx p.declarations)
+linked p id args h =
+    let f = fn p.functions id in
+    let a = both h in
+    let b = both a.1 in
+    let c = both b.1 in
+    (found (p.functions id) a.0, rw (only (instantiate p.declarations f.generics []) b.0) refl,
+      rw c.0 refl, typed (check_result (ctx p.declarations) f (scalar (int u64))) c.1)
+
+abbrev words : List Ty → Bool
+words [] = true
+words (a ∷ rest) = is_word (some a) && words rest
+
+signature : (ts : List Ty) → words ts ≡ true → ts ≡ types (length ts)
+signature [] h = refl
+signature (a ∷ rest) h =
+    let k = both h in
+    ap (λ v. v ∷ rest) (some-injective _ _ (pick_word (some a) k.0))
+    ∙ ap (λ vs. int u64 ∷ vs) (signature rest k.1)
+
+abbrev pub same : Function → Function → Bool
+same f g =
+    words f.parameters && (words g.parameters && eqb (length f.parameters) (length g.parameters))
+
+pub parameters : (f g : Function) → same f g ≡ true → f.parameters ≡ g.parameters
+parameters f g h =
+    let a = both h in
+    let b = both a.1 in
+    let size : length f.parameters ≡ length g.parameters = grind_qf b.1 in
+    signature f.parameters a.0 ∙ ap types size ∙ sym (signature g.parameters b.0)

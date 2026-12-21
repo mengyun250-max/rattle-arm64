@@ -10,6 +10,7 @@ from A64Semantics.ForwardEnd use read
 from A64Semantics.ForwardSource use finish as result, receive, resume
 from A64Semantics.Line use value
 from A64Semantics.OperandsAt use is_word, pick_word
+use A64Semantics.ReplyBound as Bound
 from A64Semantics.ReplyInput use after, stored, valid
 from A64Semantics.SelectControl use Selected
 from A64Semantics.SelectCounted use Parsed
@@ -49,6 +50,7 @@ pub total :
     → AtMost args x o
     → (k : ℕ) × (y : ℕ) × (y < W)
       × (resume ctx fn args d b (integer true x) ≡ later k (pure (integer true y)))
+      × AtMost args y (Bound.from_input d o a p)
 total ctx fn args s d x o b a none ok given small bound = grind_qf
 total ctx fn args s d x o b a (some p) ok given small bound =
     let xs = slots_of fn in
@@ -71,4 +73,5 @@ total ctx fn args s d x o b a (some p) ok given small bound =
       ap (λ r. r >>= end) step
       ∙ push run.1 t end
       ∙ ap (later run.1) (read ctx fn run.0 a.1 ty out) in
-    (run.1, value run.0 a.1, out.0, receive ctx fn args d b x dst small ∙ post)
+    (run.1, value run.0 a.1, out.0, receive ctx fn args d b x dst small ∙ post,
+      Bound.lift args d x (value run.0 a.1) o _ bound (run.5 a.1))

@@ -75,13 +75,11 @@ reached = (refl, omega)
 
 pub linked : (calls : Calls) → C.Linked depth main_id crates file size calls
 @grammar@
-linked calls = ((refl, refl, refl, refl), (refl, refl, refl, refl), (refl, refl, refl, refl), refl)
+linked calls = ((refl, refl, refl, refl), refl)
 
 pub route : C.Route depth main_id crates file size
 @grammar@
-route = (refl, refl, refl, refl, refl, refl,
-    (refl, omega, omega, omega, omega, omega, omega),
-    (refl, omega, omega, omega, omega, omega, omega))
+route = refl
 
 pub inputs : C.Inputs depth main_id crates file size
 @grammar@
@@ -132,9 +130,7 @@ same u = refl
 
 pub open_route : (u : E.Input) → B.Route depth main_id crates file size u
 @grammar@
-open_route u = (refl, refl, refl, refl, refl, refl,
-    (refl, omega, omega, omega, omega, omega, omega),
-    (refl, omega, omega, omega, omega, omega, omega))
+open_route u = refl
 
 pub open_inputs : (u : E.Input) → B.Inputs depth main_id crates file size u
 @grammar@
@@ -163,13 +159,35 @@ uniform = F.sound depth main_id crates file size result entered reached linked r
     main_body comparison taken other free
 ";
 
-pub fn append(out: &mut String) {
+// Optional additional theorem. It starts at the BL in main, not
+// at the entry of the process with a different set of literals.
+pub const CHAIN_IMPORTS: &str = "\
+use A64Semantics.ChainFamily as Family
+";
+
+const CHAIN: &str = "\
+pub certified : Family.Certified depth main_id crates file size
+@grammar@
+certified = (refl, refl, (refl, omega))
+
+pub all_words : Family.All depth main_id crates file size
+all_words = Family.all_words depth main_id crates file size linked certified
+";
+
+fn expand(out: &mut String, template: &str) {
     let mut join = false;
-    for part in STATEMENT.split("@grammar@") {
+    for part in template.split("@grammar@") {
         if join {
             out.push_str(GRAMMAR);
         }
         out.push_str(part);
         join = true;
+    }
+}
+
+pub fn append(out: &mut String, chain: bool) {
+    expand(out, STATEMENT);
+    if chain {
+        expand(out, CHAIN);
     }
 }

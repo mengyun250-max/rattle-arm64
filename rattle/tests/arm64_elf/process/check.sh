@@ -21,14 +21,14 @@ root=tests/arm64_elf
 opts=(--target aarch64-android --threads 2)
 
 check_program() {
-    local name=$1 crate=$2 source=$3 proofs=$4
+    local name=$1 crate=$2 source=$3 proofs=$4 mode=${5:-process}
     local file="$out/$name" args=(--crate-name "$2" "${opts[@]}")
     local f status=0 modules=()
     for f in "$proofs"/*.antt; do modules+=(--antt "${f##*/}=$f"); done
-    RATTLE_ARM64_PROOF=process "$driver" build "${args[@]}" --output "$file" \
+    RATTLE_ARM64_PROOF="$mode" "$driver" build "${args[@]}" --output "$file" \
         "${modules[@]}" "$crate=$source"
     "$driver" verdict --mir "${args[@]}" --output "$file.mir" "$file.typed"
-    python3 "$root/machine.py" --case process --elf "$file" --checked-mir "$file.mir" \
+    python3 "$root/machine.py" --case "$mode" --elf "$file" --checked-mir "$file.mir" \
         --certificate "$file.certificate.antt" --report "$file.json"
     # This fixture has 2^64 MIR loop restarts. Never execute it.
     if [[ $name == long ]]; then return; fi
@@ -47,6 +47,7 @@ check_program fee arm64_fee "$root/fee/src/main.rt" "$root/fee/proofs"
 check_program drain arm64_drain "$root/drain/src/main.rt" "$root/drain/proofs"
 check_program tag arm64_tag "$root/tag/src/main.rt" "$root/tag/proofs"
 check_program plus arm64_plus "$root/increment/main.rt" "$root/increment/proofs"
+check_program chain arm64_chain "$root/chain/src/main.rt" "$root/chain/proofs" chain
 python3 "$root/process/boundaries.py" "$out"
 
 # Identical typed inputs must yield identical ELF bytes.
@@ -58,6 +59,7 @@ python3 "$root/machine.py" --case checked --elf "$out/replay" --checked-mir "$ou
 
 refuse() {
     local name=$1 mode=$2 input=$3 pattern=$4
+    local args=("${opts[@]}" --crate-name "${5:-arm64_debit}")
     if RATTLE_ARM64_PROOF="$mode" "$driver" verdict "${args[@]}" --output "$out/$name" \
             "$input" >"$out/$name.log" 2>&1; then
         echo "Expected $name to be refused" >&2
@@ -68,7 +70,12 @@ refuse() {
     test ! -e "$out/$name.certificate.antt"
     echo "Refused $name without emitting an executable"
 }
-refuse unknown typo "$out/debit.typed" 'RATTLE_ARM64_PROOF must be replay or process'
+refuse unknown typo "$out/debit.typed" 'RATTLE_ARM64_PROOF must be replay, process or chain'
+
+# total on the concrete argument only: a chain verdict may not fall back
+# to a process verdict or a replay of this well-behaved call.
+refuse partial chain "$out/plus.typed" 'ARM64 machine certificate failed' arm64_plus
+grep -Fq 'expected type `false ≡ true`' "$out/partial.log"
 
 proof_root=${RATTLE_ARM64_SDK:-"$(dirname "$(dirname "$(realpath "$(command -v "$driver")")")")/share/verify"}
 cp -R "${RATTLE_ARM64_PROOFS:-$proof_root/machine}" "$out/modified"
@@ -82,6 +89,10 @@ sed 's/charged(11, 2, 3) == 6/charged(11, 4294967296, 4294967295) == 11/' \
     "$root/control/src/main.rt" > "$out/long.rt"
 grep -Fq 'charged(11, 4294967296, 4294967295) == 11' "$out/long.rt"
 check_program long arm64_debit "$out/long.rt" "$root/control/proofs"
+RATTLE_ARM64_PROOF=chain "$driver" verdict "${args[@]}" --output "$out/long-chain" "$out/long.typed"
+cmp "$out/long" "$out/long-chain"
+python3 "$root/machine.py" --case chain --elf "$out/long-chain" --checked-mir "$out/long.mir" \
+    --certificate "$out/long-chain.certificate.antt" --report "$out/long-chain.json"
 # Establish the exact loop count and saturation law on this very ELF.
 python3 "$root/machine.py" --case charged --elf "$out/long" --checked-mir "$out/long.mir" \
     --report "$out/long-charged.json"

@@ -809,6 +809,14 @@ SEMANTICS_REQUIRED = {
     "A64Semantics.LiteralPath": {"check", "sound", "live"},
     "A64Semantics.LiteralCall": {"safe", "ends"},
     "A64Semantics.MainPlan": {"choice", "called", "dest", "prefix", "site"},
+    "A64Semantics.ChainFrame": {"room", "frame", "next"},
+    "A64Semantics.ChainLink": {"ready", "linked", "parameters"},
+    "A64Semantics.ReplyBound": {"via", "from_input", "lift"},
+    "A64Semantics.ChainReply": {"safe", "bound", "total"},
+    "A64Semantics.ChainPlan": {"choose", "root", "bound", "safe", "placed"},
+    "A64Semantics.ChainProof": {"Service", "total"},
+    "A64Semantics.ChainWords": {"prepare", "given", "Audited", "erase"},
+    "A64Semantics.ChainFamily": {"Certified", "All", "all_words"},
     "A64Semantics.Dispatch": {"Verified", "Uniform", "uniform", "run"},
     "A64Semantics.Common": {"Across", "value"},
     "A64Semantics.MainCall": {"invoke", "finish"},
@@ -820,7 +828,7 @@ SEMANTICS_REQUIRED = {
     "A64Semantics.MainSource": {"Shape", "reply", "source"},
     "A64Semantics.MainExit": {"Compare", "Halt", "Branches", "exit"},
     "A64Semantics.Construction": {"Executes", "preserved"},
-    "A64Semantics.Screen": {"guard", "erase", "Boot", "exit", "discarded_read"},
+    "A64Semantics.Screen": {"guard", "transfer", "erase", "Boot", "exit", "discarded_read"},
     "A64Semantics.WordInputs": {"valid", "supplied", "given"},
     "A64Semantics.UpperBound": {"origin", "shared", "sequence", "left", "right"},
     "A64Semantics.BoundStep": {"assigned", "sound"},
@@ -1796,8 +1804,8 @@ def verify(inputs, work, report=None, negative=False, mir_dir=None, crate_dir=No
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--case", choices=[*CASES, "checked", "process", *AUTOMATIC, *SCALARS, "semantics", "lowering", "launch", "startup", "boot", "literal", "selection", "constants", "syscalls", "adapters", "buffers", "contracts", "all"], default="contract",
-                        help="replay checked builds or construct process proofs, check x18 independence, allocation and stack lowering, an ELF, startup, entry to main, literal, selection, constant loads, syscall wrappers, compatibility adapters, buffer conversions, both contracts, or all three main examples")
+    parser.add_argument("--case", choices=[*CASES, "checked", "process", "chain", *AUTOMATIC, *SCALARS, "semantics", "lowering", "launch", "startup", "boot", "literal", "selection", "constants", "syscalls", "adapters", "buffers", "contracts", "all"], default="contract",
+                        help="replay checked builds or construct process or all-input call chain proofs, check x18 independence, allocation and stack lowering, an ELF, startup, entry to main, literal, selection, constant loads, syscall wrappers, compatibility adapters, buffer conversions, both contracts, or all three main examples")
     inputs_group = parser.add_mutually_exclusive_group()
     inputs_group.add_argument("--elf", type=Path, help="read this already built PIE, never execute it")
     inputs_group.add_argument("--elf-dir", type=Path, help="read PIEs named contract, minimum, wide")
@@ -1855,16 +1863,16 @@ def main():
             verify_integer(args.case, args.elf, args.checked_mir, Path(tmp), args.report, args.negative,
                            args.symbol, args.function_id, args.call_site, args.caller_id)
         return
-    if args.case in ("checked", "process"):
+    if args.case in ("checked", "process", "chain"):
         if not args.elf or not args.checked_mir or args.literal_mir:
             parser.error(f"--case {args.case} requires --elf and --checked-mir")
         from certificate import replay
         with tempfile.TemporaryDirectory() as tmp:
             replay(args.elf, args.checked_mir, args.certificate, Path(tmp), args.report,
-                   args.negative, check_tree, expect_mismatch, structural=args.case == "process")
+                   args.negative, check_tree, expect_mismatch, mode="replay" if args.case == "checked" else args.case)
         return
     if args.checked_mir or args.certificate:
-        parser.error("--checked-mir and --certificate require --case checked or process")
+        parser.error("--checked-mir and --certificate require --case checked, process or chain")
     if args.case in ("lowering", "semantics", "launch"):
         if args.elf or args.sdk or args.elf_dir or args.literal_mir:
             parser.error("this proof uses no input executable")

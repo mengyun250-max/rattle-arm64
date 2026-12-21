@@ -399,7 +399,7 @@ python3 tests/arm64_elf/machine.py --case forward-total --symbol arm64_debit::de
 ## 由终止证明构造进程级证书
 
 开发分支增加了 `RATTLE_ARM64_PROOF=process`。使用本分支构建的完整驱动和同版证明库。
-未设置时沿用 `replay`。显式选择的证明失败时拒绝输出，两个模式之间不会自动切换。
+未设置时沿用 `replay`。显式选择的证明失败时拒绝输出，不会自动切换模式。
 `process` 的[固定模板](../../../cli/rattle/src/arm64/process.rt) 以同一份 MIR 和候选 ELF 为输入，
 证明 `(n : ℕ) × A64Replay.Sound.Preserved depth main_id crates file size n`。
 这是回放所用的[同一命题](replay/src/Sound.antt)。函数终止证明给出存在的执行长度，
@@ -426,7 +426,7 @@ python3 tests/arm64_elf/machine.py --case process --elf "$out/debit" \
   [Process](semantics/src/Process.antt) 仍需核对启动、取指、真实执行结果和两个后继。
   不依赖符号表、函数名、用户指定的地址或预期输出。
 - [MainSource](semantics/src/MainSource.antt) 逐个核对寄存器中的 u64 常量实参。
-  [Dispatch](semantics/src/Dispatch.antt) 支持直接调用一个叶函数，或经一层
+  [Dispatch](semantics/src/Dispatch.antt) 支持直接调用一个叶函数，或经多层
   `forward-total` 形式的调用者转发。叶函数可用递减循环的全输入终止证明。
   对无循环的直接调用，[LiteralCall](semantics/src/LiteralCall.antt) 也可证明特定
   实参下的算术安全。例如 `plus(5)` 可以通过，`plus(u64::MAX)` 的严格加法溢出会被拒绝。
@@ -437,6 +437,41 @@ python3 tests/arm64_elf/machine.py --case process --elf "$out/debit" \
   [Construction](semantics/src/Construction.antt) 给出同一个退出值、对任意外部调用环境的
   原版 MIR 无事件 `MayEnd`、原机器的 `Exits`、`Protected` 与任意长度前缀的 `Every`。
   这是证书中的 `result`。同一份证书还要通过下面的 `uniform`。
+
+### 多层直接调用与全输入证明
+
+`RATTLE_ARM64_PROOF=chain` 要求完整的 `process` 证书，另加
+[ChainFamily.All](semantics/src/ChainFamily.antt)。新增结论从 `main` 调用被测函数的真实
+`BL` 出发。向该位置提供任意一组符合参数个数的 u64 后，原版 MIR 有一个无外部事件的
+`MayEnd`，机器在有限步内返回同一个 u64。它保留调用者的栈内存、SP、FP、平台寄存器和栈限制，
+并检查每条执行过的指令都没有使用 `x18`。进程级结论仍使用程序本身写下的实参。
+例如 `plus(5)` 的具体调用可通过 `process`，严格加法无法覆盖所有 u64，因此 `chain` 拒绝它。
+
+- [ChainPlan](semantics/src/ChainPlan.antt) 从链接后的函数表提取候选链。
+  按 MIR 定义数限制搜索深度，耗尽时仍须通过不含调用的叶函数检查。递归调用无法蒙混通过。
+  路径中的每个转发函数首先直接调用下一个函数，最多六个 u64 参数，次序不变。
+  返回后的计算可含前述分支和递减循环。这个子集不含间接调用或同一层的第二个调用。
+- [ChainProof.total](semantics/src/ChainProof.antt) 对调用链归纳，逐层检查 MIR 编号与类型、
+  从实际指令得到的跳转目标、参数和返回值的栈槽以及恢复现场的指令。
+  [ReplyBound.lift](semantics/src/ReplyBound.antt) 将局部槽上的上界换回原始参数编号。
+  [购票样例](../../../../tests/arm64_elf/chain/src/main.rt) 的调用顺序为
+  `main → spent → after_service → after_ticket`。最内层和服务费扣减都保留第二个参数给出的上界，
+  最外层据此证明严格减法不会下溢。
+- [ChainWords](semantics/src/ChainWords.antt) 设置参数寄存器。
+  调用点的 PC、SP 和 `x27` 固定，其他非实参寄存器、标志位和内存任取。
+  [Screen.transfer](semantics/src/Screen.antt) 把返回路径还原到未经筛选的机器映射。
+
+用上面的集成测试生成文件后，在 `rattle/` 目录复验完整证书并测试反例。
+
+```sh
+python3 tests/arm64_elf/machine.py --case chain --elf "$out/chain" \
+    --checked-mir "$out/chain.mir" --certificate "$out/chain.certificate.antt" \
+    --report "$out/chain-negative.json" --negative
+```
+
+额外反例覆盖内层 `BL`、最深一层的栈分配和回指上层的跳转。
+购票样例还配对修改 MIR 和机器码，分别制造自递归和错误的扣款来源。
+两种修改都须同时破坏 `route`、`open_route` 与 `certified`。
 
 ### 任意初始寄存器和初始栈空闲单元
 

@@ -40,10 +40,16 @@ PROCESS_NEEDED = {
     "A64Initial.Outcome": {"Uniform", "allowed", "launch"},
     "A64Initial.Body": {"halt"},
     "A64Semantics.Common": {"value"},
+    "A64Semantics.ChainProof": {"total"},
+    "A64Semantics.ChainPlan": {"choose", "safe", "placed"},
+    "A64Semantics.ChainFrame": {"frame"},
+    "A64Semantics.ChainLink": {"linked"},
+    "A64Semantics.ChainReply": {"total"},
+    "A64Semantics.ReplyBound": {"lift"},
     "A64Launch.PlatformRun": {"CleanAt", "Matches"},
     "A64Semantics.Process": {"sound"},
     "A64Semantics.Construction": {"preserved"},
-    "A64Semantics.Screen": {"exit", "erase"},
+    "A64Semantics.Screen": {"exit", "erase", "transfer"},
     "A64Semantics.Dispatch": {"run"},
     "A64Semantics.MainSource": {"source"},
     "A64Semantics.MainExit": {"exit"},
@@ -146,7 +152,10 @@ def raw(rows):
     return list_of(f"({k}, {list_of(map(str, body))})" for k, body in rows)
 
 
-def render(elf, depth, main, crates, *, structural=False):
+def render(elf, depth, main, crates, *, mode="replay"):
+    if mode not in ("replay", "process", "chain"):
+        raise ValueError(f"unknown proof mode: {mode}")
+    structural = mode != "replay"
     template = TEMPLATE.with_name("process.rt") if structural else TEMPLATE
     trusted = template.read_text(encoding="utf-8")
 
@@ -156,24 +165,29 @@ def render(elf, depth, main, crates, *, structural=False):
             raise ValueError("unexpected theorem template")
         return trusted.split(marker, 1)[1].split('";', 1)[0]
 
+    imports = constant("IMPORTS")
     statement = constant("STATEMENT")
+    if mode == "chain":
+        imports = constant("CHAIN_IMPORTS") + imports
+        statement += constant("CHAIN")
     if structural:
         statement = statement.replace("@grammar@", constant("GRAMMAR"))
     units = list_of(f"({raw(fs)}, {raw(ds)})" for fs, ds in crates)
     budget = "" if structural else "abbrev fuel : ℕ\nfuel = 16384\n"
-    return (constant("IMPORTS") + f"abbrev crates : Crates\ncrates = {units}\n"
+    return (imports + f"abbrev crates : Crates\ncrates = {units}\n"
             f"{budget}abbrev size : ℕ\nsize = {len(elf)}\nabbrev file : Bank\nfile a = {elftree(elf)}\n"
             f"abbrev depth : ℕ\ndepth = {depth}\nabbrev main_id : ℕ\nmain_id = {main}\n"
             + statement)
 
 
 def replay(elf_path, mir_path, transcript, work, report, negative, check_tree, expect_mismatch,
-           *, structural=False):
+           *, mode="replay"):
     if report and report.exists() and any(p and p.samefile(report) for p in (elf_path, mir_path, transcript)):
         raise ValueError("report must not overwrite an input")
     elf, mir = elf_path.read_bytes(), mir_path.read_bytes()
     depth, main, crates = decode_mir(mir)
-    source = render(elf, depth, main, crates, structural=structural)
+    structural = mode != "replay"
+    source = render(elf, depth, main, crates, mode=mode)
     if transcript and transcript.read_bytes() != source.encode():
         raise ValueError("certificate does not match the supplied MIR, ELF and trusted theorem")
     root = PROOFS / "replay"
@@ -183,6 +197,10 @@ def replay(elf_path, mir_path, transcript, work, report, negative, check_tree, e
     needed = NEEDED
     if structural:
         needed = {**NEEDED, **PROCESS_NEEDED}
+        if mode == "chain":
+            needed["A64Candidate"] = needed["A64Candidate"] | {"certified", "all_words"}
+            needed["A64Semantics.ChainWords"] = {"prepare", "erase", "Audited"}
+            needed["A64Semantics.ChainFamily"] = {"Certified", "All", "all_words"}
         config["mounts"].update(A64Lower="../lowering", A64Semantics="../semantics",
                                 A64Launch="../launch", A64Initial="../initial")
     config["mounts"] = {k: str((root / v).resolve()) for k, v in config["mounts"].items()}
@@ -208,8 +226,8 @@ def replay(elf_path, mir_path, transcript, work, report, negative, check_tree, e
 
     if negative and structural:
         from process_proof import mutations
-        for label, data, units, expected in mutations(elf, main, crates):
-            unit.write_text(render(data, depth, main, units, structural=True), encoding="utf-8")
+        for label, data, units, expected in mutations(elf, main, crates, chain=mode == "chain"):
+            unit.write_text(render(data, depth, main, units, mode=mode), encoding="utf-8")
             failures = expect_mismatch(src, "A64Candidate")
             if not set(expected).issubset(failures):
                 raise ValueError(f"unexpected process rejection for {label}: {failures}")
@@ -254,13 +272,16 @@ def replay(elf_path, mir_path, transcript, work, report, negative, check_tree, e
         "functions": sum(len(fs) for fs, _ in crates),
         "declarations": sum(len(ds) for _, ds in crates),
         "main_id": str(main), "max_type_depth": depth, "rejected": rejected,
-        "construction": "process" if structural else "replay",
+        "construction": mode,
         "scope": "A64Replay.Sound.Preserved, /app with six successful startup replies",
         "initial_state": ("A64Initial.Outcome.Uniform: all GPRs, NZCV, unused initial stack cells"
                           if structural else "A64.Script.begin"),
     }
+    if mode == "chain":
+        result["arm64"]["all_words"] = (
+            "A64Semantics.ChainFamily.All: main's actual BL with all u64 vectors of the "
+            "selected arity, fixed PC/SP/x27, other registers, flags and memory arbitrary")
     if report:
         report.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
-    mode = result["arm64"]["construction"]
     print(f"{mode} linked MIR MayEnd and ELF checked: {len(result['modules'])} modules, "
           f"{result['arm64']['functions']} functions, {len(rejected)} mutations rejected")

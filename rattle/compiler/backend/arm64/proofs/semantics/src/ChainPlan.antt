@@ -1,0 +1,61 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Machine use Map
+from A64Semantics.ChainFrame use next, room
+from A64Semantics.ChainLink use Table, fn, ready, same
+use A64Semantics.ChainReply as Reply
+use A64Semantics.ControlCorrect as Leaf
+use A64Semantics.CountedTotal as Counted
+use A64Semantics.ForwardPlan as Forward
+from A64Semantics.Invoke use bl_at
+from A64Semantics.MainPlan use dest, first
+from Prim.Native.Nat use suc, zero, ℕ
+from RattleLanguage.Types use Declarations
+from std.Bool use Bool, ◌&&◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+-- Candidate chains name MIR items, not addresses or asserted answers.
+-- Exhausting the structural search can only propose a leaf. A remaining
+-- call, including any recursive cycle, fails the leaf body check.
+pub data Chain : Type 0 where
+  leaf : ℕ → Chain
+  call : ℕ → Chain → Chain
+
+abbrev pub head : Chain → ℕ
+head (leaf id) = id
+head (call id tail) = id
+
+abbrev pub choose : Table → ℕ → ℕ → Chain
+choose db zero id = leaf id
+choose db (suc n) id = elim (first (fn db id).body) [
+  | none ↦ leaf id
+  | some child ↦ call id (choose db n child)
+]
+
+pub root : (db : Table) (n id : ℕ) → head (choose db n id) ≡ id
+root db zero id = refl
+root db (suc n) id = grind_qf
+
+abbrev pub bound : Table → Chain → Option ℕ
+bound db (leaf id) = Counted.from_input (fn db id)
+bound db (call id tail) = Reply.bound (fn db id) (head tail) (bound db tail)
+
+abbrev pub safe : Table → Declarations → Chain → Bool
+safe db ds (leaf id) = ready db ds id && Counted.safe (fn db id)
+safe db ds (call id tail) =
+    let f = fn db id in
+    let sub = head tail in
+    ready db ds id && (same f (fn db sub) && (Reply.safe f sub (bound db tail) && safe db ds tail))
+
+-- The state-dependent part checks exact code, links and every frame.
+abbrev pub placed : Table → Chain → Map → ℕ → ℕ → ℕ → Bool
+placed db (leaf id) m pc sp limit =
+    let entry = dest m pc in
+    let f = fn db id in bl_at m pc entry && (room f m sp limit && Leaf.accepts f m entry)
+placed db (call id tail) m pc sp limit =
+    let entry = dest m pc in
+    let f = fn db id in
+    let site = Forward.site_at f entry in
+    bl_at m pc entry
+    && (room f m sp limit
+        && (Forward.accepts f m entry site (head tail) && placed db tail m site (next f sp) limit))

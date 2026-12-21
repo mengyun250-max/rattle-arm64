@@ -13,6 +13,7 @@ from A64Semantics.StackView use live, one
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌
 from native.Bool use eqb, leb
 from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.Logic use ◌≢◌
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 
 -- Instrument only instruction fetch. Android excludes every explicit
@@ -55,32 +56,39 @@ stuck : (m : Map) (n : ℕ) → iterate m n Fault ≡ Fault
 stuck m zero = refl
 stuck m (suc n) = refl
 
-passed : (m : Map) (n : ℕ) (b : Bool) (r : Result) (s : State)
-    → iterate m n (cond b r Fault) ≡ Svc 0 s
+passed : (m : Map) (n : ℕ) (b : Bool) (r last : Result)
+    → last ≢ Fault
+    → iterate m n (cond b r Fault) ≡ last
     → b ≡ true
-passed m n true r s h = refl
-passed m n false r s h = grind_qf (stuck m n, h)
+passed m n true r last good h = refl
+passed m n false r last good h = grind_qf (stuck m n, h, good)
 
 -- No global scan of the file. An arbitrary successful trace on the
 -- screened map is a trace on the unmodified map, including all audits.
-pub erase : (p : Program) (n : ℕ) (r : Result) (last : State)
-    → iterate (checked p) n r ≡ Svc 0 last
-    → let m = memory p 6 in
-      (iterate m n r ≡ Svc 0 last) × (audit m n r ≡ true) × ((find m n r).0 ≡ n)
-erase p zero r last h = (h, refl, refl)
-erase p (suc n) (Next s) last h =
+pub transfer : (p : Program) (n : ℕ) (r last : Result)
+    → last ≢ Fault
+    → iterate (checked p) n r ≡ last
+    → let m = memory p 6 in (iterate m n r ≡ last) × (audit m n r ≡ true) × ((find m n r).0 ≡ n)
+transfer p zero r last good h = (h, refl, refl)
+transfer p (suc n) (Next s) last good h =
     let m = memory p 6 in
     let b = avoids (fetch m s.pc) in
     let same = guard p s in
     let path = ap (iterate (checked p) n) (sym same) ∙ h in
-    let ok = passed (checked p) n b (step m s) last path in
+    let ok = passed (checked p) n b (step m s) last good path in
     let t =
-      erase p n (step m s) last
+      transfer p n (step m s) last good
         (ap (λ keep. iterate (checked p) n (cond keep (step m s) Fault)) (sym ok) ∙ path) in
     (t.0, rw ok t.1, ap suc t.2)
-erase p (suc n) Fault last h = grind_qf
-erase p (suc n) (Brk k s) last h = grind_qf
-erase p (suc n) (Svc k s) last h = grind_qf
+transfer p (suc n) Fault last good h = grind_qf
+transfer p (suc n) (Brk k s) last good h = grind_qf
+transfer p (suc n) (Svc k s) last good h = grind_qf
+
+pub erase : (p : Program) (n : ℕ) (r : Result) (last : State)
+    → iterate (checked p) n r ≡ Svc 0 last
+    → let m = memory p 6 in
+      (iterate m n r ≡ Svc 0 last) × (audit m n r ≡ true) × ((find m n r).0 ≡ n)
+erase p n r last = transfer p n r (Svc 0 last) grind_qf
 
 -- The fixed startup fragment is still checked directly with audit.
 abbrev pub Boot : Program → Type 0

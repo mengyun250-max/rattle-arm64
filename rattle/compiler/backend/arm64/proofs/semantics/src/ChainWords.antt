@@ -1,0 +1,53 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Machine use Map, Next, State
+use A64.Script as ABI
+from A64Check.Reserved use Safe, path
+from A64Lower.Branch use link_to
+from A64Semantics.ChainLink use ctx
+from A64Semantics.Invoke use Resumes, supplied
+from A64Semantics.Screen use checked, transfer
+from A64Semantics.Selector use Arguments
+use A64Semantics.WordInputs as I
+from Prim.Native.Nat use suc, ℕ, ◌≤◌
+from RattleLanguage.Syntax use Function
+from RattleLanguage.Types use Declarations
+from native.Bool use eqb, ltb
+from native.List use get_or, length
+from std.Bool use cond, false, true
+from std.List use List
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+-- Keep the PC, SP and limit of an actual BL instruction. Only its
+-- argument registers are populated. Other registers, flags and
+-- initial stack data can vary independently of the arguments.
+abbrev pub prepare : State → State → List ℕ → State
+prepare site before xs = record before {
+  pc = site.pc;
+  sp = site.sp;
+  r = λ i. cond (eqb i 27) (site.r 27) (cond (ltb i (length xs)) (get_or xs i 0) (before.r i));
+}
+
+pub given : (ds : Declarations) (f : Function) (site before : State) (dest : ℕ) (xs : List ℕ)
+    → I.Signature f
+    → length xs ≡ length f.parameters
+    → I.Words xs
+    → Arguments (ctx ds) f (I.pack xs) (link_to (prepare site before xs) dest)
+given ds f site before dest xs sig count small =
+    let n = I.size xs ∙ count in
+    let short : length (I.pack xs) ≤ 6 = omega (n, sig.1) in
+    let types = sig.0 ∙ ap I.types (sym count) in
+    (n, rw types (I.valid (ctx ds) xs small),
+      supplied (prepare site before xs) dest (I.pack xs) short λ i v found.
+        let h = I.at xs small i v found in
+        let arg : ltb i (length xs) ≡ true = grind_qf (h.0, I.size xs) in
+        let ok : eqb i 27 ≡ false = grind_qf (h.0, short) in rw (ok, arg) h)
+
+abbrev pub Audited : Map → State → ℕ → Type 0
+Audited m s y = (r : Resumes m s y) × Safe m (suc r.0) (Next s) (s.r 18)
+
+pub erase :
+    (p : ABI.Program) (s : State) (y : ℕ) → Resumes (checked p) s y → Audited (ABI.memory p 6) s y
+erase p s y r =
+    let n = suc r.0 in
+    let t = transfer p n (Next s) (Next r.1) grind_qf r.2 in
+    ((r.0, r.1, t.0, r.3, r.4, r.5, r.6, r.7, r.8, r.9, r.10), path (ABI.memory p 6) n s t.1)

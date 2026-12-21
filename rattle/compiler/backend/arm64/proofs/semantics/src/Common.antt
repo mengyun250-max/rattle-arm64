@@ -20,24 +20,22 @@ mod _ (d id : ℕ) (crates : Crates) (m : Map) (s : State) where
       → C.Reply d id crates m t calls y
 
   pub value : (calls : Calls)
-      → C.Linked d id crates m s calls
       → C.Route d id crates m s
       → C.Inputs d id crates m s
       → (y : ℕ) × (y < W) × Across calls y
-  value calls link path initial =
+  value calls path initial =
       let ctx = C.ctx d id crates m s calls in
       let f = C.fn d id crates m s in
-      let sub = C.sub d id crates m s in
-      let k = C.inner d id crates m s in
+      let p = C.mir d id crates m s calls in
+      let id0 = C.outer d id crates m s in
       let b = forwards f in
       let args = C.args d id crates m s in
       let given = Input.ready ctx f (C.entered d id crates m s) initial.0 initial.1 in
-      let h =
-        D.uniform m s f sub k (C.mir d id crates m s calls) ctx (C.outer d id crates m s) args b
-          link.1 link.2 path given in
+      let h = D.uniform p (C.count crates) id0 m s args b path given in
       (h.0, h.1,
         λ t same route inputs.
-          let v : D.Verified m t f sub k args b = rw (sym same) route in
+          let v : D.Verified p.functions p.declarations (C.count crates) id0 m t args b =
+            rw (sym same) route in
           let a : Arguments ctx f args (C.entered d id crates m t) =
             rw (sym same) (Input.ready ctx f (C.entered d id crates m t) inputs.0 inputs.1) in
           rw same (h.2 t v a))

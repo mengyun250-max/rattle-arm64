@@ -1,0 +1,49 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64Semantics.CountedTotal use AtMost
+from A64Semantics.Line use value
+from A64Semantics.ReplyInput use stored
+from A64Semantics.Representation use other, same
+from A64Semantics.SelectControl use Selected
+from A64Semantics.SelectCounted use Parsed
+from A64Semantics.UpperBound use origin
+from Prim.Native.Nat use ℕ, ◌≤◌
+from RattleLanguage.Syntax use Body
+from RattleLanguage.Value use Value
+from native.Bool use eqb
+from native.List use get_elem?
+from std.Bool use cond
+from std.List use List
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use refl, sym, ◌≡◌
+
+-- If the caller's result is bounded by the spill slot, use the callee's
+-- argument bound. Other slots still refer to the incoming vector.
+abbrev pub via : ℕ → Option ℕ → Option ℕ → Option ℕ
+via d o none = none
+via d o (some k) = cond (eqb d k) o (some k)
+
+abbrev pub from_input : ℕ → Option ℕ → {b : Body} (a : Selected b) → Option (Parsed a.0) → Option ℕ
+from_input d o a none = none
+from_input d o a (some p) = via d o (origin p.0 a.1)
+
+pub lift : (args : List Value) (d x y : ℕ) (o from : Option ℕ)
+    → AtMost args x o
+    → ((i : ℕ) → from ≡ some i → y ≤ value (stored args d x) i)
+    → AtMost args y (via d o from)
+lift args d x y o none h b i has = grind_qf
+lift args d x y o (some k) h b i has =
+    let e : (d ≡ k) ⊎ (d ≢ k) = omega in
+    let first = b k refl in
+    elim e [
+      | inl same_slot ↦
+          let source : o ≡ some i = grind_qf (same_slot, has) in
+          let middle : value (stored args d x) k ≡ x =
+            rw (sym same_slot, same (get_elem? args) d _) refl in
+          omega (first, middle, h i source)
+      | inr other_slot ↦
+          let end : k ≡ i = grind_qf (other_slot, has) in
+          let middle : value (stored args d x) k ≡ value (get_elem? args) k =
+            rw (other (get_elem? args) d k _ other_slot) refl in
+          rw (sym end) (omega (first, middle))
+    ]

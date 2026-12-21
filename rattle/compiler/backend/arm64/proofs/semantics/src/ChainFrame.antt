@@ -1,0 +1,30 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Machine use Map, State
+from A64.Word use H
+from A64Lower.Homes use maximum
+from A64Semantics.Selector use Stack, size_of
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌
+from RattleLanguage.Syntax use Function
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, true, ◌&&◌
+from std.Path use ◌≡◌
+
+-- Compute the entry SP for the next layer; the epilogue must restore it.
+abbrev pub next : Function → ℕ → ℕ
+next f sp = sp - 16 - size_of f
+
+abbrev pub room : Function → Map → ℕ → ℕ → Bool
+room f m sp limit =
+    let fp = sp - 16 in
+    let n = size_of f in
+    eqb sp (fp + 16)
+    && eqb (fp % 16) 0
+    && leb (m.low + n) fp
+    && leb (fp + 16) m.high
+    && ltb (fp + 16) H
+    && leb n maximum
+    && leb (limit + n) fp
+
+pub frame :
+    (f : Function) (m : Map) (s : State) → room f m s.sp (s.r 27) ≡ true → Stack f m s (s.sp - 16)
+frame f m s h = (grind_qf h, grind_qf h, grind_qf h, grind_qf h, grind_qf h, grind_qf h, grind_qf h)

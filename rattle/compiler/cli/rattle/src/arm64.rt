@@ -22,6 +22,13 @@ use pool::Pool;
 use prover::Verdict;
 use runtime::RuntimeConfig;
 
+#[derive(Clone, Copy, PartialEq)]
+enum Proof {
+    Replay,
+    Process,
+    Chain,
+}
+
 #[unconfined]
 fn validate(arguments: &Arguments<'_>, source: &str, structural: bool) -> Result<(), String>
     panics_only_if { AnttMayPanic }
@@ -64,11 +71,12 @@ pub fn write(
     }
     // Each route proves A64Replay.Sound.Preserved. A failed structural
     // proof is a refusal, even for a program that would pass by replay.
-    let structural = match std::env::var("RATTLE_ARM64_PROOF") {
-        Err(std::env::VarError::NotPresent) => false,
-        Ok(mode) if mode == "replay" => false,
-        Ok(mode) if mode == "process" => true,
-        _ => return Err(String::from("error: RATTLE_ARM64_PROOF must be replay or process")),
+    let proof = match std::env::var("RATTLE_ARM64_PROOF") {
+        Err(std::env::VarError::NotPresent) => Proof::Replay,
+        Ok(mode) if mode == "replay" => Proof::Replay,
+        Ok(mode) if mode == "process" => Proof::Process,
+        Ok(mode) if mode == "chain" => Proof::Chain,
+        _ => return Err(String::from("error: RATTLE_ARM64_PROOF must be replay, process or chain")),
     };
     let candidate = backend::arm64_candidate(
         verdict.crates(),
@@ -81,15 +89,18 @@ pub fn write(
     ids.with_own()?;
     let Some(source) = certificate::source(
         verdict.crates(), &bytes.to_vec(), verdict.main().to_bits(), verdict.limits().max_type_depth() as u64,
-        structural,
+        proof,
     ) else {
         return Err(String::from("error: unsupported ARM64 ELF or packed MIR format"));
     };
-    validate(arguments, &source, structural)?;
+    validate(arguments, &source, proof != Proof::Replay)?;
     if let Ok(mode) = std::env::var("RATTLE_ARM64_EMIT_CERTIFICATE") && mode == "1" {
         disk::write(&format!("{}.certificate.antt", arguments.output), source.as_bytes())?;
     }
-    if structural {
+    if proof == Proof::Chain {
+        disk::note("ARM64 call chain checked for every u64 vector of the selected arity at main's call site")?;
+    }
+    if proof != Proof::Replay {
         disk::note("ARM64 process proof checked for arbitrary initial registers, flags and unused startup stack cells")?;
     }
     disk::note("ARM64 translation checked against linked MIR MayEnd for /app and the six startup replies")?;

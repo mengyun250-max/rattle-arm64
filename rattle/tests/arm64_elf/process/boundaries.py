@@ -21,7 +21,7 @@ def check(root, name, binary, mir, *, mismatch=None, certificate=None):
         work = Path(tmp)
         try:
             replay(image, verdict, certificate, work, proof, False, check_tree, expect_mismatch,
-                   structural=True)
+                   mode="process")
         except ValueError as exc:
             if mismatch == "transcript" and "certificate does not match" in str(exc):
                 print("Different certificate refused before elaboration")
