@@ -1,15 +1,28 @@
-# Rattle for Android ARM64 · 0.19.2
+# Rattle for Android ARM64 · 0.20.0
 
 [中文构建与验证说明](rattle/docs/ARM64_ELF.md) · [引导包和校验值](https://github.com/mengyun250-max/rattle-arm64/tree/aarch64-seed-v0.19.0/rattle/bootstrap/prebuilt) · [汇编器](rattle/compiler/backend/arm64/assembler/src) · [ELF 链接器](rattle/compiler/backend/link/src/arm64_elf.rt) · [系统调用](rattle/compiler/backend/runtime/src/arm64_linux.rt)
 
-本仓库是独立维护的 ARM64 移植。0.19 直接构建上游 Rattle 的
+## 下载 0.20.0
+
+| 用途 | 对应归档 |
+| --- | --- |
+| Android 终端，使用 Bionic | [Android ARM64 SDK](https://github.com/mengyun250-max/rattle-arm64/archive/refs/tags/aarch64-v0.20.0-android-arm64.tar.gz) |
+| ARM64 Linux 开发环境，使用静态 musl | [Linux ARM64 SDK](https://github.com/mengyun250-max/rattle-arm64/archive/refs/tags/aarch64-v0.20.0-linux-arm64.tar.gz) |
+| 使用配套的 Sculta Rattle 原生 OBJ 建模程序 | [可执行文件、原始与加速源码、补丁、基准和许可证](https://github.com/mengyun250-max/rattle-arm64/archive/refs/tags/aarch64-v0.20.0-sculta-native.tar.gz) |
+| 重建编译器与复验机器码 | [0.20.0 源码](https://github.com/mengyun250-max/rattle-arm64/tree/aarch64-v0.20.0) |
+
+下载标签独立存放各自的文件。将归档解压到可执行文件的目录，进入解压目录，运行 `sha256sum -c --quiet SHA256SUMS` 校验全部文件。两个宿主均可生成 `aarch64-android` 可执行程序。建模包在 ARM64 上可直接运行 `./build/sculta-rattle-native torus 8 2 256 128 > ring.obj`，上游 Sculta CLI 版本号仍为 0.1.0。
+
+本版新增 ARM64 栈局部变量复用、整程序 MIR 优化和带缓冲的数值输出。可信程序可用 `build --unproved -O3 --whole-program --no-fallback` 并配套使用同版库的 `.rtb`、`.rti` 和 `.rtc`。命令示例及限制见[ARM64 优化](rattle/docs/ARM64_ELF.md#0200-的-arm64-优化)。
+
+本仓库是独立维护的 ARM64 移植。0.20.0 直接构建上游 Rattle 的
 [命令行入口](rattle/compiler/cli/rattle/src/main.rt)、解析器、类型检查器、MIR、
 标准库与 AnTT 接口。原有基线代码生成器通过 A64 汇编器输出 ARMv8-A 指令。
 Android 是默认目标，普通程序由编译器自己链接为静态 PIE，带 C 导入或导出的程序
 输出可交给 NDK 的 ELF 目标文件。源码和引导过程见[移植说明](rattle/docs/ARM64_ELF.md)。
 
-**证明范围**　当前源码支持[逐程序验证的 ARM64 构建](rattle/compiler/backend/arm64/proofs/README.md#从验证后的-mir-直接构建)，可直接从单个源码模块或整程序 `.typed` 文件生成可执行文件。已发布的 0.19.2 SDK、原始目标文件和大型未验证程序仍需显式使用 `--unproved`。
-任意 MIR 到 ARM64 机器码的语义保持证明仍在开发中。优化和快速后端仍依赖 x86-64，ARM64 使用基线后端。只处理可信源码。
+**证明范围**　当前源码支持[逐程序验证的 ARM64 构建](rattle/compiler/backend/arm64/proofs/README.md#从验证后的-mir-直接构建)，可直接从单个源码模块或整程序 `.typed` 文件生成可执行文件。原始目标文件、整程序优化和未验证程序仍需显式使用 `--unproved`。
+任意 MIR 到 ARM64 机器码的语义保持证明仍在开发中。ARM64 整程序构建使用通用 MIR 优化和 ARM64 基线指令生成。x86-64 专用指令选择与寄存器分配器仍限于 x86-64。只处理可信源码。
 
 ### 0.19.2 机器码证明与 Android 启动修复
 
