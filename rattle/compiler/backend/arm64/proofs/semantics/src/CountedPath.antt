@@ -1,0 +1,76 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64Lower.Homes use Kind
+from A64Semantics.Conditional use arm
+from A64Semantics.Counted use Code, branch, chain, clean, line, source
+from A64Semantics.CountedCheck use check, finish
+from A64Semantics.Defined use left, right
+from A64Semantics.Knowledge use Info, Valid, known, learned
+from A64Semantics.Line use Line, apply
+from A64Semantics.RouteAt use fork
+use A64Semantics.SourceLine as Src
+use A64Semantics.StaticLine as L
+from A64Semantics.Ticks use later, pass, plus
+from A64Semantics.Timed use Prefix
+from A64Semantics.VerifyCode use both
+from Prim.Native.Nat use ℕ, ◌+◌
+from RattleDenotation.Context use Context
+from RattleDenotation.Denotation use run_body
+from RattleDenotation.Expressions use Locals
+from RattleLanguage.Syntax use Ty, skip
+use RattleLanguage.Value as V
+from std.Bool use false, true
+from std.List use List
+from std.Option use some
+from std.Path use ap, ◌∙◌, ◌≡◌
+
+abbrev pub Spared : Code → Locals → Locals → Type 0
+Spared c l r = (i : ℕ) → clean c i ≡ true → r i ≡ l i
+
+mod _ (ctx : Context) (ts : List Ty) (xs : List Kind) where
+  abbrev pub Result : Info → Locals → Code → Type 0
+  Result p l c =
+      (r : Locals) × (d : ℕ) × Prefix ctx ts (source xs c) l r d
+      × Valid (finish p c) r
+      × Spared c l r
+
+  pub single : (p : Info) (l : Locals) (op : Line)
+      → Valid p l
+      → check ts p (line op) ≡ true
+      → Result p l (line op)
+  single p l op v ok =
+      let h = both (both ok).1 in
+      let a = L.sound p l op v h.1 in
+      (apply op l, 0, Src.executes ctx ts xs l op h.0 a.0, a.1,
+        λ i kept. Src.untouched op l i (grind_qf kept))
+
+  pub sequence : (p : Info) (l : Locals) (a b : Code) (r : Result p l a)
+      → Result (finish p a) r.0 b
+      → Result p l (chain a b)
+  sequence p l a b r s =
+      let path : Prefix ctx ts (source xs (chain a b)) l s.0 (r.1 + s.1) = λ tail.
+        r.2 (source xs b tail)
+        ∙ ap (later r.1) (s.2 tail)
+        ∙ plus r.1 s.1 (run_body ctx ts tail s.0) in
+      (s.0, r.1 + s.1, path, s.3, λ i ok. s.4 i (both ok).1 ∙ r.4 i (both ok).0)
+
+  pub yes : (p : Info) (l : Locals) (i : ℕ) (a b : Code)
+      → l i ≡ some (V.bool true)
+      → Result (learned p i true) l a
+      → Result p l (branch i a b)
+  yes p l i a b live r =
+      let step = arm ctx ts l (fork i 0) (source xs a) (source xs b) true live ∙ r.2 skip in
+      let x = (finish (learned p i true) a).tags in
+      let y = (finish (learned p i false) b).tags in
+      (r.0, r.1, λ tail. rw step (simp pass), known _ r.0 λ j. left (x j) (y j) _ j (r.3.0 j),
+        λ j ok. r.4 j (both ok).0)
+
+  pub no : (p : Info) (l : Locals) (i : ℕ) (a b : Code)
+      → l i ≡ some (V.bool false)
+      → Result (learned p i false) l b
+      → Result p l (branch i a b)
+  no p l i a b live r =
+      let step = arm ctx ts l (fork i 0) (source xs a) (source xs b) false live ∙ r.2 skip in
+      let x = (finish (learned p i true) a).tags in
+      let y = (finish (learned p i false) b).tags in
+      (r.0, r.1, λ tail. rw step (simp pass), known _ r.0 λ j. right (x j) (y j) _ j (r.3.0 j),
+        λ j ok. r.4 j (both ok).1)

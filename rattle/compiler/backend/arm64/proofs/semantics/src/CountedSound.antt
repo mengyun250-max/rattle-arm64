@@ -1,0 +1,50 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64Lower.Homes use Kind
+from A64Semantics.Counted use Code, branch, chain, count, line, nop
+from A64Semantics.CountedCheck use check, counter, finish, invariant
+from A64Semantics.CountedLoop use total
+from A64Semantics.CountedPath use Result, no, sequence, single, yes
+from A64Semantics.Defined use condition
+from A64Semantics.Knowledge use Info, Valid, known, learn, learned, plain
+from A64Semantics.Plan use flag
+from A64Semantics.VerifyCode use both
+from RattleDenotation.Context use Context
+from RattleDenotation.Expressions use Locals
+from RattleLanguage.Syntax use Ty
+use RattleLanguage.Value as V
+from std.Bool use false, true
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+mod _ (ctx : Context) (ts : List Ty) (xs : List Kind) where
+  pub sound :
+      (p : Info) (l : Locals) (c : Code) → Valid p l → check ts p c ≡ true → Result ctx ts xs p l c
+  sound p l nop v ok = (l, 0, λ tail. refl, v, λ i _. refl)
+  sound p l (line op) v ok = single ctx ts xs p l op v ok
+  sound p l (chain a b) v ok =
+      let h = both ok in
+      let first = sound p l a v h.0 in
+      let second = sound (finish p a) first.0 b first.3 h.1 in
+      sequence ctx ts xs p l a b first second
+  sound p l (branch i a b) v ok =
+      let h = both ok in
+      let checks = both h.1 in
+      let live = condition (p.tags i) l i h.0 (v.0 i) in
+      let cases : (flag (l i) ≡ true) ⊎ (flag (l i) ≡ false) = grind_qf in
+      elim cases [
+        | inl e ↦
+            let test = live ∙ ap (λ u. some (V.bool u)) e in
+            yes ctx ts xs p l i a b test
+              (sound (learned p i true) l a (learn p l i true v test) checks.0)
+        | inr e ↦
+            let test = live ∙ ap (λ u. some (V.bool u)) e in
+            no ctx ts xs p l i a b test
+              (sound (learned p i false) l b (learn p l i false v test) checks.1)
+      ]
+  sound p l (count i j body) v ok =
+      let h = both ok in
+      let t = p.tags in
+      total ctx ts xs t i j body (counter ts t i j body h.0)
+        (λ u s. sound (plain t) u body (known t u s) h.1) (invariant ts (plain t) body h.1) l v.0

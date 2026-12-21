@@ -1,26 +1,7 @@
 -- SPDX-License-Identifier: Apache-2.0
-from native.List use length
-from A64Execution.Closed use blank
-from A64Execution.Complete use may_end
-from A64Semantics.CallStep use entered
 from A64Semantics.StaticTotal use safe, total
 from A64Semantics.Selector use answer
-from A64Semantics.WordInputs use Words, Signature, entry, pack, given
-@LINKED@
-
--- The kernel checks both the safety of all paths and the existence
--- of a concrete calling convention for every vector of u64 arguments.
-pub initialized : safe fn ≡ true
-unfolding @GRAMMAR@
-initialized = refl
-
-pub signature : Signature fn
-unfolding @GRAMMAR@
-signature = (refl, omega)
-
-pub start : (before : State) (xs : List ℕ) → Stack fn m (entry before @PC@ xs) 0x3fff0
-unfolding @GRAMMAR@
-start before xs = (refl, omega, omega, omega, omega, omega, omega)
+@WORDS_PROOF@
 
 pub always : (c : Context) (s : State) (args : List Value) (fp : ℕ) →
     s.pc ≡ @PC@ → Stack fn m s fp → Arguments c fn args s →

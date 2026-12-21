@@ -43,6 +43,8 @@ if edges != [["place"], ["place"]]:
 PY
 python3 tests/arm64_elf/machine.py --case forward "${target[@]}" --caller-id 14080107602950755806 \
     --elf "$elf" --checked-mir "$elf.mir" --report "$out/forward.json"
+# Prove termination directly from the two counted loops before using the closed formula.
+"${check[@]}" --case counted "${target[@]}" --report "$out/counted.json"
 # Includes the entire --case debit proof and all of its negative tests.
 "${check[@]}" --case charged --report "$out/total.json"
 "${check[@]}" --case checked --certificate "$elf.certificate.antt" --report "$out/checked.json"

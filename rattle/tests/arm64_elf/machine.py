@@ -20,8 +20,8 @@ import tempfile
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from scalar_proof import (AUTOMATIC, DEBIT, DIRECT, FORWARD, LINKED, Wrapper, bind_input,
-                          constant_mutations, direct_site, instance_template)
+from scalar_proof import (AUTOMATIC, DEBIT, DIRECT, FORWARD, LINKED, UNIVERSAL, Wrapper,
+                          bind_input, constant_mutations, direct_site, instance_template)
 
 PROJECT = Path("compiler/backend/arm64/proofs")
 
@@ -550,7 +550,7 @@ def verify_integer(name, elf_path, mir_path, work, report, negative, symbol=None
         entry, = struct.unpack_from("<Q", elf, 24)
         label, folder = symbol, "selector"
         scope = "automatic MIR and ELF correspondence for all normal MIR returns under Stack and Arguments"
-        if name == "total":
+        if name in UNIVERSAL:
             scope = ("linked MIR MayEnd and finite ARM64 return with the same value for every "
                      "u64 argument vector of the selected arity")
         if name == "control":
@@ -621,7 +621,7 @@ def verify_integer(name, elf_path, mir_path, work, report, negative, symbol=None
     needed = {"exact", "place", "all_inputs"}
     if spec:
         needed.add("start")
-    elif name in ("control", *DIRECT):
+    elif name in ("control", "counted", *DIRECT):
         needed.add("observe_at_entry")
     else:
         needed.add("dichotomy_at_entry")
@@ -629,7 +629,7 @@ def verify_integer(name, elf_path, mir_path, work, report, negative, symbol=None
         needed.update({"ready", "computed", "unconditionally"})
     if name in LINKED:
         needed.update({"read_all", "selected", "plain", "ready_to_call"})
-    if name == "total":
+    if name in UNIVERSAL:
         needed.update({"initialized", "signature", "start", "always", "all_words"})
     if site:
         needed.update({"call_word", "at_call", "may_end"})
@@ -729,7 +729,7 @@ def verify_integer(name, elf_path, mir_path, work, report, negative, symbol=None
                 if failure != ["place"]:
                     raise ValueError(f"unexpected rejection for {kind} at word {index}: {failure}")
                 result["negative"][f"elf_{kind}_{index}"] = failure
-        if name in ("control", *DIRECT):
+        if name in ("control", "counted", *DIRECT):
             # B with a negative imm26. Redirect every back edge in turn
             # by one instruction, leaving the other edges untouched.
             for index, word in enumerate(data):
@@ -799,6 +799,17 @@ SEMANTICS_REQUIRED = {
     "A64Semantics.StaticTests": {"bounded", "swapped", "stale", "one_arm_only", "merged",
                                  "nonzero", "wrong_registers", "wraps"},
     "A64Semantics.WordInputs": {"valid", "supplied", "given"},
+    "A64Semantics.Counted": {"source", "clean"},
+    "A64Semantics.SelectCounted": {"select", "trim"},
+    "A64Semantics.SourceLine": {"check", "executes", "untouched"},
+    "A64Semantics.TagOrder": {"forget", "written", "joined"},
+    "A64Semantics.CountedCheck": {"check", "counter", "invariant"},
+    "A64Semantics.CountedPath": {"single", "sequence", "yes", "no"},
+    "A64Semantics.CountedLoop": {"one", "loop", "total"},
+    "A64Semantics.CountedSound": {"sound"},
+    "A64Semantics.CountedTotal": {"parse", "verify", "safe", "termination", "ends", "total"},
+    "A64Semantics.CountedTests": {"countdown", "different_guard", "changed_slot", "wrong_input",
+                                  "increment", "no_change", "overwritten", "reused", "nested"},
     "A64Semantics.Domain": {"supplied", "applied"},
     "A64Semantics.Failure": {"underflow", "overflow", "distinct"},
     "A64Semantics.Unsafe": {"strict", "pair_op", "check_op"},
@@ -1720,9 +1731,9 @@ def main():
     parser.add_argument("--literal-mir", type=Path, help="verdict --mir file for --case literal --elf PIE")
     parser.add_argument("--call-site", type=lambda x: int(x, 0),
                         help="ELF address of the direct BL for --case invoke or forward, if multiple calls exist")
-    parser.add_argument("--symbol", help="exact defined ELF function name for --case selector, total, control, invoke or forward")
+    parser.add_argument("--symbol", help="exact defined ELF function name for --case selector, total, control, counted, invoke or forward")
     parser.add_argument("--caller-id", type=lambda x: int(x, 0), help="verdict MIR item ID of the caller for --case forward")
-    parser.add_argument("--function-id", type=lambda x: int(x, 0), help="verdict MIR item ID for --case selector, total, control, invoke or forward")
+    parser.add_argument("--function-id", type=lambda x: int(x, 0), help="verdict MIR item ID for --case selector, total, control, counted, invoke or forward")
     parser.add_argument("--checked-mir", type=Path, help="verdict --mir of this checked executable")
     parser.add_argument("--certificate", type=Path, help="also demand a byte-identical compiler certificate")
     parser.add_argument("--selection-mir", type=Path, help="verdict --mir file for --case selection --elf PIE")
@@ -1762,7 +1773,7 @@ def main():
     if args.call_site is not None and args.case not in ("invoke", "forward"):
         parser.error("--call-site requires --case invoke or forward")
     if (args.symbol is not None or args.function_id is not None) and args.case not in AUTOMATIC:
-        parser.error("--symbol and --function-id require --case selector, total, control, invoke or forward")
+        parser.error("--symbol and --function-id require --case selector, total, control, counted, invoke or forward")
     if args.case in SCALARS or args.case in AUTOMATIC:
         if not args.elf or not args.checked_mir or args.certificate or args.literal_mir:
             parser.error(f"--case {args.case} needs --elf and --checked-mir")

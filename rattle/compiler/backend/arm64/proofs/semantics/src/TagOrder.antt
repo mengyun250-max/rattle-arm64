@@ -1,0 +1,62 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64Semantics.Defined use Slot, Tags, TrueAt, bit, join, number, numeric, put, unknown
+from Prim.Native.Nat use ℕ
+from RattleDenotation.Expressions use Locals
+from native.Bool use eqb
+from std.Bool use Bool, false, true
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Path use refl, sym, ◌∙◌, ◌≡◌
+
+-- A loop invariant may forget new locals assigned in the loop. All
+-- previously known slots must retain their class across each write.
+abbrev pub Extends : Tags → Tags → Type 0
+Extends p q = (i : ℕ) → (p i ≡ unknown) ⊎ (q i ≡ p i)
+
+pub identity : (p : Tags) → Extends p p
+identity p i = inr refl
+
+pub trans : (p q r : Tags) → Extends p q → Extends q r → Extends p r
+trans p q r a b i = elim (a i) [
+  | inl h ↦ inl h
+  | inr h ↦ elim (b i) [ inl k ↦ inl (sym h ∙ k) | inr k ↦ inr (k ∙ h) ]
+]
+
+pub forget : (p q : Tags) (l : Locals) → Extends p q → TrueAt q l → TrueAt p l
+forget p q l h a i = elim (h i) [ inl e ↦ rw e tt | inr e ↦ rw (sym e) (a i) ]
+
+abbrev pub allows : Slot → Slot → Bool
+allows unknown _ = true
+allows number number = true
+allows bit bit = true
+allows _ _ = false
+
+pub permitted : (a b : Slot) → allows a b ≡ true → (a ≡ unknown) ⊎ (b ≡ a)
+permitted unknown b h = inl refl
+permitted number number h = inr refl
+permitted bit bit h = inr refl
+permitted _ _ h = grind_qf
+
+pub numeric_allowed : (a : Slot) → numeric a ≡ true → allows a number ≡ true
+numeric_allowed number h = refl
+numeric_allowed _ h = grind_qf
+
+pub written : (p : Tags) (d : ℕ) (b : Slot) → allows (p d) b ≡ true → Extends p (put p d b)
+written p d b ok i =
+    let test : (d ≡ i) ⊎ (d ≢ i) = omega in
+    elim test [
+      | inl e ↦ let z : eqb d i ≡ true = grind_qf e in rw (z, sym e) (permitted (p d) b ok)
+      | inr e ↦ let z : eqb d i ≡ false = grind_qf e in inr (rw z refl)
+    ]
+
+pub joined : (p q r : Tags) → Extends p q → Extends p r → Extends p (join q r)
+joined p q r a b i =
+    let self : (s : Slot) → join (λ _. s) (λ _. s) i ≡ s = λ s.
+      elim s as (λ x. join (λ _. x) (λ _. x) i ≡ x) [
+        | unknown ↦ refl
+        | number ↦ refl
+        | bit ↦ refl
+      ] in
+    elim (a i) [
+      | inl h ↦ inl h
+      | inr h ↦ elim (b i) [ inl k ↦ inl k | inr k ↦ inr (rw (h, k) (self (p i))) ]
+    ]

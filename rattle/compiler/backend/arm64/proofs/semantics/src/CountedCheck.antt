@@ -1,0 +1,91 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64Semantics.Counted use Code, branch, chain, clean, count, dst, line, nop
+from A64Semantics.Defined use Slot, Tags, bit, boolean, number, numeric
+from A64Semantics.Knowledge use Info, learned, merge, plain
+from A64Semantics.Line use Line, cmp_ri, cmp_rr, copy64, literal64, ri, rr
+from A64Semantics.OperandsAt use is_bool, is_word, pick_bool, pick_word
+use A64Semantics.SourceLine as Src
+use A64Semantics.StaticLine as L
+from A64Semantics.TagOrder use Extends, allows, identity, joined, trans, written
+from A64Semantics.VerifyCode use both
+from Prim.Native.Nat use ℕ
+use RattleLanguage.Syntax as S
+from RattleLanguage.Syntax use Ty
+from native.Bool use eqb
+from native.List use get_elem?
+from std.Bool use Bool, false, not, true, ◌&&◌
+from std.List use List
+from std.Logic use ◌≢◌
+from std.Option use some
+from std.Path use ◌≡◌
+
+abbrev pub kind : Line → Slot
+kind (cmp_rr t d a b) = bit
+kind (cmp_ri t d a x) = bit
+kind _ = number
+
+abbrev pub finish : Info → Code → Info
+finish p nop = p
+finish p (line op) = L.finish p op
+finish p (chain a b) = finish (finish p a) b
+finish p (branch i a b) = merge (finish (learned p i true) a) (finish (learned p i false) b)
+finish p (count i j body) = plain p.tags
+
+abbrev pub guard : List Ty → Tags → ℕ → ℕ → Code → Bool
+guard ts t i j body =
+    numeric (t i)
+    && (allows (t j) bit
+        && (not (eqb i j)
+            && (is_word (get_elem? ts i) && (is_bool (get_elem? ts j) && clean body i))))
+
+abbrev pub check : List Ty → Info → Code → Bool
+check ts p nop = true
+check ts p (line op) = allows (p.tags (dst op)) (kind op) && (Src.check ts op && L.check p op)
+check ts p (chain a b) = check ts p a && check ts (finish p a) b
+check ts p (branch i a b) =
+    boolean (p.tags i) && (check ts (learned p i true) a && check ts (learned p i false) b)
+check ts p (count i j body) = guard ts p.tags i j body && check ts (plain p.tags) body
+
+pub one : (p : Info) (op : Line)
+    → allows (p.tags (dst op)) (kind op) ≡ true
+    → Extends p.tags (L.finish p op).tags
+one p (copy64 d a) h = written p.tags d number h
+one p (literal64 d x k) h = written p.tags d number h
+one p (rr f s d a b) h = written p.tags d number h
+one p (ri f s d a x) h = written p.tags d number h
+one p (cmp_rr t d a b) h = written p.tags d bit h
+one p (cmp_ri t d a x) h = written p.tags d bit h
+
+pub invariant :
+    (ts : List Ty) (p : Info) (c : Code) → check ts p c ≡ true → Extends p.tags (finish p c).tags
+invariant ts p nop ok = identity p.tags
+invariant ts p (line op) ok = one p op (both ok).0
+invariant ts p (chain a b) ok =
+    let h = both ok in
+    trans p.tags (finish p a).tags (finish (finish p a) b).tags (invariant ts p a h.0)
+      (invariant ts (finish p a) b h.1)
+invariant ts p (branch i a b) ok =
+    let h = both (both ok).1 in
+    let u = learned p i true in
+    let w = learned p i false in
+    joined p.tags (finish u a).tags (finish w b).tags (invariant ts u a h.0) (invariant ts w b h.1)
+invariant ts p (count i j a) ok = identity p.tags
+
+abbrev pub Counter : List Ty → Tags → ℕ → ℕ → Code → Type 0
+Counter ts t i j body =
+    (numeric (t i) ≡ true)
+    × (allows (t j) bit ≡ true)
+    × (i ≢ j)
+    × (get_elem? ts i ≡ some (S.int S.u64))
+    × (get_elem? ts j ≡ some S.bool)
+    × (clean body i ≡ true)
+
+pub counter : (ts : List Ty) (t : Tags) (i j : ℕ) (body : Code)
+    → guard ts t i j body ≡ true
+    → Counter ts t i j body
+counter ts t i j body ok =
+    let a = both ok in
+    let b = both a.1 in
+    let c = both b.1 in
+    let d = both c.1 in
+    let e = both d.1 in (a.0, b.0, grind_qf c.0, pick_word _ d.0, pick_bool _ e.0, e.1)

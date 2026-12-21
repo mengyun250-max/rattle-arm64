@@ -1,0 +1,112 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Word use W
+from A64Lower.Homes use Kind
+from A64Semantics.Binary use integer
+from A64Semantics.Counted use Code, count, source
+from A64Semantics.CountedCheck use Counter, finish
+from A64Semantics.CountedPath use Result, Spared
+from A64Semantics.CounterStep use continue, counted, dec, flag, has, put, stop, subtract
+use A64Semantics.Defined as D
+from A64Semantics.Defined use Tags, TrueAt, bit, mark, number, word, write
+from A64Semantics.Iteration use break_out, leave, restart
+from A64Semantics.Knowledge use known, plain
+from A64Semantics.Line use value
+from A64Semantics.Representation use other, same
+from A64Semantics.TagOrder use Extends, forget, numeric_allowed, written
+from A64Semantics.Ticks use later, plus
+from A64Semantics.VerifyCode use both
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌
+from RattleDenotation.Context use Context
+from RattleDenotation.Denotation use exiting, normally, run_body, run_statement
+from RattleDenotation.Expressions use Locals
+use RattleLanguage.Syntax as S
+from RattleLanguage.Syntax use Ty, skip, ◌⨾◌
+use RattleLanguage.Value as V
+from RattleTrees.Proofs.Tree use pure-bind
+from RattleTrees.Tree use pure, step as tick
+from std.Bool use Bool, false, true
+from std.List use List
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- A body may take a data-dependent number of silent steps. The
+-- induction measure counts only the remaining *outer* iterations.
+mod _ (ctx : Context) (ts : List Ty) (xs : List Kind) (t : Tags) (i j : ℕ) (body : Code)
+    (ok : Counter ts t i j body) where
+  abbrev pub BodyRuns : Type 0
+  BodyRuns = (l : Locals) → TrueAt t l → Result ctx ts xs (plain t) l body
+
+  abbrev work : S.Body
+  work = source xs body (dec i ⨾ skip)
+
+  abbrev program : S.Body
+  program = counted i j work
+
+  pub set_flag : (l : Locals) (b : Bool) → TrueAt t l → TrueAt t (flag l j b)
+  set_flag l b h = forget t (D.put t j bit) (flag l j b) (written t j bit ok.1) (mark t l j b h)
+
+  pub decrement : (l : Locals) (k : ℕ) → k < W → TrueAt t l → TrueAt t (put l i k)
+  decrement l k small h =
+      forget t (D.put t i number) (put l i k) (written t i number (numeric_allowed (t i) ok.0))
+        (write t l i k h small)
+
+  pub one :
+      BodyRuns
+      → Extends t (finish (plain t) body).tags
+      → (k : ℕ) (l : Locals) → suc k < W
+      → TrueAt t l
+      → has l i (suc k)
+      → (r : Locals) × (d : ℕ) × TrueAt t r
+        × has r i k
+        × Spared (count i j body) l r
+        × (run_body ctx ts program l ≡ later d (pure (normally r)))
+  one run keeps k l small h read =
+      let u = flag l j true in
+      let a = run u (set_flag l true h) in
+      let after = forget t _ a.0 keeps a.3.0 in
+      let prior : has a.0 i (suc k) =
+        a.4 i ok.5 ∙ other l j i (V.bool true) (λ e. ok.2 (sym e)) ∙ read in
+      let r = put a.0 i k in
+      let dec_one = subtract ctx ts a.0 i k small prior ok.3 in
+      let tail : run_body ctx ts (dec i ⨾ skip) a.0 ≡ pure (normally r) =
+        rw dec_one (simp pure-bind) in
+      let path = a.2 (dec i ⨾ skip) ∙ ap (later a.1) tail in
+      let spare : Spared (count i j body) l r = λ z test.
+        let b = both test in
+        let c = both b.1 in
+        other a.0 i z (integer true k) (grind_qf b.0)
+        ∙ a.4 z c.1
+        ∙ other l j z (V.bool true) (grind_qf c.0) in
+      (r, a.1, decrement a.0 k omega after, same a.0 i (integer true k), spare,
+        continue ctx ts l r i j k a.1 work small read ok.4 path)
+
+  pub loop :
+      BodyRuns
+      → Extends t (finish (plain t) body).tags
+      → (k : ℕ) (l : Locals) → k < W
+      → TrueAt t l
+      → has l i k
+      → (r : Locals) × (d : ℕ) × TrueAt t r
+        × Spared (count i j body) l r
+        × (run_statement ctx ts (S.loop program) l ≡ later d (pure (exiting 0 r)))
+  loop run keeps zero l small h read =
+      let r = flag l j false in
+      let end = stop ctx ts l i j work read ok.4 in
+      (r, 0, set_flag l false h, λ z test. other l j z (V.bool false) (grind_qf test),
+        leave ctx ts program l (exiting 1 r) (exiting 0 r) 0 end refl)
+  loop run keeps (suc k) l small h read =
+      let a = one run keeps k l small h read in
+      let b = loop run keeps k a.0 omega a.2 a.3 in
+      let out = pure (exiting 0 b.0) in
+      let start = restart ctx ts program l a.0 (normally a.0) a.1 a.5 refl in
+      let path = start ∙ ap (λ z. later a.1 (tick z)) b.4 ∙ plus a.1 (suc b.1) out in
+      (b.0, a.1 + suc b.1, b.2, λ z test. b.3 z test ∙ a.4 z test, path)
+
+  pub total :
+      BodyRuns
+      → Extends t (finish (plain t) body).tags
+      → (l : Locals) → TrueAt t l
+      → Result ctx ts xs (plain t) l (count i j body)
+  total run keeps l h =
+      let k = word t l i h ok.0 in
+      let a = loop run keeps (value l i) l k.0 h k.1 in
+      (a.0, a.1, break_out ctx ts program l a.0 a.1 a.4, known t a.0 a.2, a.3)

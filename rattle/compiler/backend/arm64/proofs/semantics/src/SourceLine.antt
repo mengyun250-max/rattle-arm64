@@ -1,0 +1,85 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Word use W
+from A64Lower.ArithImm use amount
+from A64Lower.Homes use Kind
+from A64Semantics.Binary use typed
+use A64Semantics.Comparison as C
+from A64Semantics.Composition use FollowsBody
+from A64Semantics.Counted use dst
+from A64Semantics.Immediate use immediate, immediate_fits
+use A64Semantics.ImmediateTest as I
+from A64Semantics.Line use
+    Line, apply, cmp_ri, cmp_rr, copy64, fragment, literal64, ready, ri, rr, value
+from A64Semantics.OneAt use field
+from A64Semantics.OperandsAt use is_bool, is_word, pick_bool, pick_word
+from A64Semantics.Representation use other
+from A64Semantics.Statement use action, literal
+from A64Semantics.VerifyCode use both
+from Prim.Native.Nat use ℕ
+from RattleDenotation.Context use Context
+from RattleDenotation.Expressions use Locals
+from RattleLanguage.Syntax use Ty, copy
+from RattleTrees.Proofs.Tree use pure-bind
+from native.Bool use eqb, ltb
+from native.List use get_elem?
+from std.Bool use Bool, true, ◌&&◌
+from std.List use List
+from std.Logic use ◌≢◌
+from std.Path use ◌≡◌
+
+-- Only MIR-side obligations. This does not inspect or assume any
+-- machine state that might be reached by a later iteration.
+abbrev pub check : List Ty → Line → Bool
+check ts (literal64 d x k) = is_word (get_elem? ts d)
+check ts (copy64 d a) = is_word (get_elem? ts d)
+check ts (rr f s d a b) = is_word (get_elem? ts d)
+check ts (ri f s d a x) =
+    is_word (get_elem? ts d) && (ltb (field x) 8192 && eqb (amount (field x)) x)
+check ts (cmp_rr t d a b) = is_bool (get_elem? ts d)
+check ts (cmp_ri t d a x) = is_bool (get_elem? ts d) && ltb x W
+
+pub executes : (ctx : Context) (ts : List Ty) (xs : List Kind) (l : Locals) (op : Line)
+    → check ts op ≡ true
+    → ready op l
+    → FollowsBody ctx ts (fragment xs op) l (apply op l)
+executes ctx ts xs l (literal64 d x k) h r tail =
+    let dest = pick_word (get_elem? ts d) h in
+    rw (literal ctx l true x k) (simp (pure-bind, dest, typed ctx true x k))
+executes ctx ts xs l (copy64 d a) h r tail =
+    let dest = pick_word (get_elem? ts d) h in
+    rw r.1 (simp (pure-bind, dest, typed ctx true (value l a) r.0))
+executes ctx ts xs l (rr f s d a b) h r tail =
+    let dest = pick_word (get_elem? ts d) h in
+    let sub =
+      action ctx ts l f true s d a (copy b) (value l a) (value l b) r.0.0 r.1.0 dest r.0.1 r.1.1
+        r.2 in
+    rw sub (simp pure-bind)
+executes ctx ts xs l (ri f s d a x) h r tail =
+    let pair = both h in
+    let bound = both {a = ltb (field x) 8192} {b = eqb (amount (field x)) x} pair.1 in
+    let dest = pick_word (get_elem? ts d) pair.0 in
+    let k = field x in
+    let y = amount k in
+    let ok = immediate_fits true k (grind_qf bound.0) in
+    let same : y ≡ x = grind_qf bound.1 in
+    let sub =
+      action ctx ts l f true s d a (immediate true k) (value l a) y r.0.0 ok dest r.0.1
+        (literal ctx l true y ok) (rw same r.1) in
+    rw sub (simp pure-bind)
+executes ctx ts xs l (cmp_rr t d a b) h r tail =
+    let dest = pick_bool (get_elem? ts d) h in
+    let cmp = C.perform ctx ts l t true a b d (value l a) (value l b) r.0.0 r.0.1 r.1.1 dest in
+    rw cmp (simp pure-bind)
+executes ctx ts xs l (cmp_ri t d a x) h r tail =
+    let z = both h in
+    let dest = pick_bool (get_elem? ts d) z.0 in
+    let cmp = I.perform ctx ts l t true a d (value l a) x r.0 r.1 (grind_qf z.1) dest in
+    rw cmp (simp pure-bind)
+
+pub untouched : (op : Line) (l : Locals) (i : ℕ) → dst op ≢ i → apply op l i ≡ l i
+untouched (literal64 d x k) l i h = other l d i _ h
+untouched (copy64 d a) l i h = other l d i _ h
+untouched (rr f s d a b) l i h = other l d i _ h
+untouched (ri f s d a x) l i h = other l d i _ h
+untouched (cmp_rr t d a b) l i h = other l d i _ h
+untouched (cmp_ri t d a x) l i h = other l d i _ h

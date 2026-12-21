@@ -1,0 +1,61 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Selection and static counter checks remain separate. These
+-- witnesses reject malformed loops even without an ELF candidate.
+use A64Semantics.Control as C
+from A64Semantics.Counted use count, line, nop
+from A64Semantics.CountedCheck use check
+from A64Semantics.Defined use initial
+from A64Semantics.Knowledge use plain
+from A64Semantics.Line use cmp_ri, copy64, ri
+from A64Semantics.Order use Different
+from A64Semantics.Plan use single, stop
+from A64Semantics.SelectCounted use Parsed, select
+from Prim.Native.Nat use ℕ
+use RattleLanguage.Syntax as S
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+abbrev types : List S.Ty
+types = [ S.int S.u64, S.int S.u64, S.bool, S.bool ]
+
+abbrev loop : ℕ → ℕ → ℕ → Bool → ℕ → C.Code
+loop gate dst src sub step =
+    let tail = C.basic stop in
+    let test = C.chain (C.basic (single (cmp_ri Different 2 0 0))) tail in
+    let dec = C.basic (single (ri true sub dst src step)) in C.cycle test gate (C.chain dec tail)
+
+abbrev accepts : (c : C.Code) → Option (Parsed c) → Bool
+accepts c none = false
+accepts c (some a) = check types (plain (initial 2)) a.0
+
+abbrev good : C.Code → Bool
+good c = accepts c (select c)
+
+pub countdown : good (loop 2 0 0 true 1) ≡ true
+countdown = refl
+
+pub different_guard : good (loop 3 0 0 true 1) ≡ false
+different_guard = refl
+
+pub changed_slot : good (loop 2 1 0 true 1) ≡ false
+changed_slot = refl
+
+pub wrong_input : good (loop 2 0 1 true 1) ≡ false
+wrong_input = refl
+
+pub increment : good (loop 2 0 0 false 1) ≡ false
+increment = refl
+
+pub no_change : good (loop 2 0 0 true 0) ≡ false
+no_change = refl
+
+pub overwritten : check types (plain (initial 2)) (count 0 2 (line (copy64 0 1))) ≡ false
+overwritten = refl
+
+pub reused : check types (plain (initial 2)) (count 0 2 (count 0 3 nop)) ≡ false
+reused = refl
+
+pub nested : check types (plain (initial 2)) (count 0 2 (count 1 3 nop)) ≡ true
+nested = refl

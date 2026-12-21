@@ -1,0 +1,101 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Machine use Map, State
+from A64.Word use W
+from A64Semantics.Binary use integer, typed
+from A64Semantics.ControlCorrect use accepts, preserves_result
+from A64Semantics.Counted use Code, source
+from A64Semantics.CountedCheck use check, finish
+from A64Semantics.CountedSound use sound
+from A64Semantics.Defined use initial, numeric, start, word
+from A64Semantics.Knowledge use known, plain
+from A64Semantics.Line use value
+from A64Semantics.OperandsAt use is_word, pick_word
+from A64Semantics.SelectControl use Selected, choose
+from A64Semantics.SelectCounted use Parsed, select
+from A64Semantics.Selector use Arguments, Stack, slots_of
+from A64Semantics.Ticks use later
+from A64Semantics.VerifyCode use both
+from A64Semantics.Whole use ReturnsAfter, full, meaning_delayed
+from Prim.Native.Nat use ℕ, ◌<◌
+from RattleDenotation.Context use Context
+from RattleDenotation.Denotation use run_function
+use RattleLanguage.Syntax as S
+from RattleLanguage.Syntax use Function, copy, local_types, skip, ◌⨾◌
+from RattleLanguage.Value use Value
+from RattleTrees.Tree use pure
+from native.List use get_elem?, length
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List
+from std.Option use Option, none, some, some-injective
+from std.Path use subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub SelectedBody : Function → Type 0
+SelectedBody fn = (p : Code) × (i : ℕ) × (fn.body ≡ full (source (slots_of fn) p) i)
+
+abbrev ranked :
+    (fn : Function) (a : Selected fn.body) → Option (Parsed a.0) → Option (SelectedBody fn)
+ranked fn a none = none
+ranked fn a (some b) =
+    let xs = slots_of fn in some (b.0, a.1, a.2 xs ∙ b.1 xs (S.return (copy a.1) ⨾ skip))
+
+abbrev pub parse : (fn : Function) → Option (Selected fn.body) → Option (SelectedBody fn)
+parse fn none = none
+parse fn (some a) = ranked fn a (select a.0)
+
+abbrev pub verify : (fn : Function) → Option (SelectedBody fn) → Bool
+verify fn none = false
+verify fn (some a) =
+    let p = plain (initial (length fn.parameters)) in
+    is_word (some fn.result) && (check (local_types fn) p a.0 && numeric ((finish p a.0).tags a.1))
+
+abbrev pub safe : Function → Bool
+safe fn = verify fn (parse fn (choose fn.body))
+
+abbrev pub Ends : Context → Function → List Value → Type 0
+Ends ctx fn args =
+    (d : ℕ) × (x : ℕ) × (x < W) × (run_function ctx fn args ≡ later d (pure (integer true x)))
+
+pub termination :
+    (ctx : Context) (fn : Function) (args : List Value) (s : State) (a : Option (SelectedBody fn))
+    → verify fn a ≡ true
+    → Arguments ctx fn args s
+    → Ends ctx fn args
+termination ctx fn args s none ok given = grind_qf
+termination ctx fn args s (some a) ok given =
+    let l = get_elem? args in
+    let xs = slots_of fn in
+    let t = initial (length fn.parameters) in
+    let p = plain t in
+    let first = known t l (rw (← given.0) (start s.r args given.2)) in
+    let h = both ok in
+    let ty = some-injective _ _ (pick_word (some fn.result) h.0) in
+    let facts = both h.1 in
+    let run = sound ctx (local_types fn) xs p l a.0 first facts.0 in
+    let out = word (finish p a.0).tags run.0 a.1 run.3.0 facts.1 in
+    let x = value run.0 a.1 in
+    (run.1, x, out.0,
+      meaning_delayed run.1 ctx fn args (source xs a.0) run.0 a.1 (integer true x)
+        (given.1, a.2, out.1, rw ty (typed ctx true x out.0)) run.2)
+
+pub ends : (ctx : Context) (fn : Function) (args : List Value) (s : State)
+    → safe fn ≡ true
+    → Arguments ctx fn args s
+    → Ends ctx fn args
+ends ctx fn args s = termination ctx fn args s (parse fn (choose fn.body))
+
+abbrev pub Runs : Context → Function → List Value → Map → State → Type 0
+Runs ctx fn args m s =
+    (d : ℕ) × (x : ℕ) × (x < W) × ReturnsAfter d ctx fn args (integer true x) x m s
+
+pub total : (ctx : Context) (fn : Function) (args : List Value) (m : Map) (s : State) (fp : ℕ)
+    → accepts fn m s.pc ≡ true
+    → safe fn ≡ true
+    → Stack fn m s fp
+    → Arguments ctx fn args s
+    → Runs ctx fn args m s
+total ctx fn args m s fp code ok stack given =
+    let a = ends ctx fn args s ok given in
+    let v = integer true a.1 in
+    let h = preserves_result ctx fn args m s fp a.0 v code stack given a.3 in
+    let same : a.1 ≡ h.0 = grind_qf h.1 in
+    (a.0, a.1, a.2, subst (λ x. ReturnsAfter a.0 ctx fn args v x m s) (sym same) h.2)

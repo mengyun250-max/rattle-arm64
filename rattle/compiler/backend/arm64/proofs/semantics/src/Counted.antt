@@ -1,0 +1,44 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64Lower.Homes use Kind
+from A64Semantics.Composition use Fragment, empty, seq
+from A64Semantics.Conditional use either
+from A64Semantics.CounterStep use counted, dec
+from A64Semantics.Iteration use repeated
+from A64Semantics.Line use Line, cmp_ri, cmp_rr, copy64, fragment, literal64, ri, rr
+from A64Semantics.RouteAt use fork
+from Prim.Native.Nat use ℕ
+from RattleLanguage.Syntax use skip, ◌⨾◌
+from native.Bool use eqb
+from std.Bool use Bool, not, true, ◌&&◌
+from std.List use List
+
+-- The decrement is part of the syntax of a counted loop. The prefix
+-- may include other loops but must leave this counter unchanged.
+pub data Code : Type 0 where
+  nop : Code
+  line : Line → Code
+  chain : Code → Code → Code
+  branch : ℕ → Code → Code → Code
+  count : (counter flag : ℕ) → Code → Code
+
+abbrev pub source : List Kind → Code → Fragment
+source xs nop = empty
+source xs (line op) = fragment xs op
+source xs (chain p q) = seq (source xs p) (source xs q)
+source xs (branch i p q) = either (fork i 0) (source xs p) (source xs q)
+source xs (count i j p) = repeated (counted i j (source xs p (dec i ⨾ skip)))
+
+abbrev pub dst : Line → ℕ
+dst (copy64 d a) = d
+dst (literal64 d x h) = d
+dst (rr f s d a b) = d
+dst (ri f s d a x) = d
+dst (cmp_rr t d a b) = d
+dst (cmp_ri t d a x) = d
+
+abbrev pub clean : Code → ℕ → Bool
+clean nop i = true
+clean (line op) i = not (eqb (dst op) i)
+clean (chain p q) i = clean p i && clean q i
+clean (branch j p q) i = clean p i && clean q i
+clean (count a j p) i = not (eqb a i) && (not (eqb j i) && clean p i)

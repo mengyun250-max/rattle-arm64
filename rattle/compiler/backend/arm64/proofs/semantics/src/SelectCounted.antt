@@ -1,0 +1,87 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64Lower.Homes use Kind
+use A64Semantics.Control as C
+from A64Semantics.Counted use Code, branch, chain, count, line, nop, source
+from A64Semantics.CounterStep use dec
+from A64Semantics.Line use cmp_ri, ri
+from A64Semantics.Order use Different
+from A64Semantics.Plan use single, stop
+from A64Semantics.Select use prove
+from Prim.Native.Nat use zero, ℕ
+from RattleLanguage.Syntax use Body, skip, ◌⨾◌
+from native.Bool use eqb
+from std.Bool use true, ◌&&◌
+from std.List use List
+from std.Option use Option, none, some
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+abbrev Trim : ℕ → Code → Type 0
+Trim i p = (q : Code) × ((xs : List Kind) → source xs p skip ≡ source xs q (dec i ⨾ skip))
+
+abbrev last : (i d a x : ℕ)
+    → Option ((eqb d i && (eqb a i && eqb x 1)) ≡ true)
+    → Option (Trim i (chain (line (ri true true d a x)) nop))
+last i d a x none = none
+last i d a x (some h) =
+    let target : d ≡ i = grind_qf h in
+    let src : a ≡ i = grind_qf h in
+    let amount : x ≡ 1 = grind_qf h in some (nop, λ xs. rw (target, src, amount) refl)
+
+abbrev prepend : (i : ℕ) (p q : Code) → Option (Trim i q) → Option (Trim i (chain p q))
+prepend i p q none = none
+prepend i p q (some a) = some (chain p a.0, λ xs. ap (source xs p) (a.1 xs))
+
+abbrev pub trim : (i : ℕ) (p : Code) → Option (Trim i p)
+trim i (chain (line (ri true true d a x)) nop) =
+    last i d a x (prove (eqb d i && (eqb a i && eqb x 1)))
+trim i (chain p q) = prepend i p q (trim i q)
+trim i _ = none
+
+abbrev pub Parsed : C.Code → Type 0
+Parsed c = (p : Code) × ((xs : List Kind) (tail : Body) → C.source xs c tail ≡ source xs p tail)
+
+abbrev sequence :
+    (p q : C.Code) → Option (Parsed p) → Option (Parsed q) → Option (Parsed (C.chain p q))
+sequence p q (some a) (some b) =
+    some (chain a.0 b.0, λ xs tail. a.1 xs _ ∙ ap (source xs a.0) (b.1 xs tail))
+sequence p q _ _ = none
+
+abbrev on : (i : ℕ) (p : C.Code) → Option (Parsed p) → Option (Parsed (C.when_true i p))
+on i p none = none
+on i p (some a) = some (branch i a.0 nop, λ xs tail. rw (a.1 xs skip) refl)
+
+abbrev arms : (i : ℕ) (p q : C.Code)
+    → Option (Parsed p)
+    → Option (Parsed q)
+    → Option (Parsed (C.branch i p q))
+arms i p q (some a) (some b) =
+    some (branch i a.0 b.0, λ xs tail. rw (a.1 xs skip, b.1 xs skip) refl)
+arms i p q _ _ = none
+
+abbrev guard : ℕ → ℕ → C.Code
+guard i j = C.chain (C.basic (single (cmp_ri Different j i zero))) (C.basic stop)
+
+abbrev loop : (i j gate : ℕ) (work : C.Code) (a : Parsed work)
+    → Option (eqb j gate ≡ true)
+    → Option (Trim i a.0)
+    → Option (Parsed (C.cycle (guard i j) gate work))
+loop i j gate work a (some h) (some b) =
+    let same : gate ≡ j = grind_qf h in
+    some (count i j b.0, λ xs tail. rw (same, a.1 xs skip ∙ b.1 xs) refl)
+loop i j gate work a _ _ = none
+
+abbrev cycle : (pre : C.Code) (gate : ℕ) (work : C.Code)
+    → Option (Parsed work)
+    → Option (Parsed (C.cycle pre gate work))
+cycle (C.chain (C.basic (single (cmp_ri Different j i zero))) (C.basic stop)) gate work (some a) =
+    loop i j gate work a (prove (eqb j gate)) (trim i a.0)
+cycle _ _ _ _ = none
+
+abbrev pub select : (c : C.Code) → Option (Parsed c)
+select (C.basic stop) = some (nop, λ xs tail. refl)
+select (C.basic (single op)) = some (line op, λ xs tail. refl)
+select (C.basic _) = none
+select (C.chain p q) = sequence p q (select p) (select q)
+select (C.when_true i p) = on i p (select p)
+select (C.branch i p q) = arms i p q (select p) (select q)
+select (C.cycle pre i p) = cycle pre i p (select p)

@@ -195,7 +195,7 @@ python3 tests/arm64_elf/machine.py --case selector --symbol arm64_clamp::clamp \
 [StaticPlan.sound](semantics/src/StaticPlan.antt) 从两侧分支的静态检查推出实际路径满足
 `Ready`。[StaticTotal.total](semantics/src/StaticTotal.antt) 因而只需栈和参数符合调用约定，
 即可推出原版函数正常返回且机器经过有限步返回同一个 u64。
-[all_words](../../../../tests/arm64_elf/selector/Total.antt.in) 用至多六个 u64 构造参数向量，
+[all_words](../../../../tests/arm64_elf/selector/TotalWords.antt.in) 用至多六个 u64 构造参数向量，
 在 SP 为 `0x40000`、X27 为 `0x30000` 的入口证明栈空间足够，
 再用整份链接程序证明以该函数为入口的 `MayEnd`。此实例要求无泛型、可按空内存初始化，
 调用参数个数与函数签名一致。拒绝仅表示当前规则不能建立这个全称结论。
@@ -242,6 +242,31 @@ python3 tests/arm64_elf/machine.py --case control --symbol arm64_debit::debit \
     --function-id 2752669733290446812 --elf "$out/debit-test/debit" \
     --checked-mir "$out/debit-test/debit.mir" --negative
 ```
+
+### 递减循环的自动全输入证明
+
+`--case counted` 同时检查机器码和源函数的终止性。它适用于形如
+`while n != 0 { ...; n -= 1; }` 的 u64 循环。循环体可包含条件和同类嵌套循环。
+[SelectCounted](semantics/src/SelectCounted.antt) 从 `control` 的选择结果中识别比较、
+分支及末尾严格减一的源和目标，证明重建后的语句仍是原 MIR。
+[CountedCheck](semantics/src/CountedCheck.antt) 检查其余语句的读取、严格算术、
+守卫槽类型和写入位置，禁止在末尾减一前改写该计数器，包括经由内层循环的写入。
+[TagOrder](semantics/src/TagOrder.antt) 证明每次重启都能恢复入口所需的初始化条件。
+
+[CountedLoop](semantics/src/CountedLoop.antt) 对当前计数器归纳，允许每轮耗费不同的内部步骤。
+[CountedTotal](semantics/src/CountedTotal.antt) 把得到的有限正常执行交给 `control` 的机器定理。
+[all_words](../../../../tests/arm64_elf/control/TotalWords.antt.in) 使用和 `total` 相同的参数与栈约定，
+对每组输入给出内部步数、u64 结果、原版 `MayEnd` 及机器返回的证据。检查不读样例的归纳证明，
+也不要求提供循环次数或结果公式。无法识别的循环仍可单独尝试 `--case control`。
+
+```sh
+elf="$out/debit-test/debit"
+python3 tests/arm64_elf/machine.py --case counted --symbol arm64_debit::debit \
+    --function-id 2752669733290446812 --elf "$elf" --checked-mir "$elf.mir" --negative
+```
+
+[CountedTests](semantics/src/CountedTests.antt) 检查守卫不匹配、递减不同的变量、
+自增、减零、额外写入和内外层重用同一个计数器等负例。
 
 ### 双层循环的全输入结论
 

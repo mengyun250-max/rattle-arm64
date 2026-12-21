@@ -9,11 +9,13 @@ from certificate import list_of, raw
 
 
 AUTOMATIC = {"selector": "Selector", "total": "Selector", "control": "ControlCorrect",
+             "counted": "ControlCorrect",
              "invoke": "ControlCorrect", "forward": "ControlCorrect"}
 FORWARD = ("forward", "charged")
 DEBIT = ("debit", "charged")
 DIRECT = ("invoke", "debit", *FORWARD)
-LINKED = ("total", *DIRECT)
+UNIVERSAL = ("total", "counted")
+LINKED = (*UNIVERSAL, *DIRECT)
 BASE = Path(__file__).parent
 
 
@@ -81,8 +83,9 @@ def instance_template(src, name, folder):
     template = read(f"{mode}/Result.antt.in").replace("@INSTANCE@", template)
     if name in LINKED:
         template = read("control/Linked.antt.in").replace("@RESULT@", template)
-    if name == "total":
-        template = read("selector/Total.antt.in").replace("@LINKED@", template)
+    if name in UNIVERSAL:
+        template = read("selector/Words.antt.in").replace("@LINKED@", template)
+        template = read(f"{mode}/TotalWords.antt.in").replace("@WORDS_PROOF@", template)
     if name in DIRECT:
         template = read("control/Invocation.antt.in").replace("@LINKED@", template)
     if name in DEBIT:
