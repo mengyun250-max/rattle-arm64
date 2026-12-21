@@ -8,10 +8,11 @@
 | --- | --- |
 | Android 终端，使用 Bionic | [Android ARM64 SDK](https://github.com/mengyun250-max/rattle-arm64/archive/refs/tags/aarch64-v0.20.0-android-arm64.tar.gz) |
 | ARM64 Linux 开发环境，使用静态 musl | [Linux ARM64 SDK](https://github.com/mengyun250-max/rattle-arm64/archive/refs/tags/aarch64-v0.20.0-linux-arm64.tar.gz) |
-| 使用配套的 Sculta Rattle 原生 OBJ 建模程序 | [可执行文件、原始与加速源码、补丁、基准和许可证](https://github.com/mengyun250-max/rattle-arm64/archive/refs/tags/aarch64-v0.20.0-sculta-native.tar.gz) |
 | 重建编译器与复验机器码 | [0.20.0 源码](https://github.com/mengyun250-max/rattle-arm64/tree/aarch64-v0.20.0) |
 
-下载标签独立存放各自的文件。将归档解压到可执行文件的目录，进入解压目录，运行 `sha256sum -c --quiet SHA256SUMS` 校验全部文件。两个宿主均可生成 `aarch64-android` 可执行程序。建模包在 ARM64 上可直接运行 `./build/sculta-rattle-native torus 8 2 256 128 > ring.obj`，上游 Sculta CLI 版本号仍为 0.1.0。
+两个 SDK 都可以生成 `aarch64-android` 可执行程序。请将所选归档解压到允许执行程序的目录，进入解压目录后运行 `sha256sum -c --quiet SHA256SUMS` 校验文件。
+
+[Sculta-Rattle](https://github.com/ShuaixinHuang/sculta-rattle) 是单独维护的应用。运行相关编译器兼容性测试时，请使用独立检出的上游源码。
 
 本版新增 ARM64 栈局部变量复用、整程序 MIR 优化和带缓冲的数值输出。可信程序可用 `build --unproved -O3 --whole-program --no-fallback` 并配套使用同版库的 `.rtb`、`.rti` 和 `.rtc`。命令示例及限制见[ARM64 优化](rattle/docs/ARM64_ELF.md#0200-的-arm64-优化)。
 
