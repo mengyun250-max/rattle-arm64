@@ -1,0 +1,56 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64Semantics.Binary use integer
+from A64Semantics.Counted use Code, count
+from A64Semantics.CounterStep use flag, has, put
+from A64Semantics.Line use value
+from A64Semantics.Representation use other, same
+from A64Semantics.UpperBound use Bounds, common, origin, shared
+from Prim.Native.Nat use suc, ℕ, ◌≤◌
+from RattleDenotation.Expressions use Locals
+use RattleLanguage.Value as V
+from native.Bool use eqb
+from std.Bool use false, true
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use some, some-injective
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- A back-edge can be used an unknown number of times. Keep a
+-- relationship only when it is closed under composition with itself.
+pub across : (i j : ℕ) (p : Code) (z k : ℕ)
+    → origin (count i j p) z ≡ some k
+    → (j ≢ z) × (z ≡ k) × (origin p z ≡ some z)
+across i j p z k h =
+    let miss : eqb j z ≡ false = grind_qf h in
+    let e : common (origin p z) (some z) ≡ some k = grind_qf (miss, h) in
+    let b = shared (origin p z) (some z) k e in
+    let ident = some-injective z k b.1 in (grind_qf miss, ident, b.0 ∙ ap some (sym ident))
+
+pub exit : (i j : ℕ) (p : Code) (l : Locals) → Bounds (count i j p) l (flag l j false)
+exit i j p l z k h = let e = across i j p z k h in rw (other l j z (V.bool false) e.0, e.1) omega
+
+pub decreased : (l : Locals) (i k z : ℕ) → has l i (suc k) → value (put l i k) z ≤ value l z
+decreased l i k z h =
+    let test : (i ≡ z) ⊎ (i ≢ z) = omega in
+    elim test [
+      | inl e ↦ rw (sym e, same l i (integer true k), h) omega
+      | inr e ↦ rw (other l i z (integer true k) e) omega
+    ]
+
+pub step : (i j : ℕ) (p : Code) (l u : Locals) (k : ℕ)
+    → Bounds p (flag l j true) u
+    → has u i (suc k)
+    → Bounds (count i j p) l (put u i k)
+step i j p l u k body prior z a h =
+    let e = across i j p z a h in
+    let before = body z z e.2 in
+    let test : value (flag l j true) z ≡ value l z = rw (other l j z (V.bool true) e.0) refl in
+    rw (sym e.1) (omega (decreased u i k z prior, before, test))
+
+pub trans : (i j : ℕ) (p : Code) (l u r : Locals)
+    → Bounds (count i j p) l u
+    → Bounds (count i j p) u r
+    → Bounds (count i j p) l r
+trans i j p l u r a b z k h =
+    let e = across i j p z k h in
+    let self : origin (count i j p) z ≡ some z = h ∙ ap some (sym e.1) in
+    omega (b z z self, a z k h)

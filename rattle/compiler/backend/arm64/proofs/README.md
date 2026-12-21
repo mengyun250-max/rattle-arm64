@@ -347,6 +347,33 @@ python3 tests/arm64_elf/machine.py --case charged --elf "$elf" --checked-mir "$e
   证明调用者在两台机器上都返回 `x − max(x − y × z, 0)`，无须假设两次计算正常结束。
   负例另行替换调用者编号、重复第二个参数、改坏重载和结果保存指令，并将最后的减法改为加法。
 
+### 跨调用自动证明终止和严格算术安全
+
+`--case forward-total` 在 `forward` 的两层调用约定下消除被调用函数和调用后代码的
+正常返回前提。两段代码都可包含 `counted` 支持的循环。
+[UpperBound](semantics/src/UpperBound.antt) 从结果槽向后分析哪些原参数能给出上界。
+复制和严格减法保留上界，回绕减法会丢弃它。条件两侧必须指向同一来源。
+[BoundLoop](semantics/src/BoundLoop.antt) 用循环归纳证明只要每轮结束时某个值都不增加，
+循环结束时它就不会超过初值。
+[ReplyInput](semantics/src/ReplyInput.antt) 把已证明的关系传给调用者，
+[ForwardTotal](semantics/src/ForwardTotal.antt) 用这个关系证明调用后的计算安全。
+即使分析得不到上界，不依赖它的后续计算仍可通过。
+
+```sh
+elf="$out/debit-test/debit"
+python3 tests/arm64_elf/machine.py --case forward-total --symbol arm64_debit::debit \
+    --function-id 2752669733290446812 --caller-id 14080107602950755806 \
+    --elf "$elf" --checked-mir "$elf.mir" --negative
+```
+
+[all_words](../../../../tests/arm64_elf/control/ForwardTotal.antt.in) 对每组 u64 参数构造两层栈，
+证明以调用者为入口的原版 `MayEnd` 与相同结果的 ARM64 有限执行。
+这项检查不导入 `Debit` 或 `Charged` 的公式。
+[同步反例](../../../../tests/arm64_elf/control/bad_balance.py) 在临时文件中同时把 MIR 和机器码
+改成“每轮额度减剩余余额”。两边仍然一致，但对输入 `(10, 0, 1)` 会出现 `1 - 10`。
+因此测试要求 `forward` 通过，`forward-total` 只能在 `initialized` 处失败。
+[fee](../../../../tests/arm64_elf/fee/src/main.rt) 则测试上界来自第二个参数并跨越两个不同分支。
+
 ## 带度量的循环
 
 [Iteration](semantics/src/Iteration.antt) 展开原版 `run_statement` 中的 `iterate`。

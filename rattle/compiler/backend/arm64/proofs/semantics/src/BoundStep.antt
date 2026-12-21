@@ -1,0 +1,50 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64Lower.ArithImm use amount
+from A64Semantics.Binary use integer, result
+from A64Semantics.Counted use dst, line
+from A64Semantics.Line use Line, apply, copy64, ready, ri, rr, value
+from A64Semantics.OneAt use field
+from A64Semantics.Representation use same
+from A64Semantics.SourceLine use check, untouched
+from A64Semantics.UpperBound use Bounds, operand
+from Prim.Native.Nat use ℕ, ◌≤◌
+from RattleDenotation.Expressions use Locals
+from RattleLanguage.Syntax use Ty
+from native.Bool use eqb
+from std.Bool use true
+from std.List use List
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use some
+from std.Path use sym, ◌≡◌
+
+pub assigned : (ts : List Ty) (op : Line) (l : Locals) (k : ℕ)
+    → ready op l
+    → check ts op ≡ true
+    → operand op ≡ some k
+    → value (apply op l) (dst op) ≤ value l k
+assigned ts (copy64 d a) l k h fields ok =
+    let src : a ≡ k = grind_qf ok in rw (same l d (integer true (value l a)), src) omega
+assigned ts (rr true true d a b) l k h fields ok =
+    let src : k ≡ a = grind_qf ok in
+    let r = result true true (value l a) (value l b) in
+    rw (same l d (integer true r), src) (omega (h.0.0, h.2))
+assigned ts (ri true true d a x) l k h fields ok =
+    let src : k ≡ a = grind_qf ok in
+    let r = result true true (value l a) (amount (field x)) in
+    let eq : amount (field x) ≡ x = grind_qf fields in
+    rw (same l d (integer true r), src) (omega (h.0.0, h.1, eq))
+assigned ts _ l k h fields ok = grind_qf
+
+pub sound : (ts : List Ty) (op : Line) (l : Locals)
+    → check ts op ≡ true
+    → ready op l
+    → Bounds (line op) l (apply op l)
+sound ts op l ok h i k test =
+    let cases : (dst op ≡ i) ⊎ (dst op ≢ i) = omega in
+    elim cases [
+      | inl e ↦
+          let hit : eqb (dst op) i ≡ true = grind_qf e in
+          let select : operand op ≡ some k = grind_qf (hit, test) in
+          rw (sym e) (assigned ts op l k h ok select)
+      | inr e ↦ let same : i ≡ k = grind_qf (test, e) in rw (untouched op l i e, same) omega
+    ]

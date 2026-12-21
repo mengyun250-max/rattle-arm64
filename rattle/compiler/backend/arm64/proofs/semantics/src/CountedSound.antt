@@ -7,6 +7,7 @@ from A64Semantics.CountedPath use Result, no, sequence, single, yes
 from A64Semantics.Defined use condition
 from A64Semantics.Knowledge use Info, Valid, known, learn, learned, plain
 from A64Semantics.Plan use flag
+from A64Semantics.UpperBound use unchanged
 from A64Semantics.VerifyCode use both
 from RattleDenotation.Context use Context
 from RattleDenotation.Expressions use Locals
@@ -21,7 +22,7 @@ from std.Path use ap, refl, ◌∙◌, ◌≡◌
 mod _ (ctx : Context) (ts : List Ty) (xs : List Kind) where
   pub sound :
       (p : Info) (l : Locals) (c : Code) → Valid p l → check ts p c ≡ true → Result ctx ts xs p l c
-  sound p l nop v ok = (l, 0, λ tail. refl, v, λ i _. refl)
+  sound p l nop v ok = (l, 0, λ tail. refl, v, λ i _. refl, unchanged l)
   sound p l (line op) v ok = single ctx ts xs p l op v ok
   sound p l (chain a b) v ok =
       let h = both ok in

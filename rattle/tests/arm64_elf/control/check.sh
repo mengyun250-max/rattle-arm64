@@ -14,6 +14,7 @@ else
     out=$(mktemp -d)
     trap 'rm -rf -- "$out"' EXIT
 fi
+export PYTHONDONTWRITEBYTECODE=1
 export RATTLE_STACK_BYTES=${RATTLE_STACK_BYTES:-67108864}
 fixture=tests/arm64_elf/control
 driver=${RATTLE:-rattle}
@@ -45,6 +46,9 @@ python3 tests/arm64_elf/machine.py --case forward "${target[@]}" --caller-id 140
     --elf "$elf" --checked-mir "$elf.mir" --report "$out/forward.json"
 # Prove termination directly from the two counted loops before using the closed formula.
 "${check[@]}" --case counted "${target[@]}" --report "$out/counted.json"
+"${check[@]}" --case forward-total "${target[@]}" --caller-id 14080107602950755806 \
+    --report "$out/forward-total.json"
+python3 "$fixture/bad_balance.py" "$out"
 # Includes the entire --case debit proof and all of its negative tests.
 "${check[@]}" --case charged --report "$out/total.json"
 "${check[@]}" --case checked --certificate "$elf.certificate.antt" --report "$out/checked.json"
@@ -57,3 +61,13 @@ if [[ $(uname -m) == aarch64 && $(uname -s) == Linux ]]; then
     fi
     echo "Native exit 7"
 fi
+
+# A second shape has no loops and bounds the result by the second argument.
+fee=tests/arm64_elf/fee
+opts=(--crate-name arm64_fee --target aarch64-android --threads 2)
+"$driver" build "${opts[@]}" --output "$out/fee" --antt "Lib.antt=$fee/proofs/Lib.antt" \
+    "arm64_fee=$fee/src/main.rt"
+"$driver" verdict --mir "${opts[@]}" --output "$out/fee.mir" "$out/fee.typed"
+python3 tests/arm64_elf/machine.py --case forward-total --symbol arm64_fee::remainder \
+    --function-id 4341175856596392549 --caller-id 1729615948630837418 \
+    --elf "$out/fee" --checked-mir "$out/fee.mir" --report "$out/fee.json"

@@ -1,5 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
 from A64Lower.Homes use Kind
+use A64Semantics.BoundStep as B
 from A64Semantics.Conditional use arm
 from A64Semantics.Counted use Code, branch, chain, clean, line, source
 from A64Semantics.CountedCheck use check, finish
@@ -11,6 +12,7 @@ use A64Semantics.SourceLine as Src
 use A64Semantics.StaticLine as L
 from A64Semantics.Ticks use later, pass, plus
 from A64Semantics.Timed use Prefix
+use A64Semantics.UpperBound as U
 from A64Semantics.VerifyCode use both
 from Prim.Native.Nat use ℕ, ◌+◌
 from RattleDenotation.Context use Context
@@ -32,6 +34,7 @@ mod _ (ctx : Context) (ts : List Ty) (xs : List Kind) where
       (r : Locals) × (d : ℕ) × Prefix ctx ts (source xs c) l r d
       × Valid (finish p c) r
       × Spared c l r
+      × U.Bounds c l r
 
   pub single : (p : Info) (l : Locals) (op : Line)
       → Valid p l
@@ -41,7 +44,7 @@ mod _ (ctx : Context) (ts : List Ty) (xs : List Kind) where
       let h = both (both ok).1 in
       let a = L.sound p l op v h.1 in
       (apply op l, 0, Src.executes ctx ts xs l op h.0 a.0, a.1,
-        λ i kept. Src.untouched op l i (grind_qf kept))
+        λ i kept. Src.untouched op l i (grind_qf kept), B.sound ts op l h.0 a.0)
 
   pub sequence : (p : Info) (l : Locals) (a b : Code) (r : Result p l a)
       → Result (finish p a) r.0 b
@@ -51,7 +54,8 @@ mod _ (ctx : Context) (ts : List Ty) (xs : List Kind) where
         r.2 (source xs b tail)
         ∙ ap (later r.1) (s.2 tail)
         ∙ plus r.1 s.1 (run_body ctx ts tail s.0) in
-      (s.0, r.1 + s.1, path, s.3, λ i ok. s.4 i (both ok).1 ∙ r.4 i (both ok).0)
+      (s.0, r.1 + s.1, path, s.3, λ i ok. s.4 i (both ok).1 ∙ r.4 i (both ok).0,
+        U.sequence a b l r.0 s.0 r.5 s.5)
 
   pub yes : (p : Info) (l : Locals) (i : ℕ) (a b : Code)
       → l i ≡ some (V.bool true)
@@ -62,7 +66,7 @@ mod _ (ctx : Context) (ts : List Ty) (xs : List Kind) where
       let x = (finish (learned p i true) a).tags in
       let y = (finish (learned p i false) b).tags in
       (r.0, r.1, λ tail. rw step (simp pass), known _ r.0 λ j. left (x j) (y j) _ j (r.3.0 j),
-        λ j ok. r.4 j (both ok).0)
+        λ j ok. r.4 j (both ok).0, U.left i a b l r.0 r.5)
 
   pub no : (p : Info) (l : Locals) (i : ℕ) (a b : Code)
       → l i ≡ some (V.bool false)
@@ -73,4 +77,4 @@ mod _ (ctx : Context) (ts : List Ty) (xs : List Kind) where
       let x = (finish (learned p i true) a).tags in
       let y = (finish (learned p i false) b).tags in
       (r.0, r.1, λ tail. rw step (simp pass), known _ r.0 λ j. right (x j) (y j) _ j (r.3.0 j),
-        λ j ok. r.4 j (both ok).1)
+        λ j ok. r.4 j (both ok).1, U.right i a b l r.0 r.5)

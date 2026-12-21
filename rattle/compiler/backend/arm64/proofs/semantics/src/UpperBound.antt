@@ -1,0 +1,55 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64Semantics.Counted use Code, branch, chain, count, dst, line, nop
+from A64Semantics.Line use Line, copy64, ri, rr, value
+from Prim.Native.Nat use ℕ, ◌≤◌
+from RattleDenotation.Expressions use Locals
+from native.Bool use eqb
+from std.Bool use cond, true
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+-- Trace a result backwards to a single input slot bounding it from
+-- above. A wrapping subtraction or disagreement at a join loses the fact.
+abbrev pub operand : Line → Option ℕ
+operand (copy64 d a) = some a
+operand (rr true true d a b) = some a
+operand (ri true true d a x) = some a
+operand _ = none
+
+abbrev pub follow : (ℕ → Option ℕ) → Option ℕ → Option ℕ
+follow f none = none
+follow f (some a) = f a
+
+abbrev pub common : Option ℕ → Option ℕ → Option ℕ
+common (some i) (some j) = cond (eqb i j) (some i) none
+common _ _ = none
+
+abbrev pub origin : Code → ℕ → Option ℕ
+origin nop i = some i
+origin (line op) i = cond (eqb (dst op) i) (operand op) (some i)
+origin (chain a b) i = follow (origin a) (origin b i)
+origin (branch j a b) i = common (origin a i) (origin b i)
+origin (count a j body) i = cond (eqb j i) none (common (origin body i) (some i))
+
+abbrev pub Bounds : Code → Locals → Locals → Type 0
+Bounds c l r = (i k : ℕ) → origin c i ≡ some k → value r i ≤ value l k
+
+pub shared : (x y : Option ℕ) (k : ℕ) → common x y ≡ some k → (x ≡ some k) × (y ≡ some k)
+shared (some x) (some y) k h = grind_qf h
+shared _ _ k h = grind_qf
+
+pub unchanged : (l : Locals) → Bounds nop l l
+unchanged l i k h = let same : i ≡ k = grind_qf h in rw same omega
+
+pub sequence : (a b : Code) (l u r : Locals) → Bounds a l u → Bounds b u r → Bounds (chain a b) l r
+sequence a b l u r first last i k h = mid (origin b i) refl h
+  where
+    mid : (o : Option ℕ) → origin b i ≡ o → follow (origin a) o ≡ some k → value r i ≤ value l k
+    mid none e test = grind_qf
+    mid (some j) e test = omega (last i j e, first j k test)
+
+pub left : (i : ℕ) (a b : Code) (l r : Locals) → Bounds a l r → Bounds (branch i a b) l r
+left i a b l r h j k test = h j k (shared _ _ k test).0
+
+pub right : (i : ℕ) (a b : Code) (l r : Locals) → Bounds b l r → Bounds (branch i a b) l r
+right i a b l r h j k test = h j k (shared _ _ k test).1

@@ -9,9 +9,9 @@ from certificate import list_of, raw
 
 
 AUTOMATIC = {"selector": "Selector", "total": "Selector", "control": "ControlCorrect",
-             "counted": "ControlCorrect",
-             "invoke": "ControlCorrect", "forward": "ControlCorrect"}
-FORWARD = ("forward", "charged")
+             "counted": "ControlCorrect", "invoke": "ControlCorrect",
+             "forward": "ControlCorrect", "forward-total": "ControlCorrect"}
+FORWARD = ("forward", "forward-total", "charged")
 DEBIT = ("debit", "charged")
 DIRECT = ("invoke", "debit", *FORWARD)
 UNIVERSAL = ("total", "counted")
@@ -94,6 +94,8 @@ def instance_template(src, name, folder):
         template = read("control/InvokeDebit.antt.in").replace("@TOTAL@", template)
     if name in FORWARD:
         template = read("control/Forward.antt.in").replace("@INVOCATION@", template)
+    if name == "forward-total":
+        template = read("control/ForwardTotal.antt.in").replace("@FORWARD@", template)
     if name == "charged":
         template = read("control/Charged.antt.in").replace("@FORWARD@", template)
     for key in ("Grammar", "Shapes"):

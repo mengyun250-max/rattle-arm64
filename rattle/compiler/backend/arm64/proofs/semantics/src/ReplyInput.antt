@@ -1,0 +1,55 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Machine use State
+from A64.Word use W
+from A64Semantics.Binary use integer
+from A64Semantics.CountedTotal use AtMost
+from A64Semantics.Defined use initial, number, put, start, write
+from A64Semantics.GuardFact use Fact, Holds, empty, ordered
+from A64Semantics.Knowledge use Info, Valid, plain
+from A64Semantics.Representation use other, same
+from A64Semantics.Selector use Arguments
+from Prim.Native.Nat use ℕ, ◌<◌
+from RattleDenotation.Context use Context
+from RattleDenotation.Expressions use Locals, update
+from RattleLanguage.Syntax use Function
+from RattleLanguage.Value use Value
+from native.List use get_elem?, length
+from std.Bool use true
+from std.List use List
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use refl, sym, ◌≡◌
+
+-- If the caller stores the reply over the very parameter bounding
+-- it, ordered d d is merely reflexive. No old slot is resurrected.
+abbrev pub fact : ℕ → Option ℕ → Fact
+fact d none = empty
+fact d (some i) = ordered d i
+
+abbrev pub after : Function → ℕ → Option ℕ → Info
+after fn d bound = record (plain (put (initial (length fn.parameters)) d number)) {
+  fact = fact d bound;
+}
+
+abbrev pub stored : List Value → ℕ → ℕ → Locals
+stored args d x = update (get_elem? args) d (integer true x)
+
+pub order : (args : List Value) (d x : ℕ) (o : Option ℕ)
+    → AtMost args x o
+    → Holds (fact d o) (stored args d x)
+order args d x none h = tt
+order args d x (some i) h =
+    let l = get_elem? args in
+    let v = integer true x in
+    let test : (d ≡ i) ⊎ (d ≢ i) = omega in
+    elim test [ inl e ↦ rw (sym e) omega | inr e ↦ rw (same l d v, other l d i v e) (h i refl) ]
+
+pub valid : (ctx : Context) (fn : Function) (args : List Value) (s : State) (d x : ℕ) (o : Option ℕ)
+    → Arguments ctx fn args s
+    → x < W
+    → AtMost args x o
+    → Valid (after fn d o) (stored args d x)
+valid ctx fn args s d x o given small h =
+    let t = initial (length fn.parameters) in
+    (write t (get_elem? args) d x (rw (← given.0) (start s.r args given.2)) small,
+      order args d x o h, λ _ _ _. tt)

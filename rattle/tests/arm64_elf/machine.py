@@ -562,6 +562,9 @@ def verify_integer(name, elf_path, mir_path, work, report, negative, symbol=None
         if name == "forward":
             scope = ("linked caller and callee from argument spills through return for any finite "
                      "silent callee and continuation results, under Space and Arguments")
+        if name == "forward-total":
+            scope = ("linked MIR MayEnd and ARM64 return for every u64 input of the caller, "
+                     "including the verified subcall and continuation")
     # Neither user-supplied strings nor symbol names enter the AnTT source.
     candidates = [(i, body) for funcs, _ in crates for i, body in funcs
                   if (i != main if function_id is None else i == function_id)
@@ -640,6 +643,8 @@ def verify_integer(name, elf_path, mir_path, work, report, negative, symbol=None
     if caller:
         needed.update({"exact_caller", "selected_caller", "plain_caller", "ready_caller",
                        "layout", "parameters", "through", "linked_caller"})
+    if name == "forward-total":
+        needed.update({"initialized", "signature", "frames", "always", "all_words"})
     if name == "charged":
         needed.update({"all_charged", "remainder", "two_frames"})
     result = check_tree(src, required, ("nat", "char", "string"))
@@ -688,6 +693,8 @@ def verify_integer(name, elf_path, mir_path, work, report, negative, symbol=None
             expected = ["selected"]
             if caller:
                 expected.append("layout")
+            if name == "forward-total":
+                expected.append("initialized")
             if name == "charged":
                 expected.append("continuation")
             if broken != expected:
@@ -799,6 +806,12 @@ SEMANTICS_REQUIRED = {
     "A64Semantics.StaticTests": {"bounded", "swapped", "stale", "one_arm_only", "merged",
                                  "nonzero", "wrong_registers", "wraps"},
     "A64Semantics.WordInputs": {"valid", "supplied", "given"},
+    "A64Semantics.UpperBound": {"origin", "shared", "sequence", "left", "right"},
+    "A64Semantics.BoundStep": {"assigned", "sound"},
+    "A64Semantics.BoundLoop": {"across", "step", "exit", "trans"},
+    "A64Semantics.ReplyInput": {"order", "valid"},
+    "A64Semantics.ReplyProof": {"accepts", "total"},
+    "A64Semantics.ForwardTotal": {"check", "safe", "computes", "total"},
     "A64Semantics.Counted": {"source", "clean"},
     "A64Semantics.SelectCounted": {"select", "trim"},
     "A64Semantics.SourceLine": {"check", "executes", "untouched"},
@@ -807,7 +820,7 @@ SEMANTICS_REQUIRED = {
     "A64Semantics.CountedPath": {"single", "sequence", "yes", "no"},
     "A64Semantics.CountedLoop": {"one", "loop", "total"},
     "A64Semantics.CountedSound": {"sound"},
-    "A64Semantics.CountedTotal": {"parse", "verify", "safe", "termination", "ends", "total"},
+    "A64Semantics.CountedTotal": {"parse", "verify", "safe", "termination", "ends", "from_input", "total"},
     "A64Semantics.CountedTests": {"countdown", "different_guard", "changed_slot", "wrong_input",
                                   "increment", "no_change", "overwritten", "reused", "nested"},
     "A64Semantics.Domain": {"supplied", "applied"},
@@ -1730,10 +1743,10 @@ def main():
     inputs_group.add_argument("--sdk", type=Path, help="build from the ARM64 SDK (bin/rattle and lib/)")
     parser.add_argument("--literal-mir", type=Path, help="verdict --mir file for --case literal --elf PIE")
     parser.add_argument("--call-site", type=lambda x: int(x, 0),
-                        help="ELF address of the direct BL for --case invoke or forward, if multiple calls exist")
-    parser.add_argument("--symbol", help="exact defined ELF function name for --case selector, total, control, counted, invoke or forward")
-    parser.add_argument("--caller-id", type=lambda x: int(x, 0), help="verdict MIR item ID of the caller for --case forward")
-    parser.add_argument("--function-id", type=lambda x: int(x, 0), help="verdict MIR item ID for --case selector, total, control, counted, invoke or forward")
+                        help="ELF address of the direct BL when multiple calls exist, for invoke, forward or forward-total")
+    parser.add_argument("--symbol", help="exact defined ELF function name for automatic integer proofs")
+    parser.add_argument("--caller-id", type=lambda x: int(x, 0), help="verdict MIR item ID of the caller for forward or forward-total")
+    parser.add_argument("--function-id", type=lambda x: int(x, 0), help="verdict MIR item ID for automatic integer proofs")
     parser.add_argument("--checked-mir", type=Path, help="verdict --mir of this checked executable")
     parser.add_argument("--certificate", type=Path, help="also demand a byte-identical compiler certificate")
     parser.add_argument("--selection-mir", type=Path, help="verdict --mir file for --case selection --elf PIE")
@@ -1768,12 +1781,12 @@ def main():
         parser.error("--elf requires a single case")
     if args.selection_mir and args.case != "selection":
         parser.error("--selection-mir requires --case selection")
-    if args.caller_id is not None and args.case != "forward":
-        parser.error("--caller-id requires --case forward")
-    if args.call_site is not None and args.case not in ("invoke", "forward"):
-        parser.error("--call-site requires --case invoke or forward")
+    if args.caller_id is not None and args.case not in ("forward", "forward-total"):
+        parser.error("--caller-id requires --case forward or forward-total")
+    if args.call_site is not None and args.case not in ("invoke", "forward", "forward-total"):
+        parser.error("--call-site requires --case invoke, forward or forward-total")
     if (args.symbol is not None or args.function_id is not None) and args.case not in AUTOMATIC:
-        parser.error("--symbol and --function-id require --case selector, total, control, counted, invoke or forward")
+        parser.error("--symbol and --function-id require an automatic integer proof")
     if args.case in SCALARS or args.case in AUTOMATIC:
         if not args.elf or not args.checked_mir or args.certificate or args.literal_mir:
             parser.error(f"--case {args.case} needs --elf and --checked-mir")

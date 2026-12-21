@@ -1,0 +1,87 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Machine use Map, State
+from A64.Word use W
+from A64Execution.Enter use Ready
+from A64Semantics.Binary use integer
+from A64Semantics.CallStep use direct
+use A64Semantics.ControlCorrect as C
+use A64Semantics.CountedTotal as T
+use A64Semantics.ForwardPlan as F
+from A64Semantics.ForwardPlan use Plan, Space, continuation, select
+from A64Semantics.ForwardSound use Agrees, correct
+from A64Semantics.ForwardSource use target
+from A64Semantics.Invoke use bl_at
+use A64Semantics.ReplyProof as R
+use A64Semantics.SelectCounted as P
+from A64Semantics.Selector use Arguments
+from A64Semantics.Ticks use later
+from A64Semantics.VerifyCode use both
+from Prim.Native.Nat use ℕ, ◌<◌
+from RattleDenotation.Context use Context
+from RattleDenotation.Denotation use run_function
+from RattleDenotation.Program use Program
+use RattleLanguage.Syntax as S
+from RattleLanguage.Syntax use Function
+from RattleLanguage.Types use scalar
+from RattleLanguage.Value use Value
+from RattleTrees.Tree use pure
+from native.List use length
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List
+from std.Option use Option, none, some
+from std.Path use sym, ◌≡◌
+
+abbrev pub check :
+    (fn : Function) → Function → (id : ℕ) → Option (Plan id (length fn.parameters) fn.body) → Bool
+check fn callee id none = false
+check fn callee id (some a) =
+    T.safe callee && R.accepts fn a.0 (T.from_input callee) a.3 (P.select a.3.0)
+
+abbrev pub safe : Function → Function → ℕ → Bool
+safe fn callee id = check fn callee id (select id (length fn.parameters) fn.body)
+
+-- The callee supplies a finite computation, including any nested
+-- loops. Its inferred upper bound, when present, becomes a fact in
+-- the caller's post-call analysis.
+pub computes :
+    (ctx : Context) (fn callee : Function) (args : List Value) (s : State) (id : ℕ)
+    (a : Option (Plan id (length fn.parameters) fn.body))
+    → check fn callee id a ≡ true
+    → fn.parameters ≡ callee.parameters
+    → Arguments ctx fn args s
+    → (d : ℕ) × (x : ℕ) × (x < W)
+      × (run_function ctx callee args ≡ later d (pure (integer true x)))
+      × (k : ℕ) × (y : ℕ) × (y < W)
+      × (continuation ctx fn args id a (integer true x) ≡ later k (pure (integer true y)))
+computes ctx fn callee args s id none ok params given = grind_qf
+computes ctx fn callee args s id (some a) ok params given =
+    let h = both ok in
+    let entry : Arguments ctx callee args s = rw (sym params) given in
+    let result = T.ends ctx callee args s h.0 entry in
+    let r =
+      R.total ctx fn args s a.0 result.1 (T.from_input callee) a.1 a.3 (P.select a.3.0) h.1 given
+        result.2 result.4 in
+    (result.0, result.1, result.2, result.3, r.0, r.1, r.2, r.3)
+
+pub total :
+    (p : Program) (ctx : Context) (fn callee : Function) (args : List Value) (m : Map) (s : State)
+    (fp site dest child id : ℕ)
+    → F.accepts fn m s.pc site id ≡ true
+    → C.accepts callee m dest ≡ true
+    → bl_at m site dest ≡ true
+    → Ready p callee (target id) args (scalar (S.int S.u64)) ctx
+    → safe fn callee id ≡ true
+    → fn.parameters ≡ callee.parameters
+    → Space fn callee m s fp child
+    → Arguments ctx fn args s
+    → (y : ℕ) × (y < W) × Agrees p ctx fn args m s (integer true y)
+total p ctx fn callee args m s fp site dest child id outer inner bl ready ok params space given =
+    let a =
+      computes ctx fn callee args s id (select id (length fn.parameters) fn.body) ok params given in
+    let v = integer true a.5 in
+    (a.5, a.6,
+      correct p ctx fn callee args m s fp site dest child id a.1 a.4 v outer params space given a.2
+        (λ u here _ stack input.
+          direct p callee (target id) args (scalar (S.int S.u64)) ctx m u dest child a.0
+            (integer true a.1) ready (rw here bl) inner stack input a.3)
+        a.7)

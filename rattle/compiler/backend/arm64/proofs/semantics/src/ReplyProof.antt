@@ -1,0 +1,74 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Machine use State
+from A64.Word use W
+from A64Semantics.Binary use integer
+from A64Semantics.CountedCheck use check, finish
+from A64Semantics.CountedSound use sound
+from A64Semantics.CountedTotal use AtMost
+from A64Semantics.Defined use numeric, word
+from A64Semantics.ForwardEnd use read
+from A64Semantics.ForwardSource use finish as result, receive, resume
+from A64Semantics.Line use value
+from A64Semantics.OperandsAt use is_word, pick_word
+from A64Semantics.ReplyInput use after, stored, valid
+from A64Semantics.SelectControl use Selected
+from A64Semantics.SelectCounted use Parsed
+from A64Semantics.Selector use Arguments, slots_of
+from A64Semantics.Ticks use later, push
+from A64Semantics.VerifyCode use both
+from Prim.Native.Nat use ℕ, ◌<◌
+from RattleDenotation.Context use Context
+from RattleDenotation.Denotation use run_body
+use RattleLanguage.Syntax as S
+from RattleLanguage.Syntax use Body, Function, copy, local_types, skip, ◌⨾◌
+from RattleLanguage.Value use Value
+from RattleTrees.Tree use pure, ◌>>=◌
+from native.List use get_elem?
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, ◌∙◌, ◌≡◌
+
+-- Both result types and every path after the return-value spill must
+-- check before a wrapper can be certified for all argument vectors.
+abbrev pub accepts :
+    Function → ℕ → Option ℕ → {b : Body} (a : Selected b) → Option (Parsed a.0) → Bool
+accepts fn d o a none = false
+accepts fn d o a (some p) =
+    let initial = after fn d o in
+    is_word (some fn.result)
+    && (is_word (get_elem? (local_types fn) d)
+        && (check (local_types fn) initial p.0 && numeric ((finish initial p.0).tags a.1)))
+
+pub total :
+    (ctx : Context) (fn : Function) (args : List Value) (s : State) (d x : ℕ) (o : Option ℕ)
+    (b : Body) (a : Selected b) (p : Option (Parsed a.0))
+    → accepts fn d o a p ≡ true
+    → Arguments ctx fn args s
+    → x < W
+    → AtMost args x o
+    → (k : ℕ) × (y : ℕ) × (y < W)
+      × (resume ctx fn args d b (integer true x) ≡ later k (pure (integer true y)))
+total ctx fn args s d x o b a none ok given small bound = grind_qf
+total ctx fn args s d x o b a (some p) ok given small bound =
+    let xs = slots_of fn in
+    let ts = local_types fn in
+    let l = stored args d x in
+    let entry = after fn d o in
+    let h = both ok in
+    let ty = some-injective _ _ (pick_word (some fn.result) h.0) in
+    let u = both h.1 in
+    let dst = pick_word (get_elem? ts d) u.0 in
+    let w = both u.1 in
+    let run = sound ctx ts xs entry l p.0 (valid ctx fn args s d x o given small bound) w.0 in
+    let out = word (finish entry p.0).tags run.0 a.1 run.3.0 w.1 in
+    let tail = S.return (copy a.1) ⨾ skip in
+    let shape = a.2 xs ∙ p.1 xs tail in
+    let end = result ctx fn.result in
+    let t = run_body ctx ts tail run.0 in
+    let step = ap (λ z. run_body ctx ts z l) shape ∙ run.2 tail in
+    let post =
+      ap (λ r. r >>= end) step
+      ∙ push run.1 t end
+      ∙ ap (later run.1) (read ctx fn run.0 a.1 ty out) in
+    (run.1, value run.0 a.1, out.0, receive ctx fn args d b x dst small ∙ post)

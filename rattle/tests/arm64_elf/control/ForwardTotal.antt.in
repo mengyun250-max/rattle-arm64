@@ -1,0 +1,51 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ◌-◌
+from native.List use length
+from std.Path use subst, sym
+from A64Execution.Closed use blank
+from A64Semantics.Selector use size_of
+from A64Semantics.WordInputs use Words, Signature, entry, pack, given
+from A64Semantics.FramePath use Returned
+from A64Semantics.ForwardTotal use total, safe
+@FORWARD@
+
+pub initialized : safe caller fn @ID@ ≡ true
+unfolding @GRAMMAR@
+initialized = refl
+
+pub signature : Signature caller
+unfolding @GRAMMAR@
+signature = (refl, omega)
+
+abbrev child : ℕ
+child = 0x3fff0 - size_of caller - 16
+
+pub frames : (before : State) (xs : List ℕ) →
+    Space caller fn m (entry before @CALLER_PC@ xs) 0x3fff0 child
+unfolding @GRAMMAR@
+frames before xs =
+    ((refl, omega, omega, omega, omega, omega, omega),
+     (refl, omega, omega, omega, omega, omega, omega))
+
+pub always : (calls : Calls) (s : State) (args : List Value) (fp sub : ℕ) →
+    s.pc ≡ @CALLER_PC@ → Space caller fn m s fp sub → Arguments (ctx calls) caller args s →
+    (y : ℕ) × (y < W) × Agrees (mir calls) (ctx calls) caller args m s (integer true y)
+always calls s args fp sub pc =
+    total (mir calls) (ctx calls) caller fn args m s fp @SITE@ @PC@ sub @ID@
+        (rw pc layout) place call_word (ready_to_call calls args) initialized parameters
+
+-- Both arguments to the callee and the reply are constructed here.
+-- No example-specific computation or termination proof is imported.
+pub all_words : (calls : Calls) (before : State) (xs : List ℕ) →
+    length xs ≡ length caller.parameters → Words xs →
+    (y : ℕ) × (y < W) ×
+        MayEnd (mir calls) (Src.request @CALLER_ID@ (pack xs)) (returned (integer true y)) [] ×
+        Returned m (entry before @CALLER_PC@ xs) y
+all_words calls before xs count small =
+    let s = entry before @CALLER_PC@ xs in
+    let a = always calls s (pack xs) 0x3fff0 child refl (frames before xs)
+        (given (ctx calls) caller before @CALLER_PC@ xs signature count small) in
+    let path = a.2.1 in
+    let bits : a.0 ≡ path.0 = grind_qf path.1 in
+    (a.0, a.1, linked_caller calls s (pack xs) (integer true a.0) [] blank refl a.2,
+        subst (Returned m s) (sym bits) path.2)
