@@ -29,6 +29,19 @@ NEEDED = {
 }
 
 
+PROCESS_NEEDED = {
+    "A64Candidate": {"crates", "file", "depth", "main_id", "parsed", "image", "startup", "boot",
+                     "entered", "reached", "linked", "route", "inputs", "main_body", "comparison",
+                     "taken", "other", "result"},
+    "A64Semantics.Process": {"sound"},
+    "A64Semantics.Construction": {"preserved"},
+    "A64Semantics.Screen": {"exit", "erase"},
+    "A64Semantics.Dispatch": {"run"},
+    "A64Semantics.MainSource": {"source"},
+    "A64Semantics.MainExit": {"exit"},
+}
+
+
 def checksum(payload):
     """The file checksum from compiler/encoding/src/checksum.rt."""
     mask = (1 << 64) - 1
@@ -125,8 +138,9 @@ def raw(rows):
     return list_of(f"({k}, {list_of(map(str, body))})" for k, body in rows)
 
 
-def render(elf, depth, main, crates):
-    trusted = TEMPLATE.read_text(encoding="utf-8")
+def render(elf, depth, main, crates, *, structural=False):
+    template = TEMPLATE.with_name("process.rt") if structural else TEMPLATE
+    trusted = template.read_text(encoding="utf-8")
 
     def constant(name):
         marker = f'const {name}: &str = "\\\n'
@@ -135,25 +149,30 @@ def render(elf, depth, main, crates):
         return trusted.split(marker, 1)[1].split('";', 1)[0]
 
     units = list_of(f"({raw(fs)}, {raw(ds)})" for fs, ds in crates)
+    budget = "" if structural else "abbrev fuel : ℕ\nfuel = 16384\n"
     return (constant("IMPORTS") + f"abbrev crates : Crates\ncrates = {units}\n"
-            "abbrev fuel : ℕ\nfuel = 16384\n"
-            f"abbrev size : ℕ\nsize = {len(elf)}\nabbrev file : Bank\nfile a = {elftree(elf)}\n"
+            f"{budget}abbrev size : ℕ\nsize = {len(elf)}\nabbrev file : Bank\nfile a = {elftree(elf)}\n"
             f"abbrev depth : ℕ\ndepth = {depth}\nabbrev main_id : ℕ\nmain_id = {main}\n"
             + constant("STATEMENT"))
 
 
-def replay(elf_path, mir_path, transcript, work, report, negative, check_tree, expect_mismatch):
+def replay(elf_path, mir_path, transcript, work, report, negative, check_tree, expect_mismatch,
+           *, structural=False):
     if report and report.exists() and any(p and p.samefile(report) for p in (elf_path, mir_path, transcript)):
         raise ValueError("report must not overwrite an input")
     elf, mir = elf_path.read_bytes(), mir_path.read_bytes()
     depth, main, crates = decode_mir(mir)
-    source = render(elf, depth, main, crates)
+    source = render(elf, depth, main, crates, structural=structural)
     if transcript and transcript.read_bytes() != source.encode():
         raise ValueError("certificate does not match the supplied MIR, ELF and trusted theorem")
     root = PROOFS / "replay"
     config = json.loads((root / "antt-project.json").read_text(encoding="utf-8"))
     config["name"] = "A64Candidate"
     config["mounts"]["A64Replay"] = "."
+    needed = NEEDED
+    if structural:
+        needed = {**NEEDED, **PROCESS_NEEDED}
+        config["mounts"].update(A64Lower="../lowering", A64Semantics="../semantics")
     config["mounts"] = {k: str((root / v).resolve()) for k, v in config["mounts"].items()}
     (work / "antt-project.json").write_text(json.dumps(config), encoding="utf-8")
     src = work / "src"
@@ -162,8 +181,8 @@ def replay(elf_path, mir_path, transcript, work, report, negative, check_tree, e
     unit.write_text(source, encoding="utf-8")
     # --declared names only the root library. The checker also validates
     # every dependency in modules and rejects cached or partial admission.
-    result = check_tree(src, {"A64Candidate": NEEDED["A64Candidate"]}, ("nat", "char", "string"))
-    missing = NEEDED.keys() - {row["name"] for row in result["modules"]}
+    result = check_tree(src, {"A64Candidate": needed["A64Candidate"]}, ("nat", "char", "string"))
+    missing = needed.keys() - {row["name"] for row in result["modules"]}
     if missing:
         raise ValueError(f"incomplete kernel dependency closure: {sorted(missing)}")
     rejected = {}
@@ -175,7 +194,16 @@ def replay(elf_path, mir_path, transcript, work, report, negative, check_tree, e
             raise ValueError(f"mutation {label} did not invalidate {expected}: {failures}")
         rejected[label] = failures
 
-    if negative:
+    if negative and structural:
+        from process_proof import mutations
+        for label, data, units, expected in mutations(elf, main, crates):
+            unit.write_text(render(data, depth, main, units, structural=True), encoding="utf-8")
+            failures = expect_mismatch(src, "A64Candidate")
+            if not set(expected).issubset(failures):
+                raise ValueError(f"unexpected process rejection for {label}: {failures}")
+            rejected[label] = failures
+        unit.write_text(source, encoding="utf-8")
+    elif negative:
         wrong = bytearray(elf)
         wrong[18:20] = b"\x3e\x00"
         bad("x86-machine", render(wrong, depth, main, crates), "image")
@@ -207,9 +235,11 @@ def replay(elf_path, mir_path, transcript, work, report, negative, check_tree, e
         "functions": sum(len(fs) for fs, _ in crates),
         "declarations": sum(len(ds) for _, ds in crates),
         "main_id": str(main), "max_type_depth": depth, "rejected": rejected,
+        "construction": "process" if structural else "replay",
         "scope": "A64Replay.Sound.Preserved, /app with six successful startup replies",
     }
     if report:
         report.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
-    print(f"linked MIR MayEnd and ELF checked: {len(result['modules'])} modules, "
+    mode = result["arm64"]["construction"]
+    print(f"{mode} linked MIR MayEnd and ELF checked: {len(result['modules'])} modules, "
           f"{result['arm64']['functions']} functions, {len(rejected)} mutations rejected")

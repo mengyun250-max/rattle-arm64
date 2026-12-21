@@ -23,6 +23,10 @@ A64 指令编码、汇编器和构建调度参考了 [punnerud/rattle 的 arm64-
 在完整 SDK 环境运行 `bash tests/arm64_elf/control/check.sh` 可复查双层循环和两条回跳的负例。
 [`--case invoke`](../compiler/backend/arm64/proofs/README.md#直接调用与原版机器) 还核对实际 `BL`、
 调用者栈内存的保持性，以及用原 MIR 编号在整个链接程序中发起的函数调用。
+开发分支新增[结构化进程证明](../compiler/backend/arm64/proofs/README.md#由终止证明构造进程级证书)。
+编译器和证明库需一起重建。在支持的整数调用和递减循环上，`RATTLE_ARM64_PROOF=process`
+用函数终止证明构造退出行为，无需逐次展开长循环。默认模式仍为 `replay`。
+使用 `RATTLE="$sdk/bin/rattle" bash tests/arm64_elf/process/check.sh` 复查两个模式。
 下文关于拒绝 `verdict` 写可执行文件的记录仅适用于早期版本。
 
 ### 独立证明 SDK

@@ -37,4 +37,6 @@ emit_binding A64Check "$proofs/validation/src"
 emit_binding A64Execution "$proofs/execution/src"
 emit_binding RattleMachineTests "$proofs/replay/scheduler/src"
 emit_binding A64Replay "$proofs/replay/src"
+emit_binding A64Lower "$proofs/lowering/src"
+emit_binding A64Semantics "$proofs/semantics/src"
 if (( ! list )); then echo '";'; fi

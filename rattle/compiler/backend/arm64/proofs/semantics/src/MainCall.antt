@@ -1,0 +1,110 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Machine use Map, State
+from A64.Word use W
+from A64Check.Correct use byte
+from A64Execution.Closed use blank, main
+from A64Execution.Complete use may_end
+from A64Execution.Enter use Ready, run
+from A64Lower.Branch use link_to
+from A64Replay.Packed use Calls, Crates, linked
+from A64Replay.Sound use entry
+use A64Semantics.AtMain as Input
+from A64Semantics.Binary use integer
+from A64Semantics.CallStep use ReturnsTo
+use A64Semantics.Dispatch as D
+from A64Semantics.ForwardSource use request
+from A64Semantics.MainPlan use Choice, called, choice, dest, forwards, lookup
+use A64Semantics.MainSource as Source
+from A64Semantics.MainTest use code
+from A64Semantics.WordInputs use Signature, pack
+from Prim.Native.Nat use ℕ, ◌<◌
+from RattleDenotation.Context use Context
+from RattleDenotation.Program use Program
+from RattleLanguage.Syntax use Function, int, u64, u8
+from RattleLanguage.Types use scalar
+from RattleLanguage.Value use Value
+from RattleMachine.Machine use MayEnd, returned
+from RattleMachine.Statics use initial_memory
+from RattleMemory.Result use done
+from native.List use length
+from std.Bool use true
+from std.List use List, []
+from std.Option use none
+from std.Path use ◌≡◌
+
+-- The selected definitions come from the upstream linker. No diagnostic
+-- name, ELF symbol or additional id is needed to choose the call chain.
+mod _ (d id : ℕ) (crates : Crates) (m : Map) (s : State) where
+  abbrev pub mir : Calls → Program
+  mir calls = linked d calls crates
+
+  abbrev pub ctx : Calls → Context
+  ctx calls = record { declarations = (mir calls).declarations; environment = [] }
+
+  abbrev pub root : Function
+  root = lookup (mir λ _. none) id
+
+  abbrev pub outer : ℕ
+  outer = called root id
+
+  abbrev pub fn : Function
+  fn = lookup (mir λ _. none) outer
+
+  abbrev pub inner : ℕ
+  inner = called fn outer
+
+  abbrev pub sub : Function
+  sub = lookup (mir λ _. none) inner
+
+  abbrev pub test : Choice
+  test = choice root.body
+
+  abbrev pub entered : State
+  entered = link_to s (dest m s.pc)
+
+  abbrev pub xs : List ℕ
+  xs = Input.words entered.r 0 (length fn.parameters)
+
+  abbrev pub args : List Value
+  args = pack xs
+
+  abbrev pub Linked : Calls → Type 0
+  Linked calls =
+      Ready (mir calls) root (main id) [] (scalar (int u8)) (ctx calls)
+      × Ready (mir calls) fn (main outer) args (scalar (int u64)) (ctx calls)
+      × Ready (mir calls) sub (main inner) args (scalar (int u64)) (ctx calls)
+      × (initial_memory (mir calls) blank ≡ done [])
+
+  abbrev pub Route : Type 0
+  Route = D.Verified m s fn sub inner args (forwards fn)
+
+  abbrev pub Inputs : Type 0
+  Inputs = Signature fn × (Input.fits entered.r 0 (length fn.parameters) ≡ true)
+
+  abbrev pub Body : Type 0
+  Body = Source.Shape root outer xs test.t test.limit test.on test.off
+
+  abbrev pub Reply : Calls → ℕ → Type 0
+  Reply calls y = ReturnsTo (mir calls) (request outer args) m s (integer true y)
+
+  pub invoke : (calls : Calls) → Linked calls → Route → Inputs → (y : ℕ) × (y < W) × Reply calls y
+  invoke calls ok path inputs =
+      let h = Input.ready (ctx calls) fn entered inputs.0 inputs.1 in
+      D.run m s fn sub inner (mir calls) (ctx calls) outer args (forwards fn) ok.1 ok.2 path h
+
+  abbrev pub status : ℕ → ℕ
+  status y = code test.t test.limit test.on test.off y
+
+  pub finish : (calls : Calls) (y : ℕ)
+      → Linked calls
+      → Body
+      → y < W
+      → Reply calls y
+      → MayEnd (mir calls) (entry id) (returned (byte (status y))) []
+  finish calls y ok shape small h =
+      let a =
+        Source.source (mir calls) (ctx calls) root outer xs test.t test.limit test.on test.off y m s
+          shape small h in
+      let v = byte (status y) in
+      may_end (mir calls) (entry id) v [] blank ok.3
+        (run (mir calls) root (main id) [] (scalar (int u8)) (ctx calls) v ok.0 a)

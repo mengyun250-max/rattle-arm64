@@ -1,0 +1,145 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Structural termination and preservation. The same candidate bytes
+//! feed both modes. No addresses, symbols or test values are inputs.
+
+pub const IMPORTS: &str = "\
+from Prim.Native.Nat use ℕ
+from std.Bool use true, cond
+from std.List use [], ◌∷◌
+from std.Path use refl, ◌≡◌
+from native.Bool use ltb
+from A64.Machine use Bank, State
+from A64.Script use Started
+from A64Check.Exit use valid, program
+from A64Replay.Packed use Crates, AllRead, Calls
+from A64Replay.Sound use Preserved
+from A64Semantics.Screen use Boot
+use A64Semantics.Process as C
+from Rattle.mir.specs.Bodies use body_of
+from Rattle.mir.specs.Internal.Nesting use nested
+from Rattle.mir.specs.Internal.Parser use ◌>>=◌
+use Rattle.mir.specs.Internal.Parser as P
+use Rattle.mir.specs.Internal.Grammar as G
+use Rattle.mir.specs.Internal.Shapes as K
+use Rattle.mir.specs.Internal.Shape as H
+
+";
+
+pub const STATEMENT: &str = "\
+pub image : valid file size ≡ true
+image = refl
+
+pub startup : Started (program file size)
+startup = (
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl),
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl),
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl),
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl,
+     refl, refl, refl, refl, refl, refl, refl, refl),
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl),
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl))
+
+pub boot : Boot (program file size)
+boot = (refl, refl, refl, refl, refl, refl)
+
+pub parsed : AllRead crates
+unfolding body_of nested G.int_ty G.format G.ty G.term G.mode G.rounding G.unary_op
+    G.binary_op G.wide_op G.bulk_op G.ordering G.intrinsic G.operand G.projection G.place
+    G.generic_arg G.function_ref G.rvalue G.mask G.vector_op G.abort_kind G.arm G.statement
+    G.constant G.generics G.entry G.function G.repr G.type_definition G.method
+    G.impl_constant G.impl G.thread_local G.static G.declaration P.return ◌>>=◌
+    P.take_bytes P.byte P.four_bytes P.u32 P.u64 P.counted_bytes P.one_of P.u128 P.i64
+    P.option P.pair P.raw P.items P.list K.int_ty K.format K.ty K.term K.mode K.rounding
+    K.unary_op K.binary_op K.wide_op K.bulk_op K.ordering K.intrinsic K.operand K.projection
+    K.place K.generic_arg K.function_ref K.rvalue K.mask K.vector_op K.abort_kind K.arm
+    K.statement K.constant K.generics K.entry K.function K.repr K.type_definition K.method
+    K.impl_constant K.impl K.thread_local K.static K.declaration H.end H.both H.one_of
+    H.has_u32 H.has_counted H.has_raw H.bool H.u32 H.u64 H.u128 H.i64 H.counted_bytes
+    H.option H.inner H.single H.accepts_all H.list
+parsed = refl
+
+pub entered : C.Entered depth main_id crates file size
+entered = refl
+
+pub reached : C.Reached depth main_id crates file size
+reached = (refl, omega)
+
+pub linked : (calls : Calls) → C.Linked depth main_id crates file size calls
+unfolding body_of nested G.int_ty G.format G.ty G.term G.mode G.rounding G.unary_op
+    G.binary_op G.wide_op G.bulk_op G.ordering G.intrinsic G.operand G.projection G.place
+    G.generic_arg G.function_ref G.rvalue G.mask G.vector_op G.abort_kind G.arm G.statement
+    G.constant G.generics G.entry G.function G.repr G.type_definition G.method
+    G.impl_constant G.impl G.thread_local G.static G.declaration P.return ◌>>=◌
+    P.take_bytes P.byte P.four_bytes P.u32 P.u64 P.counted_bytes P.one_of P.u128 P.i64
+    P.option P.pair P.raw P.items P.list
+linked calls = ((refl, refl, refl, refl), (refl, refl, refl, refl), (refl, refl, refl, refl), refl)
+
+pub route : C.Route depth main_id crates file size
+unfolding body_of nested G.int_ty G.format G.ty G.term G.mode G.rounding G.unary_op
+    G.binary_op G.wide_op G.bulk_op G.ordering G.intrinsic G.operand G.projection G.place
+    G.generic_arg G.function_ref G.rvalue G.mask G.vector_op G.abort_kind G.arm G.statement
+    G.constant G.generics G.entry G.function G.repr G.type_definition G.method
+    G.impl_constant G.impl G.thread_local G.static G.declaration P.return ◌>>=◌
+    P.take_bytes P.byte P.four_bytes P.u32 P.u64 P.counted_bytes P.one_of P.u128 P.i64
+    P.option P.pair P.raw P.items P.list
+route = (refl, refl, refl, refl, refl, refl,
+    (refl, omega, omega, omega, omega, omega, omega),
+    (refl, omega, omega, omega, omega, omega, omega))
+
+pub inputs : C.Inputs depth main_id crates file size
+unfolding body_of nested G.int_ty G.format G.ty G.term G.mode G.rounding G.unary_op
+    G.binary_op G.wide_op G.bulk_op G.ordering G.intrinsic G.operand G.projection G.place
+    G.generic_arg G.function_ref G.rvalue G.mask G.vector_op G.abort_kind G.arm G.statement
+    G.constant G.generics G.entry G.function G.repr G.type_definition G.method
+    G.impl_constant G.impl G.thread_local G.static G.declaration P.return ◌>>=◌
+    P.take_bytes P.byte P.four_bytes P.u32 P.u64 P.counted_bytes P.one_of P.u128 P.i64
+    P.option P.pair P.raw P.items P.list
+inputs = ((refl, omega), refl)
+
+pub main_body : C.Body depth main_id crates file size
+unfolding body_of nested G.int_ty G.format G.ty G.term G.mode G.rounding G.unary_op
+    G.binary_op G.wide_op G.bulk_op G.ordering G.intrinsic G.operand G.projection G.place
+    G.generic_arg G.function_ref G.rvalue G.mask G.vector_op G.abort_kind G.arm G.statement
+    G.constant G.generics G.entry G.function G.repr G.type_definition G.method
+    G.impl_constant G.impl G.thread_local G.static G.declaration P.return ◌>>=◌
+    P.take_bytes P.byte P.four_bytes P.u32 P.u64 P.counted_bytes P.one_of P.u128 P.i64
+    P.option P.pair P.raw P.items P.list
+main_body = (refl, refl, refl, refl, refl, refl, omega, omega, omega,
+             C.words depth main_id crates file size inputs)
+
+pub comparison : C.Compare depth main_id crates file size
+unfolding body_of nested G.int_ty G.format G.ty G.term G.mode G.rounding G.unary_op
+    G.binary_op G.wide_op G.bulk_op G.ordering G.intrinsic G.operand G.projection G.place
+    G.generic_arg G.function_ref G.rvalue G.mask G.vector_op G.abort_kind G.arm G.statement
+    G.constant G.generics G.entry G.function G.repr G.type_definition G.method
+    G.impl_constant G.impl G.thread_local G.static G.declaration P.return ◌>>=◌
+    P.take_bytes P.byte P.four_bytes P.u32 P.u64 P.counted_bytes P.one_of P.u128 P.i64
+    P.option P.pair P.raw P.items P.list
+comparison z y = (refl, refl, ((refl, omega, omega, refl),
+                               (refl, omega, omega, refl),
+                               (refl, omega, omega, refl)))
+
+pub taken : (z : State) (y : ℕ) → C.Taken depth main_id crates file size z y
+unfolding body_of nested G.int_ty G.format G.ty G.term G.mode G.rounding G.unary_op
+    G.binary_op G.wide_op G.bulk_op G.ordering G.intrinsic G.operand G.projection G.place
+    G.generic_arg G.function_ref G.rvalue G.mask G.vector_op G.abort_kind G.arm G.statement
+    G.constant G.generics G.entry G.function G.repr G.type_definition G.method
+    G.impl_constant G.impl G.thread_local G.static G.declaration P.return ◌>>=◌
+    P.take_bytes P.byte P.four_bytes P.u32 P.u64 P.counted_bytes P.one_of P.u128 P.i64
+    P.option P.pair P.raw P.items P.list
+taken z y = (refl, (refl, refl, refl, refl, omega), refl)
+
+pub other : (z : State) (y : ℕ) → C.Other depth main_id crates file size z y
+unfolding body_of nested G.int_ty G.format G.ty G.term G.mode G.rounding G.unary_op
+    G.binary_op G.wide_op G.bulk_op G.ordering G.intrinsic G.operand G.projection G.place
+    G.generic_arg G.function_ref G.rvalue G.mask G.vector_op G.abort_kind G.arm G.statement
+    G.constant G.generics G.entry G.function G.repr G.type_definition G.method
+    G.impl_constant G.impl G.thread_local G.static G.declaration P.return ◌>>=◌
+    P.take_bytes P.byte P.four_bytes P.u32 P.u64 P.counted_bytes P.one_of P.u128 P.i64
+    P.option P.pair P.raw P.items P.list
+other z y = (refl, (refl, refl, refl, refl, omega), refl)
+
+pub result : (n : ℕ) × Preserved depth main_id crates file size n
+result = C.sound depth main_id crates file size parsed image startup boot entered reached
+    linked route inputs main_body comparison taken other
+";

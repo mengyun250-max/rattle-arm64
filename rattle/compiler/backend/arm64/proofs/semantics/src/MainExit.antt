@@ -6,6 +6,7 @@ from A64.Word use W
 from A64Check.Exit use Clean
 use A64Lower.Boolean as B
 from A64Semantics.Invoke use Resumes
+from A64Semantics.Locate use span
 from A64Semantics.MainFrame use expose, restored
 from A64Semantics.MainTest use code
 from A64Semantics.Order use Test, condition, flags, relation, valid
@@ -19,13 +20,15 @@ before (Next s) = s
 before r = captured r
 
 abbrev pub comparison : Map → State → State → ℕ → State
-comparison m s z y = before (run m 3 (restored s z y))
+comparison m s z y = before (run m (span m s) (restored s z y))
 
 abbrev pub Compare : Map → State → Test → ℕ → Type 0
 Compare m s t k =
     (z : State) (y : ℕ)
     → let u = comparison m s z y in
-      (run m 3 (restored s z y) ≡ Next u) × (u.nzcv ≡ cmp y k) × B.code m u.pc (condition t)
+      (run m (span m s) (restored s z y) ≡ Next u)
+      × (u.nzcv ≡ cmp y k)
+      × B.code m u.pc (condition t)
 
 abbrev pub Halt : Map → State → ℕ → Type 0
 Halt m s x = (n : ℕ) × (v : State) × (run m n s ≡ Svc 0 v) × Clean v × (v.r 0 ≡ x)
@@ -62,5 +65,5 @@ exit m s t k on off y room cmp_ok branches small wide returned =
     let bit = ap (λ f. holds f (condition t)) c.1 ∙ flags t y k wide small in
     let test = B.canonical m u (condition t) b (valid t) c.2 bit in
     prepend m s (restored s h.1 y) (suc h.0) x h.2 (
-      prepend m (restored s h.1 y) u 3 x c.0
+      prepend m (restored s h.1 y) u (span m s) x c.0
         (prepend m u (B.after u b) 3 x test (branches h.1 y b)))

@@ -1,0 +1,84 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Word use W
+from A64Semantics.Binary use integer
+from A64Semantics.Line use Line, Word, bits, cmp_ri, cmp_rr, copy64, literal64, ready, ri, rr, value
+from A64Semantics.Plan use Plan, Ready, append, evaluate_plan, flag, single, split, stop
+from A64Semantics.Statement use Safe
+from A64Semantics.VerifyCode use both
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌
+from RattleDenotation.Expressions use Locals
+from RattleIntegers.Integer use pos
+from RattleLanguage.Syntax use u64
+use RattleLanguage.Value as V
+from native.Bool use leb, ltb
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.Option use Option, some
+from std.Path use refl, ◌≡◌
+
+-- A concrete invocation can be valid even when the unconditional
+-- all-input theorem would have to reject a strict arithmetic operation.
+abbrev word : Option V.Value → Bool
+word (some (V.int u64 (pos x))) = ltb x W
+word _ = false
+
+read : (o : Option V.Value) → word o ≡ true → (bits o < W) × (o ≡ some (integer true (bits o)))
+read (some (V.int u64 (pos x))) h = (grind_qf h, refl)
+read _ h = grind_qf h
+
+abbrev bool : Option V.Value → Bool
+bool (some (V.bool b)) = true
+bool _ = false
+
+read_flag : (o : Option V.Value) → bool o ≡ true → o ≡ some (V.bool (flag o))
+read_flag (some (V.bool b)) h = refl
+read_flag _ h = grind_qf h
+
+abbrev safe : Bool → Bool → ℕ → ℕ → Bool
+safe false s x y = true
+safe true true x y = leb y x
+safe true false x y = ltb (x + y) W
+
+arithmetic : (f s : Bool) (x y : ℕ) → safe f s x y ≡ true → Safe f true s x y
+arithmetic false s x y h = tt
+arithmetic true true x y h = grind_qf h
+arithmetic true false x y h = grind_qf h
+
+abbrev valid : Line → Locals → Bool
+valid (literal64 d x h) l = true
+valid (copy64 d a) l = word (l a)
+valid (rr f s d a b) l = word (l a) && (word (l b) && safe f s (value l a) (value l b))
+valid (ri f s d a x) l = word (l a) && safe f s (value l a) x
+valid (cmp_rr t d a b) l = word (l a) && word (l b)
+valid (cmp_ri t d a x) l = word (l a)
+
+line : (op : Line) (l : Locals) → valid op l ≡ true → ready op l
+line (literal64 d x h) l ok = tt
+line (copy64 d a) l ok = read (l a) ok
+line (rr f s d a b) l ok =
+    let u = both ok in
+    let v = both u.1 in (read (l a) u.0, read (l b) v.0, arithmetic f s (value l a) (value l b) v.1)
+line (ri f s d a x) l ok = let u = both ok in (read (l a) u.0, arithmetic f s (value l a) x u.1)
+line (cmp_rr t d a b) l ok = let u = both ok in (read (l a) u.0, read (l b) u.1)
+line (cmp_ri t d a x) l ok = read (l a) ok
+
+abbrev pub check : Plan → Locals → Bool
+check stop l = true
+check (single op) l = valid op l
+check (append p q) l = check p l && check q (evaluate_plan p l)
+check (split i p q) l = bool (l i) && cond (flag (l i)) (check p l) (check q l)
+
+pub sound : (p : Plan) (l : Locals) → check p l ≡ true → Ready p l
+sound stop l h = refl
+sound (single op) l h = line op l h
+sound (append p q) l h = let u = both h in (sound p l u.0, sound q (evaluate_plan p l) u.1)
+sound (split i p q) l h =
+    let u = both h in
+    (read_flag (l i) u.0, λ e. sound p l (grind_qf only (e, u.1)),
+      λ e. sound q l (grind_qf only (e, u.1)))
+
+abbrev pub ends : Plan → ℕ → Locals → Bool
+ends p i l = check p l && word (evaluate_plan p l i)
+
+pub live :
+    (p : Plan) (i : ℕ) (l : Locals) → ends p i l ≡ true → Ready p l × Word (evaluate_plan p l) i
+live p i l ok = let u = both ok in (sound p l u.0, read (evaluate_plan p l i) u.1)

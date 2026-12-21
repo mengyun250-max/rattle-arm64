@@ -1,110 +1,48 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Bind the entire loaded image and the linked MIR to the machine theorem."""
-import hashlib
+"""Locate deliberate mutations for negative tests only. Never run these images."""
 import struct
-from dataclasses import replace
-
-from certificate import elftree, list_of
-from scalar_proof import bind_input, direct_site
-
-BIAS = 0x4000  # A64.Script.bias, verified by the loaded execution
 
 
-def verify_process(src, template, elf, mir, main, main_symbol, symbols,
-                   start, data, payload, depth, crates, ident, site, caller,
-                   negative, check_tree, expect_mismatch):
-    address, label = main_symbol
-    bodies = [body for funcs, _ in crates for key, body in funcs if key == main]
-    if len(bodies) != 1 or main in (ident, caller.ident):
-        raise ValueError("expected a distinct linked entry")
-    outer = direct_site(elf, symbols, site.start, site.size, None)
-    if outer.caller != label or outer.start != address:
-        raise ValueError("expected a direct call from main")
-    if outer.pc + 64 > outer.start + outer.size:
-        raise ValueError("short main suffix")
+def mutations(elf, main, crates):
+    def read(offset):
+        if not 0 <= offset <= len(elf) - 4:
+            raise ValueError("expected the baseline main profile for mutation tests")
+        return struct.unpack_from("<I", elf, offset)[0]
 
-    def word(delta):
-        return struct.unpack_from("<I", elf, outer.pc + delta)[0]
+    # _start calls main immediately after the relocation loop.
+    boot, = struct.unpack_from("<Q", elf, 24)
+    pc = boot + 0xd8
+    word = read(pc)
+    if word >> 26 != 37:
+        raise ValueError("missing main call for negative tests")
+    start = pc + 4 * ((word & 0x1ffffff) - (word & 0x2000000))
+    outer = next((p for p in range(start, start + 128, 4) if read(p) >> 26 == 37), None)
+    if outer is None:
+        raise ValueError("missing BL in main for negative tests")
+    # The baseline compares either an immediate or a register after
+    # materializing the whole u64 literal. CSET follows the CMP.
+    cset = next((p for p in range(outer + 16, outer + 33, 4)
+                 if read(p) & 0xffff0fe0 == 0x1a9f07e0), None)
+    if cset is None or read(cset + 28) != 0xd503201f:
+        raise ValueError("unexpected main comparison for negative tests")
+    changes = [
+        ("startup_svc", boot + 0x15c, 1 << 5, "startup"),
+        ("bl_to_b", outer, 1 << 31, "route"),
+        ("test", cset - 4, 1 << 5, "comparison"),
+        ("true_result", cset + 32, 1 << 5, "taken"),
+        ("false_result", cset + 44, 1 << 5, "other"),
+        ("read_x18", cset + 28, read(cset + 28) ^ 0xaa1203ff, "taken"),
+        ("exit_svc", boot + 0xe4, 1 << 5, "taken", "other"),
+    ]
+    for label, pc, mask, *expected in changes:
+        changed = bytearray(elf)
+        struct.pack_into("<I", changed, pc, read(pc) ^ mask)
+        yield label, changed, crates, expected
 
-    # These are candidate witnesses only. Both the parsed main and
-    # actual instruction semantics must agree with each one.
-    comparison = word(12)
-    test = (comparison >> 10 & 4095) << (12 if comparison & 0x400000 else 0)
-    conditions = {0: "Equal", 1: "Different", 3: "Below", 9: "AtMost", 8: "Above", 2: "AtLeast"}
-    condition = conditions.get((word(16) >> 12 & 15) ^ 1)
-    if condition is None:
-        raise ValueError("unsupported comparison in main")
-    on, off = (word(delta) >> 5 & 65535 for delta in (48, 60))
-    template = (template.replace("@TEST@", condition).replace("@LIMIT@", str(test))
-                .replace("@ON@", str(on)).replace("@OFF@", str(off)))
-    loaded = replace(site, pc=site.pc + BIAS, start=site.start + BIAS)
-    link, = struct.unpack_from("<I", elf, site.pc)
-    template = (template.replace("@MAIN_PC@", hex(address + BIAS))
-              .replace("@OUTER@", hex(outer.pc + BIAS))
-              .replace("@PREFIX@", str((outer.pc - address) // 4 - 1))
-              .replace("@MAIN_ID@", str(main)))
-
-    def bind(binary, units=crates, entry=bodies[0]):
-        source = bind_input(template, start + BIAS, data, payload, depth, units, ident, loaded, link, caller)
-        source = source.replace("@MAIN_BODY@", list_of(map(str, entry)))
-        text = source.replace("@SIZE@", str(len(binary))).replace("@FILE@", elftree(binary))
-        (src / "Lib.antt").write_text(text, encoding="utf-8")
-
-    bind(elf)
-    required = {"A64Candidate": {"exact", "read_all", "selected", "selected_caller", "place",
-                                 "layout", "initialized", "always", "image", "startup", "entered",
-                                 "reached", "input", "frames", "invoked", "boot", "exact_main",
-                                 "selected_main", "ready_main", "main_body", "from_mir",
-                                 "comparison", "taken", "other", "branches", "to_exit",
-                                 "executes", "result"}}
-    result = check_tree(src, required, ("nat", "char", "string"))
-    result["instance"] = {
-        "elf_sha256": hashlib.sha256(elf).hexdigest(),
-        "mir_sha256": hashlib.sha256(mir).hexdigest(),
-        "bias": BIAS, "depth": depth, "id": ident, "address": start,
-        "caller": {"symbol": site.caller, "id": caller.ident, "address": site.start, "bl": site.pc},
-        "main": {"symbol": label, "id": main, "address": address, "bl": outer.pc,
-                 "test": condition, "limit": test, "true": on, "false": off},
-    }
-    if negative:
-        rejected = result["negative"] = {}
-
-        def mismatch(key, *expected):
-            failures = expect_mismatch(src, "A64Candidate")
-            if set(failures) != set(expected):
-                raise ValueError(f"unexpected process rejection for {key}: {failures}")
-            rejected[key] = failures
-
-        # Keep every instruction and witness fixed except for the word
-        # under test. Only the regenerated AnTT file sees these changes.
-        boot, = struct.unpack_from("<Q", elf, 24)
-        changes = [
-            ("startup_svc", boot + 0x15c, 1 << 5, "startup"),
-            ("bl_to_b", outer.pc, 1 << 31, "reached"),
-            ("test", outer.pc + 12, 1 << 10, "comparison"),
-            ("true_result", outer.pc + 48, 1 << 5, "taken"),
-            ("false_result", outer.pc + 60, 1 << 5, "other"),
-            ("read_x18", outer.pc + 44, word(44) ^ 0xaa1203ff, "taken"),
-            ("exit_svc", boot + 0xe4, 1 << 5, "taken", "other"),
-        ]
-        for key, pc, mask, *expected in changes:
-            changed = bytearray(elf)
-            original, = struct.unpack_from("<I", elf, pc)
-            struct.pack_into("<I", changed, pc, original ^ mask)
-            bind(changed)
-            mismatch(key, *expected)
-
-        # Change the last u8 literal in BOTH the bytes selected for the
-        # entry body and the linked crate. Selection and parsing still pass.
-        body = bodies[0]
-        if len(body) < 14 or body[-14:-11] != b"\x01\x06\x00":
-            raise ValueError("cannot identify the last u8 literal in main")
-        edited = bytearray(body)
-        edited[-11] ^= 1
-        units = [([(key, edited if key == main else b) for key, b in fs], ds) for fs, ds in crates]
-        bind(elf, units, edited)
-        mismatch("mir_false_result", "main_body")
-        bind(elf)
-    print(f"{label}: original Preserved theorem with a derived execution length "
-          "(six startup replies, Android x18 audit, all prefixes, linked MIR MayEnd)")
-    return result
+    body, = [b for fs, _ in crates for key, b in fs if key == main]
+    if len(body) < 14 or body[-14:-11] != b"\x01\x06\x00":
+        raise ValueError("cannot identify the last u8 literal in main")
+    edited = bytearray(body)
+    edited[-11] ^= 1
+    units = [([(key, edited if key == main else b) for key, b in fs], ds) for fs, ds in crates]
+    yield "mir_false_result", elf, units, ["other"]

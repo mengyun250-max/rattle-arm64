@@ -10,6 +10,7 @@ mod hashes;
 
 pub use dispatch::{checked, with_sdk};
 mod libraries;
+mod process;
 
 use crate::ids::Ids;
 use crate::proved;
@@ -22,10 +23,10 @@ use prover::Verdict;
 use runtime::RuntimeConfig;
 
 #[unconfined]
-fn validate(arguments: &Arguments<'_>, source: &str) -> Result<(), String>
+fn validate(arguments: &Arguments<'_>, source: &str, structural: bool) -> Result<(), String>
     panics_only_if { AnttMayPanic }
 {
-    let mut project = libraries::fresh(arguments)?;
+    let mut project = libraries::fresh(arguments, structural)?;
     let name = ItemPath::root("A64Candidate");
     let location = Location::new(0, Span::new(0, source.len() as u32));
     project.add_files(name, vec![File::new("Lib.antt", source, location)]);
@@ -61,6 +62,14 @@ pub fn write(
     if !verdict.axioms().is_empty() {
         return Err(String::from("error: the ARM64 verdict requires a proof without axioms"));
     }
+    // Each route proves A64Replay.Sound.Preserved. A failed structural
+    // proof is a refusal, even for a program that would pass by replay.
+    let structural = match std::env::var("RATTLE_ARM64_PROOF") {
+        Err(std::env::VarError::NotPresent) => false,
+        Ok(mode) if mode == "replay" => false,
+        Ok(mode) if mode == "process" => true,
+        _ => return Err(String::from("error: RATTLE_ARM64_PROOF must be replay or process")),
+    };
     let candidate = backend::arm64_candidate(
         verdict.crates(),
         verdict.main(),
@@ -72,12 +81,16 @@ pub fn write(
     ids.with_own()?;
     let Some(source) = certificate::source(
         verdict.crates(), &bytes.to_vec(), verdict.main().to_bits(), verdict.limits().max_type_depth() as u64,
+        structural,
     ) else {
         return Err(String::from("error: unsupported ARM64 ELF or packed MIR format"));
     };
-    validate(arguments, &source)?;
+    validate(arguments, &source, structural)?;
     if let Ok(mode) = std::env::var("RATTLE_ARM64_EMIT_CERTIFICATE") && mode == "1" {
         disk::write(&format!("{}.certificate.antt", arguments.output), source.as_bytes())?;
+    }
+    if structural {
+        disk::note("ARM64 process proof checked with a derived execution length")?;
     }
     disk::note("ARM64 translation checked against linked MIR MayEnd for /app and the six startup replies")?;
     disk::write_executable(arguments.output, &bytes)

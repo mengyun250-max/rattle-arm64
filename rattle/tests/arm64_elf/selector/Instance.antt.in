@@ -1,8 +1,7 @@
 -- SPDX-License-Identifier: Apache-2.0
 from Prim.Native.Nat use ℕ
-
-@MAP_IMPORTS@
-from std.Bool use true, cond
+from native.Bool use eqb
+from std.Bool use true, false, cond
 from std.List use List, [], ◌∷◌
 from std.Path use refl, ◌≡◌
 from RattleDenotation.Denotation use run_function
@@ -36,7 +35,14 @@ pub exact : ((G.function.run bytes).1 ≡ []) × (Shape.accepts K.function bytes
 unfolding @GRAMMAR@ @SHAPES@
 exact = (refl, refl)
 
-@MAP@
+abbrev image : Bank
+image a = @WORDS@
+
+abbrev m : Map
+m = record {
+    image = image; base = @BASE@; low = 0x30000; high = 0x41000;
+    extra = λ _ _. false;
+}
 
 pub place : accepts fn m @PC@ ≡ true
 unfolding @GRAMMAR@

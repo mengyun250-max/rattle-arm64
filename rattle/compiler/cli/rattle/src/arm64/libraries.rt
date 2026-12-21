@@ -92,7 +92,7 @@ fn in_memory(project: &mut Project, library: ItemPath, data: Files, specs: bool)
 }
 
 #[unconfined]
-pub fn fresh(arguments: &Arguments<'_>) -> Result<Project, String>
+pub fn fresh(arguments: &Arguments<'_>, structural: bool) -> Result<Project, String>
     panics_only_if { AnttMayPanic }
 {
     let mut project = Project::new();
@@ -122,6 +122,9 @@ pub fn fresh(arguments: &Arguments<'_>) -> Result<Project, String>
         let Some((name, _)) = line.split_once(" ") else {
             return Err(String::from("error: bad ARM64 proof binding"));
         };
+        if !structural && matches!(name, "A64Lower" | "A64Semantics") {
+            continue;
+        }
         let folder = match &installed {
             Some(root) => format!("{root}/{name}"),
             None => String::from(match name {
@@ -133,6 +136,8 @@ pub fn fresh(arguments: &Arguments<'_>) -> Result<Project, String>
                 "A64Execution" => "compiler/backend/arm64/proofs/execution/src",
                 "RattleMachineTests" => "compiler/backend/arm64/proofs/replay/scheduler/src",
                 "A64Replay" => "compiler/backend/arm64/proofs/replay/src",
+                "A64Lower" => "compiler/backend/arm64/proofs/lowering/src",
+                "A64Semantics" => "compiler/backend/arm64/proofs/semantics/src",
                 _ => return Err(String::from("error: unexpected ARM64 proof library")),
             }),
         };
@@ -144,7 +149,8 @@ pub fn fresh(arguments: &Arguments<'_>) -> Result<Project, String>
                 let leaf = if name == "Rattle.mir.types" { "types" } else { "specs" };
                 in_memory(&mut project, ItemPath::root("Rattle").child("mir").child(leaf), data, leaf == "specs")?;
             }
-            "A64Check" | "A64Execution" | "RattleMachineTests" | "A64Replay" => {
+            "A64Check" | "A64Execution" | "RattleMachineTests"
+            | "A64Replay" | "A64Lower" | "A64Semantics" => {
                 in_memory(&mut project, ItemPath::root(name), data, false)?;
             }
             _ => attach(&mut project, name, &folder, data),

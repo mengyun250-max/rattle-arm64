@@ -4,9 +4,18 @@ from native.List use length
 from std.Path use subst, sym
 from A64Execution.Closed use blank
 from A64Semantics.Selector use size_of
-from A64Semantics.WordInputs use Words, entry, pack, given
+from A64Semantics.WordInputs use Words, Signature, entry, pack, given
 from A64Semantics.FramePath use Returned
-@ALWAYS@
+from A64Semantics.ForwardTotal use total, safe
+@FORWARD@
+
+pub initialized : safe caller fn @ID@ ≡ true
+unfolding @GRAMMAR@
+initialized = refl
+
+pub signature : Signature caller
+unfolding @GRAMMAR@
+signature = (refl, omega)
 
 abbrev child : ℕ
 child = 0x3fff0 - size_of caller - 16
@@ -17,6 +26,13 @@ unfolding @GRAMMAR@
 frames before xs =
     ((refl, omega, omega, omega, omega, omega, omega),
      (refl, omega, omega, omega, omega, omega, omega))
+
+pub always : (calls : Calls) (s : State) (args : List Value) (fp sub : ℕ) →
+    s.pc ≡ @CALLER_PC@ → Space caller fn m s fp sub → Arguments (ctx calls) caller args s →
+    (y : ℕ) × (y < W) × Agrees (mir calls) (ctx calls) caller args m s (integer true y)
+always calls s args fp sub pc =
+    total (mir calls) (ctx calls) caller fn args m s fp @SITE@ @PC@ sub @ID@
+        (rw pc layout) place call_word (ready_to_call calls args) initialized parameters
 
 -- Both arguments to the callee and the reply are constructed here.
 -- No example-specific computation or termination proof is imported.

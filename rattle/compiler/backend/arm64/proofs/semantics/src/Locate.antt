@@ -1,0 +1,27 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Decode use Direct, Inst, Select01
+from A64.Machine use Map, State, fetch
+from A64.Word use wrap
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
+from std.Bool use Bool, false, true
+
+-- Bounded syntactic scans locate witnesses. A failed scan cannot
+-- justify a transition: the real run and both opcodes are checked.
+abbrev pub scan : (Inst → Bool) → Map → ℕ → ℕ → ℕ
+scan found m pc zero = 0
+scan found m pc (suc n) = elim (found (fetch m pc)) [
+  | true ↦ 0
+  | false ↦ suc (scan found m (wrap (pc + 4)) n)
+]
+
+abbrev pub call : Inst → Bool
+call (Direct true _) = true
+call _ = false
+
+abbrev cset : Inst → Bool
+cset (Select01 _ _) = true
+cset _ = false
+
+-- Spill, reload, zero to four instructions for a u64 literal, CMP.
+abbrev pub span : Map → State → ℕ
+span m s = scan cset m (wrap (s.pc + 4)) 7

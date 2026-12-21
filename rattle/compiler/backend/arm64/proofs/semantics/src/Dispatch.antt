@@ -1,0 +1,90 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Machine use Map, State
+from A64.Word use W
+from A64Execution.Enter use Ready
+from A64Lower.Branch use link_to
+from A64Semantics.Binary use integer
+from A64Semantics.CallStep use ReturnsTo, direct
+use A64Semantics.ControlCorrect as C
+use A64Semantics.ForwardPlan as F
+from A64Semantics.ForwardSound use callable
+from A64Semantics.ForwardSource use request, target
+use A64Semantics.ForwardTotal as Nested
+from A64Semantics.Invoke use bl_at
+use A64Semantics.LiteralCall as Leaf
+from A64Semantics.MainPlan use dest
+from A64Semantics.Selector use Arguments, Stack, size_of
+from Prim.Native.Nat use ℕ, ◌-◌, ◌<◌
+from RattleDenotation.Context use Context
+from RattleDenotation.Program use Program
+from RattleLanguage.Syntax use Function, int, u64
+from RattleLanguage.Types use scalar
+from RattleLanguage.Value use Value
+from std.Bool use Bool, cond, false, true
+from std.List use List
+from std.Path use ◌≡◌
+
+-- Both cases expose the same proved BL and reply contract to main.
+-- In the leaf case the second set of obligations is just the same
+-- entry and frame again, so the generated certificate has one shape.
+mod _ (m : Map) (s : State) (fn sub : Function) (id : ℕ) where
+  abbrev pub pc : ℕ
+  pc = dest m s.pc
+
+  abbrev pub entered : State
+  entered = link_to s pc
+
+  abbrev pub fp : ℕ
+  fp = s.sp - 16
+
+  abbrev pub site : ℕ
+  site = F.site_at fn pc
+
+  abbrev pub inner : ℕ
+  inner = dest m site
+
+  abbrev pub child : ℕ
+  child = fp - size_of fn - 16
+
+  abbrev pub Layout : Bool → Bool
+  Layout false = C.accepts fn m pc
+  Layout true = F.accepts fn m pc site id
+
+  abbrev pub Transfer : Bool → Bool
+  Transfer false = bl_at m s.pc pc
+  Transfer true = bl_at m site inner
+
+  abbrev pub Safe : List Value → Bool → Bool
+  Safe args false = Leaf.safe fn args m entered
+  Safe args true = Nested.safe fn sub id
+
+  abbrev pub Room : Bool → Type 0
+  Room b = Stack sub m (cond b (record entered { sp = fp - size_of fn }) entered) (cond b child fp)
+
+  abbrev pub Verified : List Value → Bool → Type 0
+  Verified args b =
+      (bl_at m s.pc pc ≡ true)
+      × (Layout b ≡ true)
+      × (C.accepts sub m (cond b inner pc) ≡ true)
+      × (Transfer b ≡ true)
+      × (Safe args b ≡ true)
+      × (fn.parameters ≡ sub.parameters)
+      × Stack fn m entered fp
+      × Room b
+
+  pub run : (p : Program) (ctx : Context) (outer : ℕ) (args : List Value) (b : Bool)
+      → Ready p fn (target outer) args (scalar (int u64)) ctx
+      → Ready p sub (target id) args (scalar (int u64)) ctx
+      → Verified args b
+      → Arguments ctx fn args entered
+      → (y : ℕ) × (y < W) × ReturnsTo p (request outer args) m s (integer true y)
+  run p ctx outer args false ready inside good input =
+      let h = Leaf.ends ctx fn args m entered fp good.4 good.6 input in
+      (h.1, h.2,
+        direct p fn (target outer) args (scalar (int u64)) ctx m s pc fp h.0 (integer true h.1)
+          ready good.0 good.1 good.6 input h.3)
+  run p ctx outer args true ready inside good input =
+      let h =
+        Nested.total p ctx fn sub args m entered fp site inner child id good.1 good.2 good.3 inside
+          good.4 good.5 (good.6, good.7) input in
+      (h.0, h.1, callable p ctx fn args m s pc outer (integer true h.0) ready good.0 h.2)

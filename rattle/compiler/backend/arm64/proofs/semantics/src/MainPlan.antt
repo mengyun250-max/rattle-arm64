@@ -1,0 +1,80 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Decode use Direct, Inst
+from A64.Elf use dynamic
+from A64.Machine use Map, State, fetch, run
+use A64.Script as ABI
+from A64.Word use signed_add
+from A64Check.Correct use body
+from A64Semantics.Locate use call, scan
+from A64Semantics.MainExit use before
+from A64Semantics.Order use Above, AtLeast, AtMost, Below, Different, Equal, Test
+from A64Semantics.Screen use checked
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌
+from RattleDenotation.Program use Program
+use RattleLanguage.Syntax as S
+from RattleLanguage.Syntax use Body, Function
+from std.Bool use Bool, false, true
+from std.List use []
+from std.Option use Option, none, some
+
+-- Extract candidate witnesses only. Missing functions, unexpected shapes
+-- and missing BLs still have to pass Ready, Shape and the machine proofs.
+abbrev value : Option Function → Function
+value none = body []
+value (some fn) = fn
+
+abbrev pub lookup : Program → ℕ → Function
+lookup p id = value (p.functions id)
+
+abbrev pub first : Body → Option ℕ
+first (S.seq (S.call _ (S.function id []) _) _) = some id
+first _ = none
+
+abbrev pub called : Function → ℕ → ℕ
+called fn fallback = elim (first fn.body) [ some id ↦ id | none ↦ fallback ]
+
+abbrev pub forwards : Function → Bool
+forwards fn = elim (first fn.body) [ some _ ↦ true | none ↦ false ]
+
+abbrev test : S.BinaryOp → Test
+test S.ne = Different
+test S.lt = Below
+test S.le = AtMost
+test S.gt = Above
+test S.ge = AtLeast
+test _ = Equal
+
+abbrev literal : Body → ℕ
+literal (S.seq (S.assign _ (S.operand (S.constant _ x))) _) = x
+literal _ = 0
+
+pub record Choice : Type 0 where
+  pub t : Test
+  pub limit : ℕ
+  pub on : ℕ
+  pub off : ℕ
+
+abbrev pub choice : Body → Choice
+choice (S.seq _ (S.seq (S.assign _ (S.binary op _ _ (S.constant _ x))) (S.seq (S.cond _ a b) _))) =
+    record { t = test op; limit = x; on = literal a; off = literal b }
+choice _ = record { t = Equal; limit = 0; on = 0; off = 0 }
+
+abbrev target : ℕ → Inst → ℕ
+target pc (Direct true imm) = signed_add pc imm 33554432 4
+target pc _ = 0
+
+abbrev pub dest : Map → ℕ → ℕ
+dest m pc = target pc (fetch m pc)
+
+abbrev pub ticks : ABI.Program → ℕ
+ticks p = 33 + 9 * (dynamic p.file 5 / 24)
+
+abbrev pub start : ABI.Program → State
+start p = before (run (checked p) (ticks p) (ABI.after_guard p))
+
+-- The success branch of the stack guard skips its failure jump.
+abbrev pub prefix : ABI.Program → ℕ
+prefix p = scan call (checked p) (start p).pc 32 - 1
+
+abbrev pub site : ABI.Program → State
+site p = before (run (checked p) (prefix p) (start p))

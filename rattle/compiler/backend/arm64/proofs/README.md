@@ -45,7 +45,7 @@ python3 tests/arm64_elf/machine.py --case checked --elf "$out/contract-exe" \
 
 **范围**　`Preserved` 对通过检查的输入成立。它给出固定 `/app`、装载基址、初始寄存器、
 8 MiB 栈和六次成功的内核回复下的一次返回行为，MIR 端没有外部事件。
-搜索上限为启动后 16384 条指令，MIR 调度器使用上游的 2000 步预算及其循环展开限制。
+默认回放模式的搜索上限为启动后 16384 条指令，MIR 调度器使用上游的 2000 步预算及其循环展开限制。
 未知指令、未建模的内存访问、搜索耗尽或缺少证明会拒绝构建。证书包含整个可执行段和直到文件支持的 RW 段末尾的全部字节，以小端 32 位字为单位读取。
 核验信任原版 AnTT 内核和原生字面量扩展、固定的证书模板、驱动对输入和文件字节的提取、
 手写的 A64 语义与装载模型。跨所有输入、操作系统行为、并发和无限执行的通用编译器定理仍待完成。
@@ -376,36 +376,51 @@ python3 tests/arm64_elf/machine.py --case forward-total --symbol arm64_debit::de
 
 ## 由终止证明构造进程级证书
 
-`--case process` 从原始 ELF 和 verdict MIR 构造
-`(n : ℕ) × A64Replay.Sound.Preserved depth main_id crates file size n`。
-这是驱动所用的[同一命题](replay/src/Sound.antt)。这里从函数终止证明取得执行长度，
-无需先为 ARM 循环或 MIR 调度器指定搜索预算。它是独立的复验入口，发行版驱动的
-证书、构建检查和搜索上限保持原样。
+开发分支增加了 `RATTLE_ARM64_PROOF=process`。使用本分支构建的完整驱动和同版证明库。
+未设置时沿用 `replay`。显式选择的证明失败时拒绝输出，两个模式之间不会自动切换。
+`process` 的[固定模板](../../../cli/rattle/src/arm64/process.rt) 以同一份 MIR 和候选 ELF 为输入，
+证明 `(n : ℕ) × A64Replay.Sound.Preserved depth main_id crates file size n`。
+这是回放所用的[同一命题](replay/src/Sound.antt)。函数终止证明给出存在的执行长度，
+不需要按总指令数展开循环。0.20.0 的已发布驱动没有这个开关。
+
+在 `rattle/` 下将 `RATTLE` 指向新的完整驱动。以下脚本还需要可用的 `antt`。
+给脚本指定一个尚不存在的输出目录，以保留证书和复验报告。
 
 ```sh
-python3 tests/arm64_elf/machine.py --case process --symbol arm64_debit::debit \
-    --function-id 2752669733290446812 --caller-id 14080107602950755806 \
-    --elf "$out/debit" --checked-mir "$out/debit.mir" --report "$out/process.json" --negative
+out=$(mktemp -d)/process
+RATTLE=/path/to/sdk/bin/rattle bash tests/arm64_elf/process/check.sh "$out"
+python3 tests/arm64_elf/machine.py --case process --elf "$out/debit" \
+    --checked-mir "$out/debit.mir" --certificate "$out/debit.certificate.antt" \
+    --report "$out/process-negative.json" --negative
 ```
 
 - [StackView](semantics/src/StackView.antt) 证明选用运行时栈后，对所有地址和指令，
   取指、读写权限和运行结果与原装载映射一致。[Screen](semantics/src/Screen.antt)
   在证明用的映射上把触及平台寄存器的指令替换为解码失败，证明任意成功退出路径
   在原始映射上逐条通过 `audit`，且 `find` 得到相同步数。映射的修改不写入 ELF。
-- [入口](../../../../tests/arm64_elf/process/Entry.antt.in) 检查装载布局与六次内核请求，
-  依重定位条目数执行到 `main`，从实际寄存器取参数，在偏移后的地址验证两层调用。
-  [MainSource](semantics/src/MainSource.antt) 把参数与已链接的 MIR 常量逐个核对。
-  [MainFrame](semantics/src/MainFrame.antt) 利用调用者内存不变性取回栈上的返回地址。
-  [MainExit](semantics/src/MainExit.antt) 验证比较、两个分支、退栈和退出系统调用。
-- [Construction](semantics/src/Construction.antt) 为任意外部调用环境给出同一个退出值、
-  原版 MIR 的无事件 `MayEnd`、原机器的 `Exits`、`Protected` 与任意长度前缀的 `Every`。
-  进程结论仅覆盖上文固定的 `/app` 启动场景。当前入口要求 `main` 对常量调用
-  `forward-total` 形式的函数，以无符号立即数比较结果并从两个字节常量中选一个返回。
-  字节、比较条件及项 ID 均由证明核对。Python 选择的候选值本身不构成证明。
+- [MainPlan](semantics/src/MainPlan.antt) 从链接的 MIR 取函数编号和比较条件，
+  用重定位表长度定位启动代码结束处，从实际的 `BL` 取目标。入口在 `main` 前 32 个指令字中
+  定位调用，在返回后识别装载比较常量所用的零至四条指令。定位只提供候选，
+  [Process](semantics/src/Process.antt) 仍需核对启动、取指、真实执行结果和两个后继。
+  不依赖符号表、函数名、用户指定的地址或预期输出。
+- [MainSource](semantics/src/MainSource.antt) 逐个核对寄存器中的 u64 常量实参。
+  [Dispatch](semantics/src/Dispatch.antt) 支持直接调用一个叶函数，或经一层
+  `forward-total` 形式的调用者转发。叶函数可用递减循环的全输入终止证明。
+  对无循环的直接调用，[LiteralCall](semantics/src/LiteralCall.antt) 也可证明特定
+  实参下的算术安全。例如 `plus(5)` 可以通过，`plus(u64::MAX)` 的严格加法溢出会被拒绝。
+  该局部结论不改变 `--case total` 的全输入要求。
+- [MainFrame](semantics/src/MainFrame.antt) 利用调用者内存不变性取回栈上的返回地址。
+  [MainExit](semantics/src/MainExit.antt) 验证 `main` 以 u64 常量比较调用结果、
+  从两个 u8 常量中选一个返回，以及随后退栈和执行退出系统调用的指令。
+  [Construction](semantics/src/Construction.antt) 给出同一个退出值、对任意外部调用环境的
+  原版 MIR 无事件 `MayEnd`、原机器的 `Exits`、`Protected` 与任意长度前缀的 `Every`。
+  进程结论仍限于上文固定的 `/app` 启动条件，通用编译器正确性尚待证明。
 
-`control/check.sh` 的第一个例子执行相等分支，第二个例子执行小于判断的另一分支。
-反例包括未走到的分支字节、改变类型正确的 MIR 结果和用 `MOV XZR, X18` 代替 NOP。
-最后一项与 NOP 具有相同的正常状态效果，但读取了保留寄存器，必须拒绝。
+[集成测试](../../../../tests/arm64_elf/process/check.sh) 对小样例比较解释器和本机结果，
+检查证书替换、证明库改动、模式拼写错误与成对修改的 MIR / ELF 算术边界。
+大样例的参数使 `debit` 恰好重启 2⁶⁴ 次，只构造证书并复验，切勿执行该 ELF。
+[反例](../../../../tests/arm64_elf/process_proof.py) 还包括未走到的分支字节、改变 MIR 结果
+和用 `MOV XZR, X18` 代替 NOP。最后一项与 NOP 具有相同的正常状态效果，但读取了保留寄存器。
 
 ## 带度量的循环
 

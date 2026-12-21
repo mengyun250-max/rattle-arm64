@@ -10,9 +10,8 @@ from certificate import list_of, raw
 
 AUTOMATIC = {"selector": "Selector", "total": "Selector", "control": "ControlCorrect",
              "counted": "ControlCorrect", "invoke": "ControlCorrect",
-             "forward": "ControlCorrect", "forward-total": "ControlCorrect",
-             "process": "ControlCorrect"}
-FORWARD = ("forward", "forward-total", "charged", "process")
+             "forward": "ControlCorrect", "forward-total": "ControlCorrect"}
+FORWARD = ("forward", "forward-total", "charged")
 DEBIT = ("debit", "charged")
 DIRECT = ("invoke", "debit", *FORWARD)
 UNIVERSAL = ("total", "counted")
@@ -79,10 +78,6 @@ def instance_template(src, name, folder):
     template = read(f"{folder}/Instance.antt.in")
     if folder != "selector":
         return template
-    memory = "process" if name == "process" else "selector"
-    imports = "from native.Bool use eqb\nfrom std.Bool use false" if memory == "selector" else ""
-    template = template.replace("@MAP_IMPORTS@", imports)
-    template = template.replace("@MAP@", read(f"{memory}/Map.antt.in").strip())
     mode = "selector" if name in ("selector", "total") else "control"
     template = template.replace("@CHECKER@", AUTOMATIC[mode])
     template = read(f"{mode}/Result.antt.in").replace("@INSTANCE@", template)
@@ -99,10 +94,8 @@ def instance_template(src, name, folder):
         template = read("control/InvokeDebit.antt.in").replace("@TOTAL@", template)
     if name in FORWARD:
         template = read("control/Forward.antt.in").replace("@INVOCATION@", template)
-    if name in ("forward-total", "process"):
-        template = read("control/Always.antt.in").replace("@FORWARD@", template)
-        top = "process/Entry" if name == "process" else "control/ForwardTotal"
-        template = read(f"{top}.antt.in").replace("@ALWAYS@", template)
+    if name == "forward-total":
+        template = read("control/ForwardTotal.antt.in").replace("@FORWARD@", template)
     if name == "charged":
         template = read("control/Charged.antt.in").replace("@FORWARD@", template)
     for key in ("Grammar", "Shapes"):

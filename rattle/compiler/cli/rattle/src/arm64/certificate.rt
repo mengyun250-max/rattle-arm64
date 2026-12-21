@@ -2,6 +2,7 @@
 //! Encode the exact packed function and the candidate ELF as numeral
 //! data. No identifier or proof term is taken from either input.
 
+use super::process;
 use codegen::Unit;
 
 const IMPORTS: &str = "\
@@ -180,8 +181,10 @@ fn raw(out: &mut String, unit: &Unit) -> Option<()> {
     Some(())
 }
 
-pub fn source(units: &[Unit], elf: &[u8], entry_id: u64, depth: u64) -> Option<String> {
-    let mut out = String::from(IMPORTS);
+pub fn source(
+    units: &[Unit], elf: &[u8], entry_id: u64, depth: u64, structural: bool,
+) -> Option<String> {
+    let mut out = String::from(if structural { process::IMPORTS } else { IMPORTS });
     out.push_str("abbrev crates : Crates\ncrates = [ ");
     let mut sep = "";
     for unit in units {
@@ -189,9 +192,12 @@ pub fn source(units: &[Unit], elf: &[u8], entry_id: u64, depth: u64) -> Option<S
         raw(&mut out, unit)?;
         sep = ", ";
     }
-    out.push_str(" ]\nabbrev fuel : ℕ\nfuel = 16384\n");
+    out.push_str(" ]\n");
+    if !structural {
+        out.push_str("abbrev fuel : ℕ\nfuel = 16384\n");
+    }
     image(&mut out, elf)?;
     out.push_str(&format!("abbrev depth : ℕ\ndepth = {depth}\nabbrev main_id : ℕ\nmain_id = {entry_id}\n"));
-    out.push_str(STATEMENT);
+    out.push_str(if structural { process::STATEMENT } else { STATEMENT });
     Some(out)
 }
