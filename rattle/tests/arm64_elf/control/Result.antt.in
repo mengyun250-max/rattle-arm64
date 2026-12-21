@@ -1,0 +1,16 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64Semantics.ControlCorrect use Outcome, observe, preserves_result
+from A64Semantics.Whole use ReturnsAfter
+from A64Semantics.Ticks use later
+@INSTANCE@
+
+pub observe_at_entry : (ctx : Context) (s : State) (args : List Value) (fp : ℕ) →
+    s.pc ≡ @PC@ → Stack fn m s fp → Arguments ctx fn args s →
+    (k : ℕ) → Outcome ctx fn args m s k
+observe_at_entry ctx s args fp pc = observe ctx fn args m s fp (rw pc place)
+
+pub all_inputs : (ctx : Context) (s : State) (args : List Value) (fp k : ℕ) (v : Value) →
+    s.pc ≡ @PC@ → Stack fn m s fp → Arguments ctx fn args s →
+    run_function ctx fn args ≡ later k (pure v) →
+    (x : ℕ) × (v ≡ integer true x) × ReturnsAfter k ctx fn args v x m s
+all_inputs ctx s args fp k v pc = preserves_result ctx fn args m s fp k v (rw pc place)

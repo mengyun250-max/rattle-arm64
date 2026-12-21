@@ -1,0 +1,79 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Machine use Map
+from A64Lower.Homes use Kind
+from A64Semantics.Composition use Fragment, branch
+from A64Semantics.Delay use failed, prepend
+from A64Semantics.ForkCase use AtPoint, next_arm
+from A64Semantics.Observe use Simulates
+from A64Semantics.ObserveIf use blocked, test
+from A64Semantics.ObserveLoop use Round, Turns
+from A64Semantics.RouteAt use begin, check_at, fork, forked, forward_arm
+from A64Semantics.Split use Fork
+from A64Semantics.Trail use Link
+from A64Semantics.While use choice, continuing, stopping
+from Prim.Native.Nat use ℕ, ◌+◌
+from RattleDenotation.Context use Context
+from RattleDenotation.Denotation use run_body
+from RattleDenotation.Expressions use Locals
+use RattleLanguage.Syntax as S
+from RattleLanguage.Syntax use Ty, skip, ◌⨾◌
+use RattleLanguage.Value as V
+from std.Bool use false, true
+from std.List use List
+from std.Logic use inl, inr
+from std.Option use some
+from std.Path use ◌∙◌, ◌≡◌
+
+abbrev leave : Fragment
+leave tail = S.exit 1 ⨾ tail
+
+-- The test and work can each include loops. The work path includes
+-- both jumps of the baseline lowering and must end at the loop head.
+mod _ (ctx : Context) (ts : List Ty) (m : Map) (fp n : ℕ) (xs : List Kind) (pc mid i alt dest : ℕ)
+    (guard work : Fragment) where
+  abbrev q : Fork
+  q = fork i alt
+
+  pub turns :
+      Simulates ctx ts m fp n xs pc mid guard
+      → check_at xs m mid i alt ≡ true
+      → Simulates ctx ts m fp n xs (begin xs mid i) pc work
+      → Link m alt dest
+      → Turns ctx ts (guard (choice q work)) m fp n xs pc dest
+  turns prefix gate body exit k l valid loc =
+      let end = choice q work in
+      let at = forked xs m mid i alt gate in
+      elim (prefix k l valid loc) [
+        | inl bad ↦ inl (bad end)
+        | inr a ↦
+            let u = a.0 in
+            let path = a.3 loc.0 loc.1 loc.2 loc.3 in
+            let h = path.1.1 in
+            let here : AtPoint m fp n xs mid u = (path.1.0, h.0.2, h.0.3, h.1) in
+            let result = Round ctx ts (guard end) m fp n xs pc dest k l in
+            let yes : u i ≡ some (V.bool true) → result = λ v.
+              let t = next_arm m fp n xs mid i alt u true gate here v in
+              let next : AtPoint m fp n xs (begin xs mid i) u =
+                (t.0, t.1 ∙ forward_arm xs mid i alt, t.2, t.3) in
+              elim (body k u a.1 next) [
+                | inl bad ↦ inl (
+                    rw (path.0 end) (
+                      prepend k a.2 (run_body ctx ts end u)
+                        (blocked ctx ts q work leave u k true v bad skip)))
+                | inr r ↦ inr (r.0, r.1, a.2 + r.2,
+                    inr (
+                      continuing ctx ts l u r.0 guard work q m fp n xs pc mid dest a.2 r.2 a.3 v
+                        at.0 at.1 (rw (forward_arm xs mid i alt) r.3)))
+              ] in
+            let no : u i ≡ some (V.bool false) → result = λ v. inr (u, a.1, a.2,
+              inl (
+                stopping ctx ts l u guard work q m fp n xs pc mid dest a.2 a.3 v at.0 at.1
+                  (branch ctx ts u m fp n xs alt dest exit))) in
+            elim (test ctx ts q work leave u a.1) [
+              | inl bad ↦
+                  inl (
+                    rw (path.0 end) (prepend k a.2 (run_body ctx ts end u) (failed k _ (bad skip))))
+              | inr v ↦
+                  elim v.0 as (λ b. u i ≡ some (V.bool b) → result) [ true ↦ yes | false ↦ no ] v.1
+            ]
+      ]

@@ -1,0 +1,68 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Machine use Map
+from A64Lower.Homes use Kind
+from A64Semantics.Composition use Fragment, branch, empty, seq
+from A64Semantics.Delay use Pending, failed, prepend
+from A64Semantics.Domain use Valid
+from A64Semantics.ForkCase use AtPoint
+from A64Semantics.LineCase use result_valid
+from A64Semantics.Plan use Plan, end, evaluate_plan, source_of, verify
+from A64Semantics.PlanCase use classify
+from A64Semantics.PlanSound use realize
+from A64Semantics.Timed use RealizesLater, sequence
+from A64Semantics.Trail use Link
+from Prim.Native.Nat use ℕ, ◌+◌
+from RattleDenotation.Context use Context
+from RattleDenotation.Denotation use run_body
+from RattleDenotation.Expressions use Locals
+from RattleLanguage.Syntax use Body, Ty
+from std.Bool use true
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ◌≡◌
+
+abbrev pub Blocked : Context → List Ty → Fragment → Locals → ℕ → Type 0
+Blocked ctx ts p l k = (tail : Body) → Pending k (run_body ctx ts (p tail) l)
+
+-- The observation index only bounds how far into MIR we must look.
+-- A successful simulation supplies its own delay and target path.
+abbrev pub Simulates : Context → List Ty → Map → ℕ → ℕ → List Kind → ℕ → ℕ → Fragment → Type 0
+Simulates ctx ts m fp n xs pc dest p =
+    (k : ℕ) (l : Locals)
+    → Valid l
+    → AtPoint m fp n xs pc l
+    → Blocked ctx ts p l k
+      ⊎ ((r : Locals) × Valid r × (d : ℕ) × RealizesLater ctx ts p l r m fp n xs pc dest d)
+
+mod _ (ctx : Context) (ts : List Ty) (m : Map) (fp n : ℕ) (xs : List Kind) where
+  pub straight : (pc : ℕ) (p : Plan)
+      → verify xs m pc ts p ≡ true
+      → Simulates ctx ts m fp n xs pc (end xs pc p) (source_of xs p)
+  straight pc p check k l valid loc = elim (classify ctx ts m fp n xs pc p l check valid loc) [
+    | inr bad ↦ inl λ tail. failed k _ (bad tail)
+    | inl ready ↦
+        inr (evaluate_plan p l, result_valid l p valid, 0,
+          realize ctx ts m fp n xs pc p l check ready)
+  ]
+
+  pub jump : (pc dest : ℕ) → Link m pc dest → Simulates ctx ts m fp n xs pc dest empty
+  jump pc dest link k l valid loc = inr (l, valid, 0, branch ctx ts l m fp n xs pc dest link)
+
+  pub compose : (pc mid dest : ℕ) (p q : Fragment)
+      → Simulates ctx ts m fp n xs pc mid p
+      → Simulates ctx ts m fp n xs mid dest q
+      → Simulates ctx ts m fp n xs pc dest (seq p q)
+  compose pc mid dest p q left right k l valid loc = elim (left k l valid loc) [
+    | inl bad ↦ inl λ tail. bad (q tail)
+    | inr a ↦
+        let path = a.3 loc.0 loc.1 loc.2 loc.3 in
+        let h = path.1.1 in
+        let next : AtPoint m fp n xs mid a.0 = (path.1.0, h.0.2, h.0.3, h.1) in
+        elim (right k a.0 a.1 next) [
+          | inl bad ↦
+              inl λ tail.
+                rw (path.0 (q tail)) (prepend k a.2 (run_body ctx ts (q tail) a.0) (bad tail))
+          | inr b ↦ inr (b.0, b.1, a.2 + b.2,
+              sequence ctx ts p q l a.0 b.0 m fp n xs pc mid dest a.2 b.2 a.3 b.3)
+        ]
+  ]

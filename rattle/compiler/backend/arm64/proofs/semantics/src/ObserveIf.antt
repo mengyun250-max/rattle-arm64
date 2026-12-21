@@ -1,0 +1,66 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Machine use Map
+from A64Lower.Homes use Kind
+from A64Semantics.Composition use Fragment
+from A64Semantics.Conditional use arm, delayed, either
+from A64Semantics.Delay use failed, follow
+from A64Semantics.Domain use Valid
+from A64Semantics.Failure use Reject
+from A64Semantics.ForkCase use next_arm
+from A64Semantics.Observe use Blocked, Simulates
+from A64Semantics.RouteAt use begin, check_at, fork, forked, forward_arm
+from A64Semantics.Split use Fork, route
+from Prim.Native.Nat use ℕ
+from RattleDenotation.Context use Context
+from RattleDenotation.Denotation use and_then, run_body
+from RattleDenotation.Expressions use Locals
+from RattleLanguage.Syntax use Ty, skip
+use RattleLanguage.Value as V
+from RattleTrees.Proofs.Tree use fault-bind
+from std.Bool use Bool, cond, false, true
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ◌≡◌
+
+pub test : (ctx : Context) (ts : List Ty) (q : Fork) (p r : Fragment) (l : Locals)
+    → Valid l
+    → Reject ctx ts (either q p r) l ⊎ ((b : Bool) × (l q.home ≡ some (V.bool b)))
+test ctx ts q p r l valid = elim (valid q.home) [
+  | inl v ↦ inl λ tail. rw v.1 (simp fault-bind)
+  | inr h ↦ elim h [ inl e ↦ inl λ tail. rw e (simp fault-bind) | inr b ↦ inr b ]
+]
+
+pub blocked :
+    (ctx : Context) (ts : List Ty) (q : Fork) (p r : Fragment) (l : Locals) (k : ℕ) (b : Bool)
+    → l q.home ≡ some (V.bool b)
+    → Blocked ctx ts (cond b p r) l k
+    → Blocked ctx ts (either q p r) l k
+blocked ctx ts q p r l k b h bad tail =
+    rw (arm ctx ts l q p r b h)
+      (follow k (run_body ctx ts (cond b p r skip) l) (and_then (run_body ctx ts tail)) (bad skip))
+
+mod _ (ctx : Context) (ts : List Ty) (m : Map) (fp n : ℕ) (xs : List Kind) where
+  pub cases : (pc i alt dest : ℕ) (p r : Fragment)
+      → check_at xs m pc i alt ≡ true
+      → Simulates ctx ts m fp n xs (begin xs pc i) dest p
+      → Simulates ctx ts m fp n xs alt dest r
+      → Simulates ctx ts m fp n xs pc dest (either (fork i alt) p r)
+  cases pc i alt dest p r h on off k l valid loc =
+      let q = fork i alt in
+      let at = forked xs m pc i alt h in
+      let live : (b : Bool) → Simulates ctx ts m fp n xs (route xs q pc b) dest (cond b p r) = λ b.
+        elim b as (λ v. Simulates ctx ts m fp n xs (route xs q pc v) dest (cond v p r)) [
+          | true ↦ rw (forward_arm xs pc i alt) on
+          | false ↦ off
+        ] in
+      elim (test ctx ts q p r l valid) [
+        | inl bad ↦ inl λ tail. failed k _ (bad tail)
+        | inr v ↦
+            let next = next_arm m fp n xs pc i alt l v.0 h loc v.1 in
+            elim (live v.0 k l valid next) [
+              | inl bad ↦ inl (blocked ctx ts q p r l k v.0 v.1 bad)
+              | inr a ↦ inr (a.0, a.1, a.2,
+                  delayed ctx ts l a.0 q p r v.0 m fp n xs pc dest a.2 v.1 at.0 at.1 a.3)
+            ]
+      ]

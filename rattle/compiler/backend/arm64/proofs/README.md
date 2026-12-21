@@ -172,7 +172,37 @@ python3 tests/arm64_elf/machine.py --case selector --symbol arm64_clamp::clamp \
 `run_function ctx fn args ≡ pure v` 为前提，推出寄存器中的位模式和还原的 v。
 [PlanCase](semantics/src/PlanCase.antt) 逐层检查选中的路径，未初始化读取、类型不符、
 严格溢出和下溢由原版故障树排除。这不保证传入非法参数时机器也会中止。
-`minimum` 与 `gap` 另对任意两个 u64 参数证明具体返回值。循环由 `--case loop` 检查。
+`minimum` 与 `gap` 另对任意两个 u64 参数证明具体返回值。
+
+## 自动检查嵌套循环
+
+`--case control` 从原版 MIR 函数字节和 ELF 符号直接检查基线后端生成的整数函数。
+它沿用 `selector` 的算术和栈帧检查，另支持无 `else` 的条件和嵌套 `while`。
+[SelectControl](semantics/src/SelectControl.antt) 区分分支末尾、函数返回和循环守卫，
+成功时证明重建的语句等于原函数体。循环采用外层 `block` 包住 `loop`、
+守卫为假时 `exit 1` 的形态。守卫前的计算和循环体都能包含已支持的控制流。
+[Control](semantics/src/Control.antt) 从入口逐段推导地址，检查两个分支、出口和回跳。
+整个检查与参数无关。函数体最后必须是从局部变量返回 u64。
+
+[ControlCorrect.preserves_result](semantics/src/ControlCorrect.antt) 对每组满足
+`Stack` 和 `Arguments` 的输入，以及任意自然数 k 和值 v，
+从 `run_function ctx fn args ≡ later k (pure v)` 推出 `ReturnsAfter k`。
+后者给出有限的机器执行、返回值和寄存器恢复。k 对应原版语义的内部步骤，
+机器指令数由证明给出。[ObserveLoop](semantics/src/ObserveLoop.antt) 对观察深度归纳，
+每次重启消耗一个内部步骤。[Delay](semantics/src/Delay.antt) 证明故障和超出观察深度的
+执行都不能见证这次正常返回。这个通用结论不承诺任意循环都终止，也不描述故障后的机器行为。
+符号与 MIR 编号仍由调用者配对，进程入口另用 `--case checked` 核对。
+
+使用完整 SDK，在 `rattle/` 下运行下列命令。输出目录应为尚未创建的路径。
+[debit](../../../../tests/arm64_elf/control/src/main.rt) 用双层循环和单臂条件实现饱和扣减。
+脚本验证源码合约、解释执行、真实函数字节和整程序证书，在 ARM64 Linux 上也执行刚编译的程序。
+测试会分别篡改两条回跳，并要求 AnTT 在 `place` 拒绝每一次错误。
+
+```sh
+bash tests/arm64_elf/control/check.sh "$out/debit-test"
+python3 tests/arm64_elf/machine.py --case control --symbol arm64_debit::debit \
+    --elf "$out/debit-test/debit" --checked-mir "$out/debit-test/debit.mir" --negative
+```
 
 ## 带度量的循环
 

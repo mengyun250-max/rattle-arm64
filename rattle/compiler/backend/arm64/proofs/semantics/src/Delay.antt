@@ -1,0 +1,75 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64Semantics.Failure use distinct, failure
+from A64Semantics.Ticks use Action, later, plus, push
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌
+from RattleDenotation.Operations use Call, Op
+from RattleTrees.Node use Node, choose, fault, fin, ret, ◌⊕◌
+from RattleTrees.Proofs.Tree use fault-bind, root-node
+from RattleTrees.Tree use pure, root, step as tick, ◌>>=◌
+from native.Nat use zero-lt-suc
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- A finite observation can encounter a fault, or see more restarts
+-- than it can inspect. Neither case can witness a return by that time.
+abbrev pub Pending : {A : Type 0} → ℕ → Action A → Type 0
+Pending k t = (d : ℕ) × (u : Action _) × (t ≡ later d u) × ((u ≡ failure) ⊎ (k < d))
+
+mod _ {A : Type 0} where
+  pub failed : (k : ℕ) (t : Action A) → t ≡ failure → Pending k t
+  failed k t h = (0, failure, h, inl refl)
+
+  pub first : (t : Action A) → Pending 0 (tick t)
+  first t = (1, t, refl, inr omega)
+
+  pub raised : (k : ℕ) (t : Action A) → Pending k t → Pending (suc k) (tick t)
+  raised k t (d, u, h, reason) =
+      (suc d, u, ap tick h, elim reason [ inl bad ↦ inl bad | inr long ↦ inr (omega long) ])
+
+  pub prepend : (k n : ℕ) (t : Action A) → Pending k t → Pending k (later n t)
+  prepend k n t (d, u, h, reason) = (n + d, u, ap (later n) h ∙ plus n d u,
+      elim reason [ inl bad ↦ inl bad | inr long ↦ inr (omega long) ])
+
+  pub follow :
+      {B : Type 0} (k : ℕ) (t : Action A) (f : A → Action B) → Pending k t → Pending k (t >>= f)
+  follow k t f (d, u, h, reason) = (d, u >>= f, ap (λ z. z >>= f) h ∙ push d u f,
+      elim reason [ inl bad ↦ inl (ap (λ z. z >>= f) bad ∙ fault-bind f) | inr long ↦ inr long ])
+
+  abbrev child : Node (Op ⊕ Call) A (Action A) → Action A
+  child (choose (fin n) f) = f (0, zero-lt-suc n)
+  child _ = failure
+
+  pub cancel : (t u : Action A) → tick t ≡ tick u → t ≡ u
+  cancel t u eq =
+      ap child
+        (sym (root-node (choose (fin 0) λ _. t)) ∙ ap root eq ∙ root-node (choose (fin 0) λ _. u))
+
+  pub different : (t : Action A) (v : A) → tick t ≢ pure v
+  different t v eq =
+      let bad = sym (root-node (choose (fin 0) λ _. t)) ∙ ap root eq ∙ root-node (ret v) in grind_qf
+
+  pub no_value : (k : ℕ) (v : A) → failure ≢ later k (pure v)
+  no_value zero v eq = distinct v eq
+  no_value (suc k) v eq =
+      let t : Action A = later k (pure v) in
+      let bad = sym (root-node fault) ∙ ap root eq ∙ root-node (choose (fin 0) λ _. t) in grind_qf
+
+  pub beyond :
+      (k d : ℕ) (u : Action A) (v : A) → ((u ≡ failure) ⊎ (k < d)) → later d u ≢ later k (pure v)
+  beyond k zero u v (inl bad) eq = no_value k v (sym bad ∙ eq)
+  beyond k zero u v (inr long) eq = omega long
+  beyond zero (suc d) u v reason eq = different (later d u) v eq
+  beyond (suc k) (suc d) u v reason eq =
+      beyond k d u v (elim reason [ inl bad ↦ inl bad | inr long ↦ inr (omega long) ])
+        (cancel (later d u) (later k (pure v)) eq)
+
+  pub excludes : (k : ℕ) (t : Action A) (v : A) → Pending k t → t ≢ later k (pure v)
+  excludes k t v (d, u, h, why) eq = beyond k d u v why (sym h ∙ eq)
+
+  pub unique : (k d : ℕ) (v w : A) → later k (pure v) ≡ later d (pure w) → (k ≡ d) × (v ≡ w)
+  unique zero zero v w eq =
+      let h = sym (root-node (ret v)) ∙ ap root eq ∙ root-node (ret w) in (refl, grind_qf)
+  unique (suc k) zero v w eq = absurd (different (later k (pure v)) w eq)
+  unique zero (suc d) v w eq = absurd (different (later d (pure w)) v (sym eq))
+  unique (suc k) (suc d) v w eq =
+      let h = unique k d v w (cancel (later k (pure v)) (later d (pure w)) eq) in (ap suc h.0, h.1)

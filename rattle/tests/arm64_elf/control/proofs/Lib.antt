@@ -1,0 +1,55 @@
+-- SPDX-License-Identifier: Apache-2.0
+from RattleGenerated.Prelude use ThisTarget
+from Prim.Native.Nat use suc, ◌+◌, ◌*◌
+from native.Nat use suc-mul
+from std.Path use ◌≡◌
+mod proofs ⦃this_target : ThisTarget⦄ where
+from Rattle.arm64_debit.crate.needs use debit-loop-rounds-init-goal,
+    debit-loop-left-init-goal,
+    debit-overflow_sub-balance-goal,
+    debit-overflow_sub-left-goal,
+    debit-loop-left-preserved-goal,
+    debit-loop-left-smaller-goal,
+    debit-overflow_sub-rounds-goal,
+    debit-loop-rounds-preserved-goal,
+    debit-loop-rounds-smaller-goal,
+    debit-returns-goal,
+    main-returns-goal
+
+pub debit-loop-rounds-init {𝓁} : debit-loop-rounds-init-goal {𝓁}
+debit-loop-rounds-init known = grind_qf
+
+pub debit-loop-left-init {𝓁} : debit-loop-left-init-goal {𝓁}
+debit-loop-left-init known = grind_qf
+
+pub debit-overflow_sub-balance {𝓁} : debit-overflow_sub-balance-goal {𝓁}
+debit-overflow_sub-balance known = grind_qf
+
+pub debit-overflow_sub-left {𝓁} : debit-overflow_sub-left-goal {𝓁}
+debit-overflow_sub-left known = grind_qf
+
+pub debit-loop-left-preserved {𝓁} : debit-loop-left-preserved-goal {𝓁}
+debit-loop-left-preserved known = grind_qf
+
+pub debit-loop-left-smaller {𝓁} : debit-loop-left-smaller-goal {𝓁}
+debit-loop-left-smaller known = grind_qf
+
+pub debit-overflow_sub-rounds {𝓁} : debit-overflow_sub-rounds-goal {𝓁}
+debit-overflow_sub-rounds known = grind_qf
+
+pub debit-loop-rounds-preserved {𝓁} : debit-loop-rounds-preserved-goal {𝓁}
+debit-loop-rounds-preserved known =
+    let k = known.rounds.result in
+    let w = known.args.width in
+    let prev : known.loop-rounds.rounds ≡ suc k = grind_qf in
+    let cost : known.loop-rounds.rounds * w ≡ k * w + w = rw prev (suc-mul k w) in
+    grind_qf cost
+
+pub debit-loop-rounds-smaller {𝓁} : debit-loop-rounds-smaller-goal {𝓁}
+debit-loop-rounds-smaller known = grind_qf
+
+pub debit-returns {𝓁} : debit-returns-goal {𝓁}
+debit-returns known = grind_qf
+
+pub main-returns {𝓁} : main-returns-goal {𝓁}
+main-returns known = grind_qf

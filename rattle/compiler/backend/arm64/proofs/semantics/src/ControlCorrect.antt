@@ -1,0 +1,128 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Machine use Map, State
+from A64Semantics.Binary use integer, typed
+from A64Semantics.Control use checks, finish, sound, source
+from A64Semantics.Delay use Pending, excludes, unique
+from A64Semantics.DelayReturn use invalid, unfinished
+from A64Semantics.Direct use simple
+from A64Semantics.Domain use supplied
+from A64Semantics.Entry use begins, prologue
+from A64Semantics.Failure use failure
+from A64Semantics.ForkCase use AtPoint
+from A64Semantics.Line use value
+from A64Semantics.OneAt use wide
+from A64Semantics.OperandsAt use is_word, pick_word
+from A64Semantics.Representation use initial, word
+from A64Semantics.SelectControl use Selected, choose
+from A64Semantics.Selector use Arguments, Stack, size_of, slots_of, start_at
+from A64Semantics.Ticks use later
+from A64Semantics.VerifyCode use at_end, both, check_return
+use A64Semantics.VerifyFrame as Frame
+from A64Semantics.Whole use ReturnsAfter, delayed
+from Prim.Native.Nat use ℕ
+from RattleDenotation.Context use Context
+from RattleDenotation.Denotation use run_function
+use RattleLanguage.Syntax as S
+from RattleLanguage.Syntax use local_types
+from RattleLanguage.Value use Value
+from RattleTrees.Tree use pure
+use native.List as L
+from native.List use get_elem?
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub validate : (fn : S.Function) → Map → ℕ → Option (Selected fn.body) → Bool
+validate fn m pc none = false
+validate fn m pc (some a) =
+    let ts = local_types fn in
+    let xs = slots_of fn in
+    let start = start_at fn pc in
+    simple ts
+    && (is_word (some fn.result)
+        && (Frame.check_frame m pc (size_of fn) xs (L.length fn.parameters)
+            && (checks xs m start ts a.0 && check_return m (finish xs start a.0) xs a.1)))
+
+-- No index, dynamic invariant or argument occurs in the static check.
+abbrev pub accepts : S.Function → Map → ℕ → Bool
+accepts fn m pc = validate fn m pc (choose fn.body)
+
+abbrev pub Outcome : Context → S.Function → List Value → Map → State → ℕ → Type 0
+Outcome ctx fn args m s k =
+    Pending k (run_function ctx fn args)
+    ⊎ ((d : ℕ) × (x : ℕ) × ReturnsAfter d ctx fn args (integer true x) x m s)
+
+pub accepted :
+    (ctx : Context) (fn : S.Function) (args : List Value) (m : Map) (s : State) (fp : ℕ)
+    (a : Option (Selected fn.body))
+    → validate fn m s.pc a ≡ true
+    → Stack fn m s fp
+    → Arguments ctx fn args s
+    → (k : ℕ) → Outcome ctx fn args m s k
+accepted ctx fn args m s fp none ok stack given k = grind_qf
+accepted ctx fn args m s fp (some plan) ok stack given k =
+    let ts = local_types fn in
+    let xs = slots_of fn in
+    let n = size_of fn in
+    let p = plan.0 in
+    let i = plan.1 in
+    let f = source xs p in
+    let start = start_at fn s.pc in
+    let last = finish xs start p in
+    let a = both (both ok).1 in
+    let b = both a.1 in
+    let c = both b.1 in
+    let ret = at_end m last xs i c.1 in
+    let ty = some-injective _ _ (pick_word (some fn.result) a.0) in
+    let enter =
+      Frame.automatic m s fp xs (L.length fn.parameters) stack.0 stack.1 stack.2 stack.3 stack.4
+        stack.5 stack.6 b.0 in
+    let init = prologue m s fp n 8192 xs wide args (rw given.0 enter) given.2 in
+    let l = get_elem? args in
+    let domain = supplied args s.r given.2 in
+    let eq = init.2 ∙ ap (begins s.pc n 8192 xs) given.0 in
+    let loc : AtPoint m fp n xs start l =
+      (init.0, eq, init.3, initial fp xs wide l init.0.mem init.8) in
+    elim (sound ctx ts m fp n xs start p c.0 k l domain loc) [
+      | inl bad ↦ inl (unfinished ctx fn args f i k given.1 (plan.2 xs) bad)
+      | inr r ↦
+          let x = value r.0 i in
+          elim (r.1 i) [
+            | inr bad ↦
+                let effect = r.3 loc.0 loc.1 loc.2 loc.3 in
+                let abort = invalid ctx fn args f i r.0 r.2 given.1 (plan.2 xs) ty effect.0 bad in
+                inl (r.2, failure, abort, inl refl)
+            | inl read ↦ inr (r.2, x,
+                delayed r.2 ctx fn args m s wide xs fp n 8192 f r.0 last i 8192 (integer true x) x
+                  (rw given.0 enter) given.2 (rw given.0 r.3) ret.0 ret.1
+                  (given.1, plan.2 xs, read.1, rw ty (typed ctx true x read.0))
+                  (word true x read.0))
+          ]
+    ]
+
+pub observe : (ctx : Context) (fn : S.Function) (args : List Value) (m : Map) (s : State) (fp : ℕ)
+    → accepts fn m s.pc ≡ true
+    → Stack fn m s fp
+    → Arguments ctx fn args s
+    → (k : ℕ) → Outcome ctx fn args m s k
+observe ctx fn args m s fp = accepted ctx fn args m s fp (choose fn.body)
+
+-- The source can take any finite number of silent steps before returning.
+-- The same proof supplies a finite ARM path and the returned bits.
+pub preserves_result :
+    (ctx : Context) (fn : S.Function) (args : List Value) (m : Map) (s : State) (fp k : ℕ)
+    (v : Value)
+    → accepts fn m s.pc ≡ true
+    → Stack fn m s fp
+    → Arguments ctx fn args s
+    → run_function ctx fn args ≡ later k (pure v)
+    → (x : ℕ) × (v ≡ integer true x) × ReturnsAfter k ctx fn args v x m s
+preserves_result ctx fn args m s fp k v ok stack given returned =
+    elim (observe ctx fn args m s fp ok stack given k) [
+      | inl bad ↦ absurd (excludes k _ v bad returned)
+      | inr a ↦
+          let same = unique k a.0 v (integer true a.1) (sym returned ∙ a.2.5) in
+          (a.1, same.1, rw (same.0, same.1) a.2)
+    ]

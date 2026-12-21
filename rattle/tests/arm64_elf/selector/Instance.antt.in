@@ -4,11 +4,8 @@ from native.Bool use eqb
 from std.Bool use true, false, cond
 from std.List use List, [], ◌∷◌
 from std.Path use refl, ◌≡◌
-from std.Logic use ◌⊎◌
 from RattleDenotation.Denotation use run_function
 from RattleTrees.Tree use pure
-from A64Semantics.Correct use Runs, dichotomy, preserves_result
-from A64Semantics.Failure use failure
 from Rattle.mir.specs.Bodies use body_of
 from Rattle.mir.specs.Internal.Nesting use nested
 from Rattle.mir.specs.Internal.Parser use ◌>>=◌
@@ -23,9 +20,9 @@ from RattleDenotation.Context use Context
 from A64Check.Correct use body
 from A64.Machine use State, Map, Bank
 from A64Semantics.Binary use integer
-from A64Semantics.Whole use Returns
+from A64Semantics.Selector use Stack, Arguments
+from A64Semantics.@CHECKER@ use accepts
 
-from A64Semantics.Selector use accepts, Stack, Arguments
 -- Only the encoded function and executable words are supplied. The
 -- baseline plan and labels are selected and proved inside the kernel.
 abbrev bytes : List ℕ
@@ -68,14 +65,3 @@ unfolding body_of nested G.int_ty G.format G.ty G.term G.mode G.rounding G.unary
     P.take_bytes P.byte P.four_bytes P.u32 P.u64 P.counted_bytes P.one_of P.u128 P.i64
     P.option P.pair P.raw P.items P.list
 place = refl
-
-pub dichotomy_at_entry : (ctx : Context) (s : State) (args : List Value) (fp : ℕ) →
-    s.pc ≡ @PC@ → Stack fn m s fp → Arguments ctx fn args s →
-    (run_function ctx fn args ≡ failure) ⊎ Runs ctx fn args m s
-dichotomy_at_entry ctx s args fp pc = dichotomy ctx fn args m s fp (rw pc place)
-
-pub all_inputs : (ctx : Context) (s : State) (args : List Value) (fp : ℕ) (v : Value) →
-    s.pc ≡ @PC@ → Stack fn m s fp → Arguments ctx fn args s →
-    run_function ctx fn args ≡ pure v →
-    (x : ℕ) × (v ≡ integer true x) × Returns ctx fn args v x m s
-all_inputs ctx s args fp v pc = preserves_result ctx fn args m s fp v (rw pc place)

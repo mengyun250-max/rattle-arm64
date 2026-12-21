@@ -1,0 +1,121 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Machine use Map
+from A64Lower.Homes use Kind
+from A64Semantics.Composition use Fragment, empty, seq
+from A64Semantics.Conditional use either
+from A64Semantics.Iteration use repeated
+from A64Semantics.Observe use Simulates, compose, jump, straight
+from A64Semantics.ObserveIf use cases
+from A64Semantics.ObserveLoop use repeat
+from A64Semantics.ObserveWhile use turns
+from A64Semantics.Operands use next_pc
+use A64Semantics.Plan as P
+from A64Semantics.RouteAt use begin, check_at, direct, fork, jump_at
+from A64Semantics.VerifyCode use both
+from A64Semantics.While use choice
+from Prim.Native.Nat use ℕ
+from RattleDenotation.Context use Context
+from RattleLanguage.Syntax use Ty
+from std.Bool use Bool, true, ◌&&◌
+from std.List use List
+from std.Path use refl, ◌≡◌
+
+-- Code layout is structural, including both arms of each branch.
+-- Only a successful comparison with the image can supply a Link.
+pub data Code : Type 0 where
+  basic : P.Plan → Code
+  chain : Code → Code → Code
+  when_true : ℕ → Code → Code
+  branch : ℕ → Code → Code → Code
+  cycle : Code → ℕ → Code → Code
+
+abbrev pub source : List Kind → Code → Fragment
+source xs (basic p) = P.source_of xs p
+source xs (chain p q) = seq (source xs p) (source xs q)
+source xs (when_true i p) = either (fork i 0) (source xs p) empty
+source xs (branch i p q) = either (fork i 0) (source xs p) (source xs q)
+source xs (cycle p i q) = repeated (source xs p (choice (fork i 0) (source xs q)))
+
+abbrev pub finish : List Kind → ℕ → Code → ℕ
+finish xs pc (basic p) = P.end xs pc p
+finish xs pc (chain p q) = finish xs (finish xs pc p) q
+finish xs pc (when_true i p) = finish xs (begin xs pc i) p
+finish xs pc (branch i p q) = finish xs (next_pc (finish xs (begin xs pc i) p) 1) q
+finish xs pc (cycle p i q) =
+    let mid = finish xs pc p in
+    let j = finish xs (begin xs mid i) q in next_pc (next_pc (next_pc j 1) 1) 1
+
+abbrev pub checks : List Kind → Map → ℕ → List Ty → Code → Bool
+checks xs m pc ts (basic p) = P.verify xs m pc ts p
+checks xs m pc ts (chain p q) = checks xs m pc ts p && checks xs m (finish xs pc p) ts q
+-- An empty false arm has no jump over it. The conditional goes
+-- directly to the first instruction following the true arm.
+checks xs m pc ts (when_true i p) =
+    let yes = begin xs pc i in check_at xs m pc i (finish xs yes p) && checks xs m yes ts p
+checks xs m pc ts (branch i p q) =
+    let yes = begin xs pc i in
+    let j = finish xs yes p in
+    let alt = next_pc j 1 in
+    check_at xs m pc i alt
+    && (checks xs m yes ts p && (jump_at m j (finish xs alt q) && checks xs m alt ts q))
+checks xs m pc ts (cycle p i q) =
+    let mid = finish xs pc p in
+    let yes = begin xs mid i in
+    let j = finish xs yes q in
+    let alt = next_pc j 1 in
+    let again = next_pc alt 1 in
+    let end = next_pc again 1 in
+    checks xs m pc ts p
+    && (check_at xs m mid i alt
+        && (checks xs m yes ts q
+            && (jump_at m j again && (jump_at m alt end && jump_at m again pc))))
+
+mod _ (ctx : Context) (ts : List Ty) (m : Map) (fp n : ℕ) (xs : List Kind) where
+  pub sound : (pc : ℕ) (p : Code)
+      → checks xs m pc ts p ≡ true
+      → Simulates ctx ts m fp n xs pc (finish xs pc p) (source xs p)
+  sound pc (basic p) h = straight ctx ts m fp n xs pc p h
+  sound pc (chain p q) h =
+      let mid = finish xs pc p in
+      let a = both h in
+      compose ctx ts m fp n xs pc mid (finish xs mid q) (source xs p) (source xs q) (sound pc p a.0)
+        (sound mid q a.1)
+  sound pc (when_true i p) h =
+      let yes = begin xs pc i in
+      let end = finish xs yes p in
+      let a = both h in
+      cases ctx ts m fp n xs pc i end end (source xs p) empty a.0 (sound yes p a.1)
+        (straight ctx ts m fp n xs end P.stop refl)
+  sound pc (branch i p q) h =
+      let yes = begin xs pc i in
+      let j = finish xs yes p in
+      let alt = next_pc j 1 in
+      let end = finish xs alt q in
+      let a = both h in
+      let b = both a.1 in
+      let c = both b.1 in
+      let path =
+        compose ctx ts m fp n xs yes j end (source xs p) empty (sound yes p b.0)
+          (jump ctx ts m fp n xs j end (direct m j end c.0)) in
+      cases ctx ts m fp n xs pc i alt end (source xs p) (source xs q) a.0 path (sound alt q c.1)
+  sound pc (cycle p i q) h =
+      let mid = finish xs pc p in
+      let yes = begin xs mid i in
+      let j = finish xs yes q in
+      let alt = next_pc j 1 in
+      let again = next_pc alt 1 in
+      let end = next_pc again 1 in
+      let a = both h in
+      let b = both a.1 in
+      let c = both b.1 in
+      let d = both c.1 in
+      let e = both d.1 in
+      let back =
+        compose ctx ts m fp n xs j again pc empty empty
+          (jump ctx ts m fp n xs j again (direct m j again d.0))
+          (jump ctx ts m fp n xs again pc (direct m again pc e.1)) in
+      let path = compose ctx ts m fp n xs yes j pc (source xs q) empty (sound yes q c.0) back in
+      let body = source xs p (choice (fork i alt) (source xs q)) in
+      repeat ctx ts body m fp n xs pc end (
+        turns ctx ts m fp n xs pc mid i alt end (source xs p) (source xs q) (sound pc p a.0) b.0
+          path (direct m alt end e.0))

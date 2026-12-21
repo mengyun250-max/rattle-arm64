@@ -1,0 +1,106 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64.Machine use Map
+from A64Lower.Homes use Kind
+from A64Semantics.Delay use Pending, first, follow, prepend, raised
+from A64Semantics.Domain use Valid
+from A64Semantics.ForkCase use AtPoint
+from A64Semantics.Iteration use one, repeated, restart
+from A64Semantics.Loop use Loop, Turn, catch_exit, done, more
+from A64Semantics.Observe use Blocked, Simulates
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
+from RattleDenotation.Context use Context
+from RattleDenotation.Denotation use after_block, after_iteration, and_then, run_body, run_statement
+from RattleDenotation.Expressions use Locals
+use RattleLanguage.Syntax as S
+from RattleLanguage.Syntax use Body, Ty, skip
+from RattleTrees.Proofs.Tree use again, iterate_unfold
+from RattleTrees.Tree use pure, step as tick
+from std.Bool use false, true
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+
+mod _ (ctx : Context) (ts : List Ty) (p : Body) where
+  pub pending_turn : (k : ℕ) (l : Locals)
+      → Pending k (run_body ctx ts p l)
+      → Pending k (run_statement ctx ts (S.loop p) l)
+  pending_turn k l h =
+      let f = one ctx ts p in
+      let a = follow k (run_body ctx ts p l) (λ v. pure (after_iteration v)) h in
+      rw (iterate_unfold f l) (follow k (f l) (again f) a)
+
+  pub pending_loop : (k : ℕ) (l : Locals)
+      → Pending k (run_statement ctx ts (S.loop p) l)
+      → Blocked ctx ts (repeated p) l k
+  pending_loop k l h tail =
+      let a = follow k _ (and_then (run_body ctx ts skip)) h in
+      let b = follow k _ (λ v. pure (after_block v)) a in
+      follow k _ (and_then (run_body ctx ts tail)) b
+
+-- The two possible loop edges are proved separately. A pending body
+-- includes a nested loop, a fault or a test that has yet to return.
+mod _ (ctx : Context) (ts : List Ty) (p : Body) (m : Map) (fp n : ℕ) (xs : List Kind)
+    (pc end : ℕ) where
+  abbrev pub Round : ℕ → Locals → Type 0
+  Round k l =
+      Pending k (run_body ctx ts p l)
+      ⊎ ((r : Locals) × Valid r
+          × (d : ℕ) × (Turn ctx ts p l r m fp n xs pc end false d
+              ⊎ Turn ctx ts p l r m fp n xs pc end true d))
+
+  abbrev pub Turns : Type 0
+  Turns = (k : ℕ) (l : Locals) → Valid l → AtPoint m fp n xs pc l → Round k l
+
+  abbrev pub Result : ℕ → Locals → Type 0
+  Result k l =
+      Pending k (run_statement ctx ts (S.loop p) l)
+      ⊎ ((r : Locals) × Valid r × (d : ℕ) × Loop ctx ts p l r m fp n xs pc end d)
+
+  abbrev pub Resume : ℕ → Type 0
+  Resume k =
+      (l u : Locals) (a : ℕ)
+      → AtPoint m fp n xs pc l
+      → Valid u
+      → Turn ctx ts p l u m fp n xs pc end true a
+      → Result k l
+
+  pub inspect :
+      Turns → (k : ℕ) → Resume k → (l : Locals) → Valid l → AtPoint m fp n xs pc l → Result k l
+  inspect turns k resume l valid loc = elim (turns k l valid loc) [
+    | inl bad ↦ inl (pending_turn ctx ts p k l bad)
+    | inr a ↦ elim a.3 [
+      | inl stop ↦ inr (a.0, a.1, a.2, done ctx ts p m fp n xs pc end l a.0 a.2 stop)
+      | inr next ↦ resume l a.0 a.2 loc a.1 next
+    ]
+  ]
+
+  pub initial : Resume 0
+  initial l u a loc valid turn =
+      let h = turn loc.0 loc.1 loc.2 loc.3 in
+      let t = run_statement ctx ts (S.loop p) u in
+      inl (rw (restart ctx ts p l u h.0 a h.1 h.2) (prepend 0 a (tick t) (first t)))
+
+  pub advance :
+      (k : ℕ) → ((u : Locals) → Valid u → AtPoint m fp n xs pc u → Result k u) → Resume (suc k)
+  advance k rest l u a loc valid turn =
+      let h = turn loc.0 loc.1 loc.2 loc.3 in
+      let path = h.3.1 in
+      let next : AtPoint m fp n xs pc u = (h.3.0, path.0.2, path.0.3, path.1) in
+      let t = run_statement ctx ts (S.loop p) u in
+      elim (rest u valid next) [
+        | inl bad ↦
+            inl (
+              rw (restart ctx ts p l u h.0 a h.1 h.2) (prepend (suc k) a (tick t) (raised k t bad)))
+        | inr r ↦ inr (r.0, r.1, a + suc r.2, more ctx ts p m fp n xs pc end l u r.0 a r.2 turn r.3)
+      ]
+
+  -- Every restart consumes one upstream silent step, independently
+  -- of the delays of the test and the work. No rank is required.
+  pub observe : Turns → (k : ℕ) (l : Locals) → Valid l → AtPoint m fp n xs pc l → Result k l
+  observe turns zero = inspect turns 0 initial
+  observe turns (suc k) = inspect turns (suc k) (advance k (observe turns k))
+
+  pub repeat : Turns → Simulates ctx ts m fp n xs pc end (repeated p)
+  repeat turns k l valid loc = elim (observe turns k l valid loc) [
+    | inl bad ↦ inl (pending_loop ctx ts p k l bad)
+    | inr a ↦ inr (a.0, a.1, a.2, catch_exit ctx ts p m fp n xs pc end l a.0 a.2 a.3)
+  ]

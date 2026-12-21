@@ -10,7 +10,6 @@ use RattleLanguage.Value as V
 from RattleDenotation.Context use Context
 from RattleDenotation.Expressions use Locals
 from RattleDenotation.Denotation use run_statement, run_body
-from RattleTrees.Proofs.Tree use pure-bind
 from A64.Machine use Map
 from A64.Flags use as_bit
 from A64Lower.Homes use Kind
@@ -21,6 +20,8 @@ use A64Semantics.Split as B
 from A64Semantics.Representation use lookup
 from A64Semantics.Segment use join, stays
 from A64Semantics.Composition use Fragment, Realizes
+from A64Semantics.Timed use RealizesLater
+from A64Semantics.Ticks use pass
 
 abbrev pub either : Fork → Fragment → Fragment → Fragment
 either q on off tail = S.cond (copy q.home) (on skip) (off skip) ⨾ tail
@@ -34,13 +35,13 @@ arm ctx types l q on off false live = choose_body ctx types l q.home false (on s
 
 -- The selected subtree can be another branch or a whole sequence.
 -- The inactive subtree is not evaluated, just like run_statement.
-pub conditional : (ctx : Context) (types : List Ty) (l r : Locals)
+pub delayed : (ctx : Context) (types : List Ty) (l r : Locals)
     (q : Fork) (on off : Fragment) (b : Bool)
-    (m : Map) (fp n : ℕ) (xs : List Kind) (pc end : ℕ) →
+    (m : Map) (fp n : ℕ) (xs : List Kind) (pc end d : ℕ) →
     l q.home ≡ some (V.bool b) → Fits xs q.home 0 q.mask → B.layout xs q m pc →
-    Realizes ctx types (cond b on off) l r m fp n xs (B.route xs q pc b) end →
-    Realizes ctx types (either q on off) l r m fp n xs pc end
-conditional ctx types l r q on off b m fp n xs pc end live home at selected s start st rel =
+    RealizesLater ctx types (cond b on off) l r m fp n xs (B.route xs q pc b) end d →
+    RealizesLater ctx types (either q on off) l r m fp n xs pc end d
+delayed ctx types l r q on off b m fp n xs pc end d live home at selected s start st rel =
     let found = lookup fp xs l s.mem q.home _ (as_bit b) rel home.0 live refl in
     let a = B.branch xs q m s fp n b st home (rw start at) found in
     let u = a.0 in
@@ -48,5 +49,14 @@ conditional ctx types l r q on off b m fp n xs pc end live home at selected s st
     let mid = stays m s u fp n xs _ l a.1 rel in
     let v = selected u pos a.1.3 mid.1 in
     let step = arm ctx types l q on off b live ∙ v.0 skip in
-    ((λ tail. rw step (simp (pure-bind))),
+    ((λ tail. rw step (simp (pass))),
      (v.1.0, join m s u v.1.0 fp n xs _ end l r mid v.1.1))
+
+pub conditional : (ctx : Context) (types : List Ty) (l r : Locals)
+    (q : Fork) (on off : Fragment) (b : Bool)
+    (m : Map) (fp n : ℕ) (xs : List Kind) (pc end : ℕ) →
+    l q.home ≡ some (V.bool b) → Fits xs q.home 0 q.mask → B.layout xs q m pc →
+    Realizes ctx types (cond b on off) l r m fp n xs (B.route xs q pc b) end →
+    Realizes ctx types (either q on off) l r m fp n xs pc end
+conditional ctx types l r q on off b m fp n xs pc end =
+    delayed ctx types l r q on off b m fp n xs pc end 0

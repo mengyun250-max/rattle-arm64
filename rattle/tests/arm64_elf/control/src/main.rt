@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: Apache-2.0
+#![total]
+
+// Debit up to width units per round, stopping the balance at zero.
+pub fn debit(mut balance: u64, mut rounds: u64, width: u64) -> u64
+    ensures { result ≡ balance - rounds * width }
+{
+    while rounds != 0 {
+        let mut left = width;
+        while left != 0 {
+            if balance != 0 {
+                balance -= 1;
+            }
+            left -= 1;
+        }
+        rounds -= 1;
+    }
+    balance
+}
+
+fn main() -> u8
+    ensures { result ≡ 7 }
+{
+    if debit(5, 2, 3) == 0 { 7 } else { 1 }
+}

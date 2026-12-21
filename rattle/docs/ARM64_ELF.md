@@ -16,6 +16,9 @@ A64 指令编码、汇编器和构建调度参考了 [punnerud/rattle 的 arm64-
 并对 `drain` 的全部 u64 输入证明最终返回 0，可用 `--case loop` 复查。
 [指令选择器](../compiler/backend/arm64/proofs/README.md#从函数字节自动选择指令)
 支持用 `--case selector --symbol 模块::函数` 核对 u64 算术、比较和嵌套分支的 MIR 与机器码。
+[嵌套循环检查](../compiler/backend/arm64/proofs/README.md#自动检查嵌套循环)
+可用 `--case control --symbol 模块::函数` 对有任意有限次内部步骤的正常返回作函数级验证。
+在完整 SDK 环境运行 `bash tests/arm64_elf/control/check.sh` 可复查双层循环和两条回跳的负例。
 下文关于拒绝 `verdict` 写可执行文件的记录仅适用于早期版本。
 
 ### 独立证明 SDK

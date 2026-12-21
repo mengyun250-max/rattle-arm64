@@ -1,0 +1,15 @@
+-- SPDX-License-Identifier: Apache-2.0
+from RattleGenerated.Prelude use ThisTarget
+from Prim.Native.Nat use ◌-◌, ◌*◌
+from std.Path use ◌≡◌
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.arm64_debit.crate.given use debit-given
+
+abbrev pub debit {𝓁} : debit-given {𝓁, _}
+debit = record {
+    loop-rounds = λ now. now.balance - now.rounds * now.width ≡
+        now.args.balance - now.args.rounds * now.width;
+    loop-rounds-measure = λ now. now.rounds;
+    loop-left = λ now. now.balance - now.left ≡ now.balance-initial - now.left-initial;
+    loop-left-measure = λ now. now.left;
+}

@@ -224,7 +224,7 @@ def words(elf, case):
             for i in range(0, n, 4):
                 result[a + i] = region[i:i + 4]
         return Image(len(elf), result)
-    if case.name in ("startup", "constants", "syscalls", "adapters", "selector") or case.name in SCALARS:
+    if case.name in ("startup", "constants", "syscalls", "adapters", *AUTOMATIC) or case.name in SCALARS:
         return Image(len(elf), result)
     # Extract every Elf64_Rela consumed by _start, including its type.
     count, data_at, span = {"contract": (1, 0x18000, 16), "minimum": (2, 0x18000, 32),
@@ -501,6 +501,9 @@ class Scalar:
     byte: tuple[int, int, str]
 
 
+AUTOMATIC = {"selector": "Selector", "control": "ControlCorrect"}
+
+
 SCALARS = {
     "increment": Scalar("arm64_plus::plus", 68, 0xc0d0, 56, "increment",
                         "for every x < 1000, verdict MIR = machine result = x + 2",
@@ -531,10 +534,13 @@ def verify_integer(name, elf_path, mir_path, work, report, negative, symbol=None
         label, entry, folder, scope = spec.label, spec.entry, spec.folder, spec.scope
     else:
         if not symbol or len(elf) < 64:
-            raise ValueError("selector needs an ELF symbol and a valid ELF64 header")
+            raise ValueError(f"{name} needs an ELF symbol and a valid ELF64 header")
         entry, = struct.unpack_from("<Q", elf, 24)
         label, folder = symbol, "selector"
         scope = "automatic MIR and ELF correspondence for all normal MIR returns under Stack and Arguments"
+        if name == "control":
+            scope = ("automatic MIR and ELF correspondence for all normal returns after "
+                     "any finite number of silent steps under Stack and Arguments")
     # Neither user-supplied strings nor symbol names enter the AnTT source.
     candidates = [(i, body) for funcs, _ in crates for i, body in funcs
                   if (i != main if function_id is None else i == function_id)]
@@ -564,6 +570,11 @@ def verify_integer(name, elf_path, mir_path, work, report, negative, symbol=None
     src.mkdir()
     template = (Path(__file__).parent / folder / "Instance.antt.in").read_text(encoding="utf-8")
 
+    if not spec:
+        template = template.replace("@CHECKER@", AUTOMATIC[name])
+        proof = (Path(__file__).parent / name / "Result.antt.in").read_text(encoding="utf-8")
+        template = proof.replace("@INSTANCE@", template)
+
     def bind(code, body):
         expression = "0"
         for i, op in reversed(list(enumerate(code))):
@@ -575,6 +586,8 @@ def verify_integer(name, elf_path, mir_path, work, report, negative, symbol=None
     needed = {"exact", "place", "all_inputs"}
     if spec:
         needed.add("start")
+    elif name == "control":
+        needed.add("observe_at_entry")
     else:
         needed.add("dichotomy_at_entry")
     if name in ("branches", "distance"):
@@ -602,6 +615,18 @@ def verify_integer(name, elf_path, mir_path, work, report, negative, symbol=None
         if "place" not in bad or source_check not in source:
             raise ValueError(f"unexpected rejection in scalar function proof: {bad} {source}")
         result["negative"] = {word_label: bad, byte_label: source}
+        if name == "control":
+            # B with a negative imm26. Redirect every back edge in turn
+            # by one instruction, leaving the other edges untouched.
+            for index, word in enumerate(data):
+                if word & 0xfe000000 == 0x16000000:
+                    changed = data.copy()
+                    changed[index] ^= 1
+                    bind(changed, payload)
+                    failure = expect_mismatch(src, "A64Candidate")
+                    if failure != ["place"]:
+                        raise ValueError(f"unexpected rejection for back edge at word {index}: {failure}")
+                    result["negative"][f"elf_back_edge_{index}"] = failure
     if report:
         publish(report, result)
     print(f"{label}: {scope}")
@@ -619,7 +644,7 @@ SEMANTICS_REQUIRED = {
     "A64Semantics.Entry": {"prologue", "explains"},
     "A64Semantics.Function": {"function"},
     "A64Semantics.Composition": {"sequence", "branch"},
-    "A64Semantics.Conditional": {"conditional"},
+    "A64Semantics.Conditional": {"conditional", "delayed"},
     "A64Semantics.Choice": {"realize"},
     "A64Semantics.Whole": {"function", "delayed"},
     "A64Semantics.Ticks": {"plus", "pass"},
@@ -655,6 +680,15 @@ SEMANTICS_REQUIRED = {
     "A64Semantics.ForkCase": {"next_arm", "route"},
     "A64Semantics.PlanCase": {"classify"},
     "A64Semantics.Abort": {"before_return", "at_return"},
+    "A64Semantics.Delay": {"raised", "follow", "excludes", "unique"},
+    "A64Semantics.Observe": {"straight", "compose", "jump"},
+    "A64Semantics.ObserveIf": {"cases", "blocked"},
+    "A64Semantics.ObserveLoop": {"observe", "repeat", "pending_loop", "advance"},
+    "A64Semantics.ObserveWhile": {"turns"},
+    "A64Semantics.Control": {"source", "finish", "checks", "sound"},
+    "A64Semantics.SelectControl": {"collect", "choose"},
+    "A64Semantics.DelayReturn": {"unfinished", "invalid"},
+    "A64Semantics.ControlCorrect": {"accepts", "observe", "preserves_result"},
     "A64Semantics.Correct": {"dichotomy", "correct", "preserves_result"},
     "A64Semantics.Order": {"meaning", "flags"},
 }
@@ -1540,15 +1574,15 @@ def verify(inputs, work, report=None, negative=False, mir_dir=None, crate_dir=No
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--case", choices=[*CASES, "checked", "selector", *SCALARS, "semantics", "lowering", "startup", "boot", "literal", "selection", "constants", "syscalls", "adapters", "buffers", "contracts", "all"], default="contract",
+    parser.add_argument("--case", choices=[*CASES, "checked", *AUTOMATIC, *SCALARS, "semantics", "lowering", "startup", "boot", "literal", "selection", "constants", "syscalls", "adapters", "buffers", "contracts", "all"], default="contract",
                         help="replay checked builds, check allocation and stack lowering, an ELF, startup, entry to main, literal, selection, constant loads, syscall wrappers, compatibility adapters, buffer conversions, both contracts, or all three main examples")
     inputs_group = parser.add_mutually_exclusive_group()
     inputs_group.add_argument("--elf", type=Path, help="read this already built PIE, never execute it")
     inputs_group.add_argument("--elf-dir", type=Path, help="read PIEs named contract, minimum, wide")
     inputs_group.add_argument("--sdk", type=Path, help="build from the ARM64 SDK (bin/rattle and lib/)")
     parser.add_argument("--literal-mir", type=Path, help="verdict --mir file for --case literal --elf PIE")
-    parser.add_argument("--symbol", help="exact defined ELF function name for --case selector")
-    parser.add_argument("--function-id", type=lambda x: int(x, 0), help="verdict MIR item ID for --case selector")
+    parser.add_argument("--symbol", help="exact defined ELF function name for --case selector or control")
+    parser.add_argument("--function-id", type=lambda x: int(x, 0), help="verdict MIR item ID for --case selector or control")
     parser.add_argument("--checked-mir", type=Path, help="verdict --mir of this checked executable")
     parser.add_argument("--certificate", type=Path, help="also demand a byte-identical compiler certificate")
     parser.add_argument("--selection-mir", type=Path, help="verdict --mir file for --case selection --elf PIE")
@@ -1583,9 +1617,9 @@ def main():
         parser.error("--elf requires a single case")
     if args.selection_mir and args.case != "selection":
         parser.error("--selection-mir requires --case selection")
-    if (args.symbol is not None or args.function_id is not None) and args.case != "selector":
-        parser.error("--symbol and --function-id require --case selector")
-    if args.case in SCALARS or args.case == "selector":
+    if (args.symbol is not None or args.function_id is not None) and args.case not in AUTOMATIC:
+        parser.error("--symbol and --function-id require --case selector or control")
+    if args.case in SCALARS or args.case in AUTOMATIC:
         if not args.elf or not args.checked_mir or args.certificate or args.literal_mir:
             parser.error(f"--case {args.case} needs --elf and --checked-mir")
         with tempfile.TemporaryDirectory() as tmp:

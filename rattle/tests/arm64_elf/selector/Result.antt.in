@@ -1,0 +1,17 @@
+-- SPDX-License-Identifier: Apache-2.0
+from std.Logic use ◌⊎◌
+from A64Semantics.Correct use Runs, dichotomy, preserves_result
+from A64Semantics.Failure use failure
+from A64Semantics.Whole use Returns
+@INSTANCE@
+
+pub dichotomy_at_entry : (ctx : Context) (s : State) (args : List Value) (fp : ℕ) →
+    s.pc ≡ @PC@ → Stack fn m s fp → Arguments ctx fn args s →
+    (run_function ctx fn args ≡ failure) ⊎ Runs ctx fn args m s
+dichotomy_at_entry ctx s args fp pc = dichotomy ctx fn args m s fp (rw pc place)
+
+pub all_inputs : (ctx : Context) (s : State) (args : List Value) (fp : ℕ) (v : Value) →
+    s.pc ≡ @PC@ → Stack fn m s fp → Arguments ctx fn args s →
+    run_function ctx fn args ≡ pure v →
+    (x : ℕ) × (v ≡ integer true x) × Returns ctx fn args v x m s
+all_inputs ctx s args fp v pc = preserves_result ctx fn args m s fp v (rw pc place)

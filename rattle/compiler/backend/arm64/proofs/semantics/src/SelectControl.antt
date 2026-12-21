@@ -1,0 +1,87 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64Lower.Homes use Kind
+from A64Semantics.Control use Code, basic, branch, chain, cycle, source, when_true
+from A64Semantics.Plan use stop
+from A64Semantics.RouteAt use fork
+from A64Semantics.Select use Chosen, select
+from A64Semantics.While use choice
+from A64Semantics.Whole use full
+from Prim.Native.Nat use suc, zero, ℕ
+use RattleLanguage.Syntax as S
+from RattleLanguage.Syntax use Body, Statement, copy, skip, ◌⨾◌
+from std.List use List
+from std.Option use Option, none, some
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+-- Distinguish fall-through in an arm, the unique function return
+-- and the final guard of a while loop. The entire prefix of a guard
+-- is re-evaluated on every iteration.
+pub data End : Type 0 where
+  fall : End
+  result : ℕ → End
+  guard : ℕ → Code → End
+
+abbrev pub tail : List Kind → End → Body
+tail xs fall = skip
+tail xs (result i) = S.return (copy i) ⨾ skip
+tail xs (guard i work) = choice (fork i 0) (source xs work)
+
+abbrev pub Parsed : Body → Type 0
+Parsed b = (p : Code) × (e : End) × ((xs : List Kind) → b ≡ source xs p (tail xs e))
+
+abbrev pub Part : Statement → Type 0
+Part s = (p : Code) × ((xs : List Kind) (rest : Body) → (s ⨾ rest) ≡ source xs p rest)
+
+abbrev pub ordinary : (s : Statement) → Option (Chosen s) → Option (Part s)
+ordinary s (some a) = some (basic a.0, a.1)
+ordinary s none = none
+
+abbrev pub join :
+    (s : Statement) (b : Body) → Option (Part s) → Option (Parsed b) → Option (Parsed (s ⨾ b))
+join s b (some a) (some r) = some (chain a.0 r.0, r.1, λ xs. a.1 xs b ∙ ap (source xs a.0) (r.2 xs))
+join s b _ _ = none
+
+abbrev pub single_arm :
+    (i : ℕ) (p : Body) → Option (Parsed p) → Option (Part (S.cond (copy i) p skip))
+single_arm i p (some (on, fall, a)) = some (when_true i on, λ xs rest. rw (a xs) refl)
+single_arm i p _ = none
+
+abbrev pub arms : (i : ℕ) (p q : Body)
+    → Option (Parsed p)
+    → Option (Parsed q)
+    → Option (Part (S.cond (copy i) p q))
+arms i p q (some (on, fall, a)) (some (off, fall, b)) =
+    some (branch i on off, λ xs rest. rw (a xs, b xs) refl)
+arms i p q _ _ = none
+
+abbrev pub test : (i : ℕ) (p : Body)
+    → Option (Parsed p)
+    → Option (Parsed (S.cond (copy i) p (S.exit 1 ⨾ skip) ⨾ skip))
+test i p (some (work, fall, h)) = some (basic stop, guard i work, λ xs. rw (h xs) refl)
+test i p _ = none
+
+abbrev pub loop : (p : Body) → Option (Parsed p) → Option (Part (S.block (S.loop p ⨾ skip)))
+loop p (some (pre, guard i work, h)) = some (cycle pre i work, λ xs rest. rw (h xs) refl)
+loop p _ = none
+
+abbrev pub collect : (b : Body) → Option (Parsed b)
+collect skip = some (basic stop, fall, λ xs. refl)
+collect (S.seq (S.return (copy i)) skip) = some (basic stop, result i, λ xs. refl)
+collect (S.seq (S.cond (copy i) p (S.seq (S.exit (suc zero)) skip)) skip) = test i p (collect p)
+collect (S.seq (S.cond (copy i) p skip) rest) =
+    join (S.cond (copy i) p skip) rest (single_arm i p (collect p)) (collect rest)
+collect (S.seq (S.cond (copy i) p q) rest) =
+    join (S.cond (copy i) p q) rest (arms i p q (collect p) (collect q)) (collect rest)
+collect (S.seq (S.block (S.seq (S.loop p) skip)) rest) =
+    join (S.block (S.loop p ⨾ skip)) rest (loop p (collect p)) (collect rest)
+collect (S.seq s rest) = join s rest (ordinary s (select s)) (collect rest)
+
+abbrev pub Selected : Body → Type 0
+Selected b = (p : Code) × (i : ℕ) × ((xs : List Kind) → b ≡ full (source xs p) i)
+
+abbrev pub returning : (b : Body) → Option (Parsed b) → Option (Selected b)
+returning b (some (p, result i, h)) = some (p, i, h)
+returning b _ = none
+
+abbrev pub choose : (b : Body) → Option (Selected b)
+choose b = returning b (collect b)
