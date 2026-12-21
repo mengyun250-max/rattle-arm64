@@ -105,7 +105,8 @@ options of build, object and verdict
   On x86-64 the dev build specializes generic code, inlines small functions and allocates registers.
   --fuel COUNT     how many times its size a dev build's function may have specialized (default: 1024)
   --notes          name each function that a pass gave up on, as -O3 does but for a library crate
-  -O3              run every pass, for a release
+  -O3              optimize for release. ARM64 ELF uses the portable MIR passes with
+                   build --unproved -O3 --whole-program and the A64 baseline encoder
   --profile FILE   with -O3, what ran when the program was last measured
   --whole-program  with -O3, optimize all the crates as one; object then takes every crate's bodies
   --no-fallback    with -O3, or for a verdict, fail if the first try fails, and don't try with less
@@ -529,8 +530,13 @@ impl<'a> Arguments<'a> {
         }
 
         let is_o3 = matches!(self.level(), Level::O3);
-        if self.target.is_arm64_elf() && (is_o3 || self.fuel.is_some()) {
-            return Err(String::from("error: ARM64 ELF currently supports the baseline generator only"));
+        if self.target.is_arm64_elf() {
+            if self.fuel.is_some() || self.profile.is_some() {
+                return Err(String::from("error: ARM64 ELF does not accept --fuel or --profile"));
+            }
+            if is_o3 && (!matches!(self.step, Step::Build) || !self.is_whole_program) {
+                return Err(String::from("error: ARM64 MIR optimization requires build --unproved -O3 --whole-program"));
+            }
         }
         if self.is_whole_program && !is_o3 {
             return Err(String::from("error: `--whole-program` needs `-O3`"));

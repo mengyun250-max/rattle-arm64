@@ -47,6 +47,49 @@ pub fn arm64_candidate(
     crate::program::link_calling(vec![object], declared, limits, config, pool)
 }
 
+/// The unproved whole-program route. Preserve the optimizer's descriptors
+/// and the order of the static table fills. The checked candidate above
+/// still accepts neither specialized copies nor foreign definitions.
+#[never_panics]
+pub fn arm64_mir(
+    pieces: Vec<Piece>,
+    crates: &[crate::Unit],
+    copies: &[crate::Named<mir::PackedFunction>],
+    main: ItemId,
+    limits: CompilationConfig,
+    config: RuntimeConfig,
+    pool: &Pool,
+) -> Result<link::Rope, BuildError> {
+    let (origins, joined) = join_whole(pieces, limits)?;
+    let declared = entry_point(origins.as_slice(), main)?;
+    let sides = crate::compare::at_once::covered(crates, main, origins.as_slice(), pool)?;
+    used::check(&sides, copies)?;
+    let later = declared_later(origins.as_slice(), crates, &joined);
+    let (entry, definitions, first) = match crate::copies::start(
+        &sides, copies, &later, &declared, limits, joined,
+    ) {
+        Ok(started) => started,
+        Err(refusal) => return Err(BuildError::refused(declared.name(), refusal)),
+    };
+    let mut batches = Vec::new();
+    add_in_batches(definitions, &mut batches);
+    let mut objects = vec![Object::from_batches(batches, Vec::new())];
+    let (found, holders) = fills::of_statics(objects.as_slice(), first)?;
+    fills::check_short(&found)?;
+    let calls = system_calls::in_origins(origins.as_slice(), pool);
+    let mut runtime = crate::program::unproved_runtime(
+        declared.with_symbol(entry), runtime::Starter::Linux, &calls, &found, limits, config,
+        tables::stack_reserve(),
+    );
+    fills::check_none(runtime.as_slice())?;
+    objects.append(&mut runtime);
+    let locals = link::thread_locals(objects.as_slice());
+    crate::locals::check_both(locals.as_slice(), holders.as_slice(), crates)?;
+    let outcome = link::link_arm64_elf(objects.as_slice(), pool);
+    std::mem::forget(objects);
+    outcome.map_err(|error| BuildError::Link(error))
+}
+
 /// Fails unless the pieces were compiled with these limits. This doesn't check that they fit together,
 /// which [`crate::executable_for`] does.
 #[never_panics]

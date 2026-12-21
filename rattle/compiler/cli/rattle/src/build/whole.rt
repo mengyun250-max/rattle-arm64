@@ -41,6 +41,12 @@ pub fn write_executable(
         limits: arguments.limits,
         runtime: arguments.runtime(),
     };
+    if arguments.target.is_arm64_elf() {
+        let config = config::of(arguments).keeping_atomics();
+        let (bytes, runs) = proved::worded(arguments, backend::arm64_mir(program, config, pool))?;
+        disk::note(&format!("ARM64 ELF, whole-program MIR rewrite runs = {runs}"))?;
+        return disk::write_executable(arguments.output, &bytes);
+    }
     let message = match proved::build(arguments, program, config::of(arguments), pool) {
         Ok(built) => return disk::write_executable(arguments.output, &built.bytes),
         Err(message) => message,

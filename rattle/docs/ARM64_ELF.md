@@ -105,11 +105,44 @@ ABI 依据包括 [Arm ELF 规范](https://github.com/ARM-software/abi-aa/blob/ma
 [Android 页大小说明](https://developer.android.com/guide/practices/page-sizes)
 和 [Linux 系统调用编号表](https://github.com/torvalds/linux/blob/master/scripts/syscall.tbl)。
 
-## 0.20.0 的 ARM64 输出优化
+## 0.20.0 的 ARM64 优化
 
-这版为 ARM64 的未证明构建提供两项独立优化。
+### ARM64 整程序 MIR 优化
 
-- 基线后端在同一段直线代码里跟踪寄存器和栈帧内对齐的 64 位局部变量。遇到标签、调用、控制流转移、可能有别名的写入或原子操作时放弃复用。所有内存写入仍然保留。普通汇编器实例和请求 `proved_only` 的函数不启用这项变换。
+本版完整编译器的 `build --unproved -O3 --whole-program` 可以在 ARM64 上运行 Rattle 自带的 MIR 重写、内联、特化和常量折叠。命令以完整程序为输入，保留原子操作，使用基线 ARM64 指令生成器、ARM64 启动代码和 AArch64 ELF 链接器。此路径保留特化函数的描述符、静态表初始化顺序与线程局部存储检查。工具不调用 rustc 来编译应用。
+
+在解压的 SDK 根目录可以用 `bank` 例程试运行。七个库的 `.rtb` 是与 `.rti` 和 `.rtc` 同版的函数体。常规构建仍使用 `.rto`。
+
+```bash
+export RATTLE_STACK_BYTES=67108864
+./bin/rattle build --unproved -O3 --whole-program --no-fallback \
+  --target aarch64-android --threads 2 --crate-name bank --output ./bank \
+  --library-crates core,os,access,heap,global,alloc,std \
+  core=lib/core.rti os=lib/os.rti access=lib/access.rti heap=lib/heap.rti \
+  global=lib/global.rti alloc=lib/alloc.rti std=lib/std.rti \
+  bank=examples/bank/src/main.rt,core,std
+./bank >bank.txt
+cmp bank.txt examples/bank/expected.txt
+```
+
+这项优化增加了编译时间。错误会终止该次构建，不会自动改成基础编译。优化器仍按成本与语义约束决定哪些函数适合内联或特化。ARM64 上暂不支持单模块 `-O3`、优化器配置文件 `--profile` 和 `--fuel`。此模式不使用 x86 专用的指令选择器和寄存器分配器，不能用于 `verdict`、带证明构建或增量链接。带证明构建仍使用原有验证步骤。
+
+从源码生成 SDK 时，先按下文完成标准库和静态宿主编译，保留该次构建的 `RATTLE_WORK`、目标和输入。例如，在仓库的 `rattle` 目录执行以下步骤。
+
+```bash
+bash bootstrap/arm64-mir.sh
+mkdir -p "$RATTLE_WORK/bin"
+install -m 755 "$RATTLE_WORK/rattle-musl" "$RATTLE_WORK/bin/rattle"
+bash tests/arm64_elf/mir.sh "$RATTLE_WORK"
+```
+
+该检查会验证 ELF 类型、AArch64 机器号、小程序退出码、选项边界和数字输出。它是运行测试，不能替代对任意优化程序的语义证明。
+
+### 局部变量和数字输出
+
+这两项优化可以分别使用。
+
+- 常规未证明构建的基线后端在同一段直线代码里跟踪寄存器和栈帧内对齐的 64 位局部变量。遇到标签、调用、控制流转移、可能有别名的写入或原子操作时放弃复用。所有内存写入仍然保留。普通汇编器实例和请求 `proved_only` 的函数不启用这项变换。
 - ARM64 Linux 和 Android 上的 [StdoutRecords](../library/std/src/io/records/arm64.rt) 适用于独占标准输出的数值流。它将带前缀的一组三个双精度数或三、四个无符号整数写入 64 KiB 缓冲区。每个写入器拥有独立内存。完成时调用 `flush()`，以便发现写入错误。调用者应在写入器存活期间避免混用其他标准输出接口。
 
 ```rust
@@ -431,7 +464,7 @@ python3 tests/arm64_elf/machine.py --case buffers --sdk "$SDK" --report buffers.
 
 - 编译器包含原版解析器、类型检查和证明命令。0.19.2 生成可执行文件的路径仍需 `--unproved`。
   上游程序证明引用 Linux x86-64 语义，不能推出 ARM64 机器码或 Android 系统调用实现的正确性。
-- `-O3` 和基于 x86-64 快速编码器的开发构建未移植。ARM64 ELF 的默认生成器为 baseline。
+- ARM64 ELF 默认使用 baseline。0.20.0 增加了显式启用的整程序 MIR 优化。基于 x86-64 快速编码器的开发构建仍不可用。
   增量链接重新输出整个 ELF。`--image` 的 x86-64 镜像不能用于 ARM64。
 - 目标程序在 ARM64 开发环境中运行，Android 版通过 [AOSP 的运行时](https://android.googlesource.com/platform/prebuilts/runtime/+/refs/heads/main/mainline/runtime/apex/)
   的 `linker64` 与 Bionic 验证。该开发环境没有系统生成的 `/linkerconfig/ld.config.txt`，

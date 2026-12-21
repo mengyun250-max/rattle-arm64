@@ -22,7 +22,7 @@ mod whole;
 use crate::{bodies, config};
 use backend::Generator;
 use base::ItemId;
-use cli::arguments::Arguments;
+use cli::arguments::{Arguments, Level};
 use cli::exports::Export;
 use cli::{disk, messages, steps, stored};
 use crates::Crate;
@@ -91,12 +91,14 @@ fn build_listed<'a>(
     steps::check_versions(&build.versions)?;
 
     match config::of(arguments).generator() {
-        Generator::Baseline => link(arguments, joined(&build.own), build, pool)?,
+        Generator::Baseline if !matches!(arguments.level(), Level::O3) => {
+            link(arguments, joined(&build.own), build, pool)?;
+        }
         Generator::Quick(policy) => {
             let own = specialize(arguments, &build, policy, pool)?;
             link(arguments, own, build, pool)?;
         }
-        Generator::Optimizing => {
+        Generator::Baseline | Generator::Optimizing => {
             // This compiles the built crates too, so the size of the source doesn't tell its work.
             pool.grow(most_threads, started);
             pool.set_brief(false);

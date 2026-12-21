@@ -17,6 +17,7 @@ pub fn of(arguments: &Arguments<'_>) -> Config {
     match arguments.level() {
         Level::Baseline => Config::baseline(),
         Level::Dev => Config::dev(arguments.fuel.unwrap_or(DEFAULT_FUEL)),
+        Level::O3 if arguments.target.is_arm64_elf() => Config::arm64_mir(Scope::WholeProgram),
         Level::O3 if arguments.is_whole_program => Config::o3(Scope::WholeProgram),
         Level::O3 => Config::o3(Scope::EachCrate),
     }

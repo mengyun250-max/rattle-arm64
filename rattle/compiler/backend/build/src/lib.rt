@@ -62,6 +62,37 @@ pub fn arm64_candidate(
     codegen::arm64_candidate(pieces, crates, main, limits, runtime, pool)
 }
 
+/// Emit unproved A64 from the original whole-program MIR optimizer.
+/// This entry has no assembly or profile inputs and never selects an x86
+/// generator. Return the number of rewrite runs retained by the optimizer.
+/// Any pass or link error fails this build. It never retries as baseline.
+pub fn arm64_mir(
+    program: Program<'_>,
+    mut config: Config,
+    pool: &Pool,
+) -> Result<(Rope, usize), BuildError> {
+    let units = passes::run(config.passes(), program, pool)?;
+    let profile = Worker::profile_of(&[]);
+    let optimized = optimize::run(
+        units, config.optimizer_mut(), program, &profile, &Outgrown::none(), pool,
+    )?;
+    let crates = optimized.units.as_slice();
+    let copies = optimized.copies.as_slice();
+    let parts = lanes::parts_of(crates);
+    let mut context = lanes::context::of_units(crates, program.limits, pool);
+    if config.uses_copies() {
+        context.use_copies(exposed::usable(copies, &parts, program.limits));
+    }
+    let mut backends: Vec<generate::Optimizing> = Vec::new();
+    let pieces = lanes::whole_program(
+        &parts, &exposed::ids(copies), &context, &mut backends, pool,
+    )?;
+    let file = codegen::arm64_mir(
+        pieces, crates, copies, program.main, program.limits, program.runtime, pool,
+    )?;
+    Ok((file, optimized.runs.len()))
+}
+
 #[derive(Clone, Copy)]
 pub struct Program<'a> {
     pub crates: &'a [Unit],

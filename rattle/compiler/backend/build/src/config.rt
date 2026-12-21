@@ -132,6 +132,15 @@ impl Config {
         }
     }
 
+    /// Use the portable MIR optimizer and the baseline instruction encoder.
+    /// There is no native AArch64 worker for the x86 optimizing generator.
+    pub fn arm64_mir(scope: Scope) -> Config {
+        Config {
+            generator: Generator::Baseline,
+            ..Config::o3(scope)
+        }
+    }
+
     /// Only the generator that the presets fall back to, for bootstrapping and for testing it.
     pub fn baseline() -> Config {
         Config {
