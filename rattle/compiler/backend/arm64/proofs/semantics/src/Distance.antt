@@ -1,0 +1,120 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌-◌, ◌<◌, ◌≤◌
+from native.Bool use ltb
+from native.List use get_elem?
+from std.Bool use Bool, true, false, cond
+from std.List use List
+from std.Option use some
+from std.Path use refl, sym, ◌≡◌, ◌∙◌
+use RattleLanguage.Syntax as S
+from RattleLanguage.Syntax use Ty
+use RattleLanguage.Value as V
+from RattleDenotation.Context use Context
+from RattleDenotation.Expressions use Locals, update
+from A64.Word use W
+from A64.Machine use Map
+from A64.Flags use cmp
+from A64Lower.Homes use Kind
+from A64Semantics.Binary use integer
+from A64Semantics.Order use Below, relation
+from A64Semantics.Operands use Pair, next_pc
+use A64Semantics.TestOperation as C
+from A64Semantics.Trail use Link
+use A64Semantics.Split as B
+from A64Semantics.Representation use same, other
+from A64Semantics.Execute use CheckInputs, tested
+from A64Semantics.Composition use Fragment, Realizes, seq, sequence, empty, branch
+
+from A64Semantics.Binary use result
+from A64Semantics.Instruction use input
+from A64Semantics.Choice use Choice, Valid, q, mid, start
+from A64Semantics.Conditional use either, conditional
+from A64Semantics.Leaves use compare, comparison
+use A64Semantics.RegisterMath as R
+
+-- Use the comparison as the proof of the strict subtraction's bound.
+-- The unsigned result fits even at opposite ends of the word range.
+abbrev pub distance : ℕ → ℕ → ℕ
+distance x y = cond (ltb x y) (y - x) (x - y)
+
+pub small : (x y : ℕ) → x < W → y < W → distance x y < W
+small x y a b = grind_qf
+
+pub minus : (x y : ℕ) → x < W → y ≤ x → result true true x y ≡ x - y
+minus x y a b = omega
+
+abbrev pub swap : Pair → Pair
+swap p = record { lhs = p.rhs; rhs = p.lhs; left_mask = p.right_mask; right_mask = p.left_mask }
+
+mod _ (d : Choice) where
+    abbrev pub arm : Bool → R.Calc
+    arm b = record {
+        pair = cond b (swap d.p.inputs) d.p.inputs;
+        dest = d.dest; mask = d.mask; precise = true; sub = true; flags = true;
+    }
+
+    abbrev pub decision : Fragment
+    decision = either (q d) (R.math (arm true)) (R.math (arm false))
+
+    abbrev pub program : Fragment
+    program = seq (compare d.p true) decision
+
+    abbrev pub after : List Kind → ℕ → Bool → ℕ
+    after xs pc b = next_pc (start d xs pc b) (R.length xs (arm b))
+
+    abbrev pub end : List Kind → ℕ → ℕ
+    end xs pc = after xs pc false
+
+    abbrev pub Layout : List Kind → Map → ℕ → Type 0
+    Layout xs m pc =
+        C.layout xs d.p m pc × B.layout xs (q d) m (mid d xs pc) ×
+        R.layout xs (arm true) m (start d xs pc true) ×
+        Link m (after xs pc true) (end xs pc) ×
+        R.layout xs (arm false) m (start d xs pc false)
+
+    abbrev pub final : Locals → ℕ → ℕ → Locals
+    final l x y = update (tested l d.p x y) d.dest (integer true (distance x y))
+
+    pub arms : (ctx : Context) (types : List Ty) (l : Locals) (b : Bool)
+        (m : Map) (fp n x y : ℕ) (xs : List Kind) (pc : ℕ) →
+        Valid d xs → Layout xs m pc → x < W → y < W →
+        l d.p.inputs.lhs ≡ some (integer true x) → l d.p.inputs.rhs ≡ some (integer true y) →
+        get_elem? types d.dest ≡ some (S.int S.u64) → ltb x y ≡ b →
+        Realizes ctx types (cond b (R.math (arm true)) (R.math (arm false))) l
+            (update l d.dest (integer true (distance x y))) m fp n xs
+                (start d xs pc b) (end xs pc)
+    arms ctx types l true m fp n x y xs pc ok at hx hy left right dst cmp =
+        let bound : x ≤ y = grind_qf in
+        let a = R.realize ctx types l (arm true) m fp n y x xs (start d xs pc true)
+            ((ok.0.0.1, ok.0.0.0), ok.2) at.2 hy hx right left dst bound in
+        let last = R.updated (arm true) l y x in
+        let z = branch ctx types last m fp n xs (after xs pc true) (end xs pc) at.3 in
+        let all = sequence ctx types (R.math (arm true)) empty l last last m fp n xs
+            (start d xs pc true) (after xs pc true) (end xs pc) a z in
+        rw (cmp, sym (minus y x hy bound)) all
+    arms ctx types l false m fp n x y xs pc ok at hx hy left right dst cmp =
+        let bound : y ≤ x = grind_qf in
+        let a = R.realize ctx types l (arm false) m fp n x y xs (start d xs pc false)
+            (ok.0.0, ok.2) at.4 hx hy left right dst bound in
+        rw (cmp, sym (minus x y hx bound)) a
+
+    pub realize : (ctx : Context) (types : List Ty) (l : Locals)
+        (m : Map) (fp n x y : ℕ) (xs : List Kind) (pc : ℕ) →
+        Valid d xs → Layout xs m pc → CheckInputs types l d.p true x y →
+        get_elem? types d.dest ≡ some (S.int S.u64) → d.p.test ≡ Below →
+        Realizes ctx types program l (final l x y) m fp n xs pc (end xs pc)
+    realize ctx types l m fp n x y xs pc ok at input ret less =
+        let p = d.p in
+        let pair = p.inputs in
+        let b = relation p.test x y in
+        let u = tested l p x y in
+        let first = comparison ctx types l p true m fp n x y xs pc ok.0 at.0 input in
+        let left = other l p.dest pair.lhs (V.bool b) ok.3 ∙ input.2 in
+        let right = other l p.dest pair.rhs (V.bool b) ok.4 ∙ input.3 in
+        let last = arms ctx types u b m fp n x y xs pc ok at input.0 input.1 left right ret
+            (rw less refl) in
+        let paths = conditional ctx types u (final l x y) (q d)
+            (R.math (arm true)) (R.math (arm false)) b m fp n xs (mid d xs pc) (end xs pc)
+            (same l p.dest (V.bool b)) ok.1 at.1 last in
+        sequence ctx types (compare p true) decision l u (final l x y)
+            m fp n xs pc (mid d xs pc) (end xs pc) first paths

@@ -125,6 +125,23 @@ python3 tests/arm64_elf/machine.py --case branches --elf "$out/min" \
     --checked-mir "$out/min.mir" --negative --report "$out/branches.json"
 ```
 
+### 寄存器运算与两臂合流
+
+[RegisterMath](semantics/src/RegisterMath.antt) 证明从任意两处有效栈槽取数、执行
+`ADD`、`ADDS`、`SUB` 或 `SUBS` 寄存器形式并写回的语义。u64 输入支持回绕，
+严格运算需满足对应的范围。[Distance](semantics/src/Distance.antt) 使用比较结果推导
+减法的范围，同时覆盖 `x < y` 和 `x ≥ y` 两条路径，对所有 u64 输入对得到绝对差。
+负例单独将 SUBS 改为 ADDS，或将 MIR 真分支的左操作数改为错误的局部变量。
+
+```sh
+fixture=tests/arm64_elf/gap
+rattle build --crate-name arm64_gap "${opts[@]}" --output "$out/gap" \
+    --antt "Lib.antt=$fixture/proofs/Lib.antt" "arm64_gap=$fixture/src/main.rt"
+rattle verdict --mir --crate-name arm64_gap "${opts[@]}" --output "$out/gap.mir" "$out/gap.typed"
+python3 tests/arm64_elf/machine.py --case distance --elf "$out/gap" \
+    --checked-mir "$out/gap.mir" --negative --report "$out/distance.json"
+```
+
 ## 带度量的循环
 
 [Iteration](semantics/src/Iteration.antt) 展开原版 `run_statement` 中的 `iterate`。

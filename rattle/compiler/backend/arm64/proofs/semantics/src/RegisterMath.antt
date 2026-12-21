@@ -1,0 +1,129 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌
+from native.List use get_elem?
+from std.Bool use Bool, true, false, cond
+from std.List use List
+from std.Option use some
+from std.Path use refl, sym, ◌≡◌, ◌∙◌
+use RattleLanguage.Syntax as S
+from RattleLanguage.Syntax use Ty, ◌⨾◌, copy
+from RattleDenotation.Context use Context
+from RattleDenotation.Expressions use Locals, update
+from RattleTrees.Proofs.Tree use pure-bind
+from A64.Word use W, little
+from A64.Machine use State, Map
+use A64.Flags as F
+from A64.MovePlan use At, Placed, count
+from A64Lower.Homes use Kind
+from A64Lower.Spill use In, Fits
+from A64Lower.Slots use store
+from A64Semantics.Binary use integer
+from A64Semantics.Cycle use Goes
+from A64Semantics.Order use flags
+from A64Semantics.WordSlot use commit, slot, write_word
+from A64Semantics.Simulation use add_steps
+from A64Semantics.Operands use Pair, next_pc, load, reads, slots
+use A64Semantics.Operands as P
+from A64Semantics.Trail use linear
+from A64Semantics.Representation use word, lookup
+from A64Semantics.Segment use written
+from A64Semantics.Composition use Fragment, Realizes
+
+from A64Semantics.Statement use action, Safe
+from A64Semantics.Binary use result, bounded
+from A64.Word use H
+from A64.Machine use assign
+from A64.Flags use add_word
+from A64Lower.RegisterOp use arith, operation
+from A64Semantics.Statement use source
+
+-- ADD/SUB (shifted register, shift=0) with any combination of flag
+-- updates and strict/wrapping MIR semantics. Both sides are loaded
+-- before the store, so the three homes need not be pairwise distinct.
+pub record Calc : Type 0 where
+    pub pair : Pair
+    pub dest : ℕ
+    pub mask : ℕ
+    pub precise : Bool
+    pub sub : Bool
+    pub flags : Bool
+
+abbrev pub operand : Bool → ℕ → ℕ
+operand sub y = cond sub (W - 1 - y) y
+
+pub exact : (sub : Bool) (x y : ℕ) → y < W →
+    add_word H x (operand sub y) sub ≡ result true sub x y
+exact true x y small = omega
+exact false x y small = omega
+
+abbrev pub next : State → Bool → Bool → State
+next s sub flags =
+    let x = s.r 6 in
+    let y = operand sub (s.r 17) in
+    let t = assign s 6 (add_word H x y sub) in
+    record t { nzcv = cond flags (F.arithmetic H x y sub) s.nzcv }
+
+pub written_value : (s : State) (sub flags : Bool) (x y : ℕ) →
+    s.r 6 ≡ x → s.r 17 ≡ y → y < W →
+    (next s sub flags).r 6 ≡ result true sub x y
+written_value s sub flags x y a b small = rw (a, b) (exact sub x y small)
+
+mod _ (xs : List Kind) (p : Calc) where
+    abbrev pub fits : Type 0
+    fits = slots xs p.pair × Fits xs p.dest 0 p.mask
+
+    abbrev pub before : ℕ
+    before = reads xs p.pair + 1
+
+    abbrev pub length : ℕ
+    length = before + count (write_word xs p.dest p.mask)
+
+    abbrev pub layout : Map → ℕ → Type 0
+    layout m pc =
+        P.code xs p.pair m pc ×
+        At m (next_pc pc (reads xs p.pair)) (little (arith p.sub p.flags 6 6 17)) ×
+        Placed m (next_pc pc before) (write_word xs p.dest p.mask)
+
+    pub run_pair : (m : Map) (s : State) (fp n x y : ℕ) →
+        In m s fp n xs → fits → layout m s.pc →
+        s.mem (slot xs fp p.pair.lhs) ≡ x → s.mem (slot xs fp p.pair.rhs) ≡ y →
+        y < W → (t : State) × Goes m s t fp n xs length ×
+            (t.mem ≡ store s.mem fp xs p.dest 0 (result true p.sub x y))
+    run_pair m s fp n x y state ok at left right small =
+        let a = load xs p.pair m s fp n state ok.0 at.0 in
+        let u = a.0 in
+        let v = next u p.sub p.flags in
+        let value = written_value u p.sub p.flags x y (a.3 ∙ left) (a.4 ∙ right) small in
+        let mid : Goes m u v fp n xs 1 =
+            (operation m u p.sub p.flags 6 6 17 (omega) (omega) (omega) (rw a.1.1 at.1),
+             omega, a.1.2, (refl, refl, refl)) in
+        let prev = add_steps m s u v fp n xs (reads xs p.pair) 1 a.1 mid in
+        let last = commit m v fp n xs p.dest p.mask prev.2 ok.1 (rw prev.1 at.2) in
+        let done = add_steps m s v last.0 fp n xs before (count (write_word xs p.dest p.mask))
+            prev last.1 in
+        (last.0, done, last.2 ∙ (rw (a.2, value) refl))
+
+abbrev pub math : Calc → Fragment
+math p tail = source p.precise true p.sub p.dest p.pair.lhs (copy p.pair.rhs) ⨾ tail
+
+abbrev pub updated : Calc → Locals → ℕ → ℕ → Locals
+updated p l x y = update l p.dest (integer true (result true p.sub x y))
+
+pub realize : (ctx : Context) (types : List Ty) (l : Locals) (p : Calc)
+    (m : Map) (fp n x y : ℕ) (xs : List Kind) (pc : ℕ) →
+    fits xs p → layout xs p m pc → x < W → y < W →
+    l p.pair.lhs ≡ some (integer true x) → l p.pair.rhs ≡ some (integer true y) →
+    get_elem? types p.dest ≡ some (S.int S.u64) → Safe p.precise true p.sub x y →
+    Realizes ctx types (math p) l (updated p l x y) m fp n xs pc (next_pc pc (length xs p))
+realize ctx types l p m fp n x y xs pc ok at hx hy left right dest safe s start state rel =
+    let z = result true p.sub x y in
+    let a = lookup fp xs l s.mem p.pair.lhs _ x rel ok.0.0.0 left (word true x hx) in
+    let b = lookup fp xs l s.mem p.pair.rhs _ y rel ok.0.1.0 right (word true y hy) in
+    let h = run_pair xs p m s fp n x y state ok (rw start at) a b hy in
+    let k = length xs p in
+    let move = linear m s h.0 fp n xs k _ h.1 h.2 in
+    let src = action ctx types l p.precise true p.sub p.dest p.pair.lhs (copy p.pair.rhs)
+        x y hx hy dest left right safe in
+    ((λ tail. rw src (simp (pure-bind))),
+     (h.0, rw (sym start) (written m s h.0 fp n xs (next_pc s.pc k) l p.dest (integer true z) z
+        state rel ok.1.0 (word true z (bounded true p.sub x y)) move)))
